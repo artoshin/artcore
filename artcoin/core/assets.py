@@ -1,0 +1,589 @@
+"""ArtCoin -- native assets: fungible tokens, NFT collections and the shared asset ledger.
+
+There is no virtual machine and no user code. A "token contract" or an "NFT contract" is a signed on-chain
+action (`token_create`, `collection_create`, ...) that the block state transition applies identically on every
+node. See docs/21-assets.md for the full specification and the design decisions.
+
+Everything here is integer arithmetic (artoshi for ART, smallest units for tokens). There are no floats, no wall
+clock and no randomness, so the Python reference and the Rust core reach byte-identical state.
+
+State (class AssetState) is a set of flat tables, every value a JSON primitive or a small dict of primitives:
+
+    tokens       token id            -> {creator, name, symbol, decimals, supply, max_supply, mintable, uri, created}
+    bal          "token:holder"      -> int (zero balances are removed)
+    collections  collection id       -> {creator, name, symbol, max_supply, minted, royalty_bps, mintable, base_uri, created}
+    items        "collection:n"      -> {owner, uri, sha256}
+    listings     listing id          -> fixed-price sale of an item or a lot of tokens   (market.py)
+    auctions     auction id          -> English auction of an item                       (market.py)
+    orders       order id            -> resting limit order of the token/ART book        (orderbook.py)
+    pools        token id            -> constant-product pool {token, art, lp_total}      (amm.py)
+    lp           "token:holder"      -> int LP shares
+    meta         {order_seq, custody_art}
+
+Custody: an item or token lot that is locked by a listing / auction / order is moved to the pseudo-holder
+"custody:<record id>" (not a valid address, so nobody can sign for it). ART that a record holds (an auction bid,
+the quote locked by a buy order, the ART side of a pool) is counted in meta.custody_art and is NOT part of the
+UTXO set any more; the supply cap and the audit tools count UTXO supply + custody_art.
+
+Money flow of an action (the supply invariant):
+    tx.amount is taken from the sender by the UTXO layer (exactly like every other action) and then either
+    BURNED (nothing is burned any more: creating a token / collection / item costs only the normal transaction fee,
+    its `amount` is 0), or PAID OUT to other addresses in the same block (`ctx["payouts"]`, new outputs),
+    or HELD in custody (`meta.custody_art`).  Payouts never exceed what the transaction or its custody record
+    brought in, so  UTXO supply + custody_art  only changes by coinbase rewards and `claim` mints.
+Protocol fees (`ctx["pool_fees"]`) go to the validator pool of the block (burned if no validator is active).
+
+Undo: every mutation goes through put()/drop(), which remember the first prior value of each touched key in
+ctx["assets"]; AssetState.rollback() restores them (the same key-level copy-on-write idea as the NFT undo).
+"""
+import copy
+import hashlib
+from typing import Optional
+
+from . import constants as C
+
+CUSTODY_PREFIX = "custody:"
+MISSING = object()
+TABLES = ("tokens", "bal", "collections", "items", "listings", "auctions", "orders", "pools", "lp", "meta", "shield", "spool")
+
+# Words that nobody may use as a token / collection symbol or name (compared after fold()).
+RESERVED = frozenset({
+    "ART", "ARTCOIN", "ARTOSHI", "OFFICIAL", "ADMIN", "SUPPORT", "VALIDATOR", "TREASURY",
+    "BTC", "ETH", "USDT", "USDC", "USD", "EUR", "BNB", "SOL", "XRP", "ADA", "DOGE", "TON", "TRX", "DAI",
+    "WBTC", "WETH",
+})
+
+# Cyrillic letters that look like Latin ones. Folding them makes an "ART" written with a Cyrillic A collide with "ART".
+_CONFUSABLE = {
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K", "\u041c": "M", "\u041d": "H", "\u041e": "O",
+    "\u0420": "P", "\u0421": "C", "\u0422": "T", "\u0425": "X", "\u0423": "Y", "\u0406": "I", "\u0408": "J",
+    "\u0405": "S",
+    "\u0430": "A", "\u0432": "B", "\u0435": "E", "\u043a": "K", "\u043c": "M", "\u043d": "H", "\u043e": "O",
+    "\u0440": "P", "\u0441": "C", "\u0442": "T", "\u0445": "X", "\u0443": "Y", "\u0456": "I", "\u0458": "J",
+    "\u0455": "S",
+}
+
+
+def custody_holder(record_id: str) -> str:
+    return CUSTODY_PREFIX + record_id
+
+
+def is_custody(holder: str) -> bool:
+    return holder.startswith(CUSTODY_PREFIX)
+
+
+# -- the ledger -------------------------------------------------------------------------------------------
+
+class AssetState:
+    def __init__(self):
+        self.t = {name: {} for name in TABLES}
+        self.t["meta"] = {"order_seq": 0, "custody_art": 0}
+
+    # -- generic access
+    def get(self, table: str, key: str, default=None):
+        return self.t[table].get(key, default)
+
+    def put(self, table: str, key: str, value, undo: dict) -> None:
+        tk = (table, key)
+        if tk not in undo:
+            prior = self.t[table].get(key, MISSING)
+            undo[tk] = prior if prior is MISSING else copy.deepcopy(prior)
+        self.t[table][key] = copy.deepcopy(value)
+
+    def drop(self, table: str, key: str, undo: dict) -> None:
+        tk = (table, key)
+        if tk not in undo:
+            prior = self.t[table].get(key, MISSING)
+            undo[tk] = prior if prior is MISSING else copy.deepcopy(prior)
+        self.t[table].pop(key, None)
+
+    def rollback(self, undo: dict) -> None:
+        for (table, key), prior in undo.items():
+            if prior is MISSING:
+                self.t[table].pop(key, None)
+            else:
+                self.t[table][key] = prior
+        undo.clear()
+
+    # -- balances (tokens and LP shares)
+    def bal(self, asset: str, holder: str) -> int:
+        return self.t["bal"].get(f"{asset}:{holder}", 0)
+
+    def add_bal(self, asset: str, holder: str, delta: int, undo: dict) -> None:
+        key = f"{asset}:{holder}"
+        new = self.t["bal"].get(key, 0) + delta
+        assert new >= 0, "negative token balance (a validation bug)"
+        if new == 0:
+            self.drop("bal", key, undo)
+        else:
+            self.put("bal", key, new, undo)
+
+    def lp(self, asset: str, holder: str) -> int:
+        return self.t["lp"].get(f"{asset}:{holder}", 0)
+
+    def add_lp(self, asset: str, holder: str, delta: int, undo: dict) -> None:
+        key = f"{asset}:{holder}"
+        new = self.t["lp"].get(key, 0) + delta
+        assert new >= 0, "negative LP balance (a validation bug)"
+        if new == 0:
+            self.drop("lp", key, undo)
+        else:
+            self.put("lp", key, new, undo)
+
+    # -- meta counters
+    def meta(self, name: str) -> int:
+        return self.t["meta"][name]
+
+    def add_meta(self, name: str, delta: int, undo: dict) -> None:
+        new = self.t["meta"][name] + delta
+        assert new >= 0, "negative meta counter (a validation bug)"
+        self.put("meta", name, new, undo)
+
+    def custody_art(self) -> int:
+        return self.t["meta"]["custody_art"]
+
+    # -- (de)serialisation: the consensus view is exactly the table contents
+    def view(self) -> dict:
+        v = copy.deepcopy(self.t)
+        for name in ("shield", "spool"):   # keeps the state hash of a chain that never used them unchanged
+            if not v[name]:
+                del v[name]
+        return v
+
+    to_dict = view
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "AssetState":
+        st = cls()
+        for name in TABLES:
+            if name in d:
+                st.t[name] = copy.deepcopy(d[name])
+        st.t["meta"].setdefault("order_seq", 0)
+        st.t["meta"].setdefault("custody_art", 0)
+        return st
+
+    def counts(self) -> dict:
+        return {name: len(self.t[name]) for name in TABLES if name != "meta"}
+
+
+def new_undo_log() -> dict:
+    return {}
+
+
+def check_invariants(st: AssetState) -> list:
+    """Conservation checks used by the tests and the audit tools. Returns a list of problems (empty = consistent)."""
+    errs = []
+    t = st.t
+    for tid, tok in t["tokens"].items():
+        held = sum(v for k, v in t["bal"].items() if k.startswith(tid + ":"))
+        held += t["pools"].get(tid, {}).get("token", 0)
+        if held != tok["supply"]:
+            errs.append(f"token {tid}: supply {tok['supply']} != held {held}")
+        if tok["supply"] > tok["max_supply"]:
+            errs.append(f"token {tid}: supply above max_supply")
+    for k in t["bal"]:
+        if k.split(":", 1)[0] not in t["tokens"]:
+            errs.append(f"balance of unknown token: {k}")
+    for k, v in t["bal"].items():
+        if not isinstance(v, int) or v <= 0:
+            errs.append(f"non-positive balance stored: {k}={v}")
+    art = sum(a["bid"] for a in t["auctions"].values())
+    art += sum(o["locked_art"] for o in t["orders"].values())
+    art += sum(p["art"] for p in t["pools"].values())
+    from . import shield, spool
+    art += shield.custody_total(t["shield"]) + spool.custody_total(t["spool"])
+    errs += shield.check_invariants(t["shield"]) + spool.check_invariants(t["spool"])
+    if art != t["meta"]["custody_art"]:
+        errs.append(f"custody_art {t['meta']['custody_art']} != recomputed {art}")
+    for key, it in t["items"].items():
+        col, _, n = key.partition(":")
+        c = t["collections"].get(col)
+        if c is None:
+            errs.append(f"item {key}: unknown collection")
+        elif not (1 <= int(n) <= c["minted"]):
+            errs.append(f"item {key}: token id outside 1..minted")
+        if is_custody(it["owner"]):
+            rid = it["owner"][len(CUSTODY_PREFIX):]
+            if rid not in t["listings"] and rid not in t["auctions"]:
+                errs.append(f"item {key}: custody record {rid} does not exist")
+    for lid, li in t["listings"].items():
+        if li["kind"] == "item":
+            if t["items"].get(f"{li['collection']}:{li['token']}", {}).get("owner") != custody_holder(lid):
+                errs.append(f"listing {lid}: item is not in its custody")
+        elif t["bal"].get(f"{li['asset']}:{custody_holder(lid)}", 0) != li["qty"]:
+            errs.append(f"listing {lid}: token lot is not in its custody")
+    for aid, au in t["auctions"].items():
+        if t["items"].get(f"{au['collection']}:{au['token']}", {}).get("owner") != custody_holder(aid):
+            errs.append(f"auction {aid}: item is not in its custody")
+    for oid, o in t["orders"].items():
+        if o["side"] == "sell" and t["bal"].get(f"{o['asset']}:{custody_holder(oid)}", 0) != o["rem"]:
+            errs.append(f"order {oid}: sell escrow != remaining quantity")
+    for tid, p in t["pools"].items():
+        held = sum(v for k, v in t["lp"].items() if k.startswith(tid + ":"))
+        if held + C.AMM_MINIMUM_LIQUIDITY != p["lp_total"]:
+            errs.append(f"pool {tid}: LP shares {held}+min != lp_total {p['lp_total']}")
+    return errs
+
+
+# -- validation helpers (shared with market.py / orderbook.py / amm.py) ------------------------------------
+
+def is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def check_keys(d: dict, required: tuple, optional: tuple = ()) -> bool:
+    """The memo must contain every required key and nothing outside required + optional."""
+    keys = set(d)
+    return set(required) <= keys <= set(required) | set(optional)
+
+
+def valid_name(s) -> bool:
+    if not isinstance(s, str) or not (1 <= len(s) <= C.NAME_MAX):
+        return False
+    if s != s.strip(" ") or "  " in s:
+        return False
+    return all(0x20 <= ord(c) <= 0x7E or 0x0400 <= ord(c) <= 0x04FF for c in s)
+
+
+def valid_symbol(s) -> bool:
+    return (isinstance(s, str) and 1 <= len(s) <= C.SYMBOL_MAX
+            and all("A" <= c <= "Z" or "0" <= c <= "9" for c in s))
+
+
+def valid_uri(s) -> bool:
+    if not isinstance(s, str) or len(s) > C.URI_MAX:
+        return False
+    for prefix in ("ipfs://", "ar://", "https://"):
+        if s.startswith(prefix) and len(s) > len(prefix):
+            return all(0x21 <= ord(c) <= 0x7E for c in s)
+    return False
+
+
+def valid_sha256(s) -> bool:
+    return isinstance(s, str) and len(s) == 64 and all(c in "0123456789abcdef" for c in s)
+
+
+def fold(s: str) -> str:
+    """Case-, space- and look-alike-insensitive form used to reject impersonation of reserved names."""
+    out = []
+    for c in s:
+        if c == " ":
+            continue
+        o = ord(c)
+        if 0x61 <= o <= 0x7A:
+            c = chr(o - 32)
+        out.append(_CONFUSABLE.get(c, c))
+    return "".join(out)
+
+
+def reserved_problem(name: str, symbol: str) -> Optional[str]:
+    if fold(symbol) in RESERVED or fold(name) in RESERVED:
+        return "Name or symbol is reserved"
+    return None
+
+
+def valid_holder_address(addr) -> bool:
+    from .security import is_valid_address
+    return isinstance(addr, str) and is_valid_address(addr)
+
+
+def ceil_div(a: int, b: int) -> int:
+    return -(-a // b)
+
+
+def pay(ctx: dict, tx, addr: str, sat: int, delayed: bool = False) -> None:
+    """Queue a payout of `sat` artoshi to `addr` (a new output created after the block's transactions).
+    `delayed`: the money leaves a shield / staking pool (unshield) and cannot be spent for C.UNSHIELD_DELAY blocks (lock kind 2)."""
+    if sat > 0:
+        key = hashlib.sha256(f"payout:{tx.tx_hash()}:{len(ctx['payouts'])}".encode()).hexdigest()
+        ctx["payouts"].append((key, addr, int(sat), 2 if delayed else 0))
+
+
+def pool_fee(ctx: dict, sat: int) -> None:
+    ctx["pool_fees"] += int(sat)
+
+
+def next_id(tx) -> str:
+    return tx.tx_hash()[:16]
+
+
+def count_where(table: dict, field: str, value) -> int:
+    return sum(1 for r in table.values() if r.get(field) == value)
+
+
+# -- token actions ------------------------------------------------------------------------------------------
+
+def _token(st: AssetState, asset):
+    return st.get("tokens", asset) if isinstance(asset, str) else None
+
+
+def _create_token(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("name", "symbol", "decimals", "supply", "mintable"), ("max_supply", "uri")):
+        return "Invalid token_create payload"
+    name, symbol, dec, supply = d["name"], d["symbol"], d["decimals"], d["supply"]
+    if not valid_name(name):
+        return "Invalid token name"
+    if not valid_symbol(symbol):
+        return "Invalid token symbol (1-8 characters A-Z, 0-9)"
+    bad = reserved_problem(name, symbol)
+    if bad:
+        return bad
+    if not is_int(dec) or not (0 <= dec <= C.MAX_TOKEN_DECIMALS):
+        return "Invalid decimals"
+    if not isinstance(d["mintable"], bool):
+        return "mintable must be true or false"
+    if not is_int(supply) or not (0 <= supply <= C.MAX_TOKEN_SUPPLY):
+        return "Invalid supply"
+    max_supply = d.get("max_supply", supply if not d["mintable"] else C.MAX_TOKEN_SUPPLY)
+    if not is_int(max_supply) or not (supply <= max_supply <= C.MAX_TOKEN_SUPPLY):
+        return "Invalid max_supply"
+    if not d["mintable"] and max_supply != supply:
+        return "A token that is not mintable must have max_supply equal to supply"
+    if not d["mintable"] and supply == 0:
+        return "A token that is not mintable needs a positive supply"
+    uri = d.get("uri", "")
+    if uri != "" and not valid_uri(uri):
+        return "Invalid uri"
+    if count_where(st.t["tokens"], "creator", tx.sender) >= C.MAX_TOKENS_PER_CREATOR:
+        return "Token limit per creator reached"
+    tid = next_id(tx)
+    if tid in st.t["tokens"]:
+        return "Token id collision"
+    st.put("tokens", tid, {"creator": tx.sender, "name": name, "symbol": symbol, "decimals": dec,
+                           "supply": supply, "max_supply": max_supply, "mintable": d["mintable"],
+                           "uri": uri, "created": bc.height + 1}, ctx["assets"])
+    if supply:
+        st.add_bal(tid, tx.sender, supply, ctx["assets"])
+    return None
+
+
+def _token_transfer(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("asset", "to", "amount")):
+        return "Invalid token_transfer payload"
+    if _token(st, d["asset"]) is None:
+        return "Token not found"
+    to, amt = d["to"], d["amount"]
+    if not valid_holder_address(to) or to == tx.sender:
+        return "Invalid token recipient"
+    if not is_int(amt) or amt <= 0:
+        return "Invalid amount"
+    if st.bal(d["asset"], tx.sender) < amt:
+        return "Insufficient token balance"
+    st.add_bal(d["asset"], tx.sender, -amt, ctx["assets"])
+    st.add_bal(d["asset"], to, amt, ctx["assets"])
+    return None
+
+
+def _token_mint(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("asset", "to", "amount")):
+        return "Invalid token_mint payload"
+    tok = _token(st, d["asset"])
+    if tok is None:
+        return "Token not found"
+    if tok["creator"] != tx.sender:
+        return "Only the creator can mint"
+    if not tok["mintable"]:
+        return "Token is not mintable"
+    to, amt = d["to"], d["amount"]
+    if not valid_holder_address(to):
+        return "Invalid token recipient"
+    if not is_int(amt) or amt <= 0 or tok["supply"] + amt > tok["max_supply"]:
+        return "Invalid amount (above max_supply or not positive)"
+    tok = dict(tok)
+    tok["supply"] += amt
+    st.put("tokens", d["asset"], tok, ctx["assets"])
+    st.add_bal(d["asset"], to, amt, ctx["assets"])
+    return None
+
+
+def _token_burn(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("asset", "amount")):
+        return "Invalid token_burn payload"
+    tok = _token(st, d["asset"])
+    if tok is None:
+        return "Token not found"
+    amt = d["amount"]
+    if not is_int(amt) or amt <= 0 or st.bal(d["asset"], tx.sender) < amt:
+        return "Invalid amount or insufficient token balance"
+    tok = dict(tok)
+    tok["supply"] -= amt
+    if not tok["mintable"]:
+        tok["max_supply"] = tok["supply"]          # a fixed-supply token stays fixed (max_supply == supply)
+    st.put("tokens", d["asset"], tok, ctx["assets"])
+    st.add_bal(d["asset"], tx.sender, -amt, ctx["assets"])
+    return None
+
+
+# -- collection / item actions -----------------------------------------------------------------------------
+
+def _create_collection(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("name", "symbol"), ("max_supply", "royalty_bps", "mintable", "base_uri")):
+        return "Invalid collection_create payload"
+    name, symbol = d["name"], d["symbol"]
+    if not valid_name(name):
+        return "Invalid collection name"
+    if not valid_symbol(symbol):
+        return "Invalid collection symbol (1-8 characters A-Z, 0-9)"
+    bad = reserved_problem(name, symbol)
+    if bad:
+        return bad
+    max_supply = d.get("max_supply", C.MAX_COLLECTION_SUPPLY)
+    if not is_int(max_supply) or not (1 <= max_supply <= C.MAX_COLLECTION_SUPPLY):
+        return "Invalid max_supply"
+    royalty = d.get("royalty_bps", 0)
+    if not is_int(royalty) or not (0 <= royalty <= C.MAX_ROYALTY_BPS):
+        return "Invalid royalty_bps"
+    mintable = d.get("mintable", True)
+    if not isinstance(mintable, bool):
+        return "mintable must be true or false"
+    base_uri = d.get("base_uri", "")
+    if base_uri != "" and not valid_uri(base_uri):
+        return "Invalid base_uri"
+    if count_where(st.t["collections"], "creator", tx.sender) >= C.MAX_COLLECTIONS_PER_CREATOR:
+        return "Collection limit per creator reached"
+    cid = next_id(tx)
+    if cid in st.t["collections"]:
+        return "Collection id collision"
+    st.put("collections", cid, {"creator": tx.sender, "name": name, "symbol": symbol, "max_supply": max_supply,
+                                "minted": 0, "royalty_bps": royalty, "mintable": mintable,
+                                "base_uri": base_uri, "created": bc.height + 1}, ctx["assets"])
+    return None
+
+
+def _item_mint(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("collection", "to", "uri"), ("sha256",)):
+        return "Invalid item_mint payload"
+    col = st.get("collections", d["collection"]) if isinstance(d["collection"], str) else None
+    if col is None:
+        return "Collection not found"
+    if col["creator"] != tx.sender:
+        return "Only the creator can mint"
+    if not col["mintable"]:
+        return "Collection is closed"
+    if col["minted"] >= col["max_supply"]:
+        return "Collection is fully minted"
+    if not valid_holder_address(d["to"]):
+        return "Invalid item recipient"
+    if not valid_uri(d["uri"]):
+        return "Invalid uri"
+    digest = d.get("sha256", "")
+    if digest != "" and not valid_sha256(digest):
+        return "Invalid sha256"
+    col = dict(col)
+    col["minted"] += 1
+    st.put("collections", d["collection"], col, ctx["assets"])
+    st.put("items", f"{d['collection']}:{col['minted']}", {"owner": d["to"], "uri": d["uri"], "sha256": digest},
+           ctx["assets"])
+    return None
+
+
+def _item(st: AssetState, d: dict):
+    """The (key, record) of the item named by `collection` and `token` in memo `d`, or (None, None)."""
+    col, tok = d.get("collection"), d.get("token")
+    if not isinstance(col, str) or not is_int(tok) or tok <= 0:
+        return None, None
+    key = f"{col}:{tok}"
+    return key, st.get("items", key)
+
+
+def _item_transfer(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("collection", "token", "to")):
+        return "Invalid item_transfer payload"
+    key, it = _item(st, d)
+    if it is None:
+        return "Item not found"
+    if it["owner"] != tx.sender:
+        return "Not your item"
+    if not valid_holder_address(d["to"]) or d["to"] == tx.sender:
+        return "Invalid item recipient"
+    it = dict(it)
+    it["owner"] = d["to"]
+    st.put("items", key, it, ctx["assets"])
+    return None
+
+
+def _item_burn(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("collection", "token")):
+        return "Invalid item_burn payload"
+    key, it = _item(st, d)
+    if it is None:
+        return "Item not found"
+    if it["owner"] != tx.sender:
+        return "Not your item"
+    st.drop("items", key, ctx["assets"])
+    return None
+
+
+# -- dispatcher ----------------------------------------------------------------------------------------------
+
+_HANDLERS = None
+
+
+def _handlers() -> dict:
+    global _HANDLERS
+    if _HANDLERS is not None:
+        return _HANDLERS
+    from . import market, orderbook, amm, shield, spool
+    _HANDLERS = {
+        "spool_deposit": spool.spool_deposit, "spool_withdraw": spool.spool_withdraw, "spool_transfer": spool.spool_transfer,
+        "shield_deposit": shield.shield_deposit, "shield_withdraw": shield.shield_withdraw,
+        "token_create": _create_token, "token_transfer": _token_transfer,
+        "token_mint": _token_mint, "token_burn": _token_burn,
+        "collection_create": _create_collection, "item_mint": _item_mint,
+        "item_transfer": _item_transfer, "item_burn": _item_burn,
+        "listing_create": market.listing_create, "listing_cancel": market.listing_cancel,
+        "listing_buy": market.listing_buy,
+        "auction_create": market.auction_create, "auction_bid": market.auction_bid,
+        "auction_settle": market.auction_settle, "auction_cancel": market.auction_cancel,
+        "order_place": orderbook.order_place, "order_cancel": orderbook.order_cancel,
+        "pool_create": amm.pool_create, "pool_add": amm.pool_add,
+        "pool_remove": amm.pool_remove, "pool_swap": amm.pool_swap,
+    }
+    return _HANDLERS
+
+
+def required_amount(bc, tx, d) -> Optional[int]:
+    """Artoshi that asset action `tx` must carry (burned, paid out or put into custody -- see the module
+    docstring). None = the payload is invalid / not decidable here."""
+    t = tx.tx_type
+    if t == "token_create":
+        return C.TOKEN_CREATE_FEE
+    if t == "collection_create":
+        return C.COLLECTION_CREATE_FEE
+    if t == "item_mint":
+        return C.ITEM_MINT_FEE
+    if t == "shield_deposit":
+        from . import shield
+        return shield.deposit_amount(bc, d)
+    if t == "spool_deposit":
+        from . import spool
+        return spool.deposit_amount(bc, d)
+    if t in ("listing_buy", "auction_bid", "order_place", "pool_create", "pool_add", "pool_swap"):
+        from . import market, orderbook, amm
+        fn = {"listing_buy": market.buy_amount, "auction_bid": market.bid_amount,
+              "order_place": orderbook.place_amount, "pool_create": amm.art_in,
+              "pool_add": amm.art_in, "pool_swap": amm.swap_amount}[t]
+        return fn(bc, d)
+    return 0
+
+
+def apply(bc, tx, d, ctx, block_index: int, block_ts: int) -> Optional[str]:
+    """Validate and apply one asset action (`d` = its parsed memo). `ctx` is the block's undo dict."""
+    fn = _handlers().get(tx.tx_type)
+    if fn is None:
+        return f"Unknown action {tx.tx_type!r}"
+    return fn(bc, tx, d, ctx) if tx.tx_type not in _NEEDS_HEIGHT else fn(bc, tx, d, ctx, block_index)
+
+
+# handlers that depend on the height of the block (expiries, auction end)
+_NEEDS_HEIGHT = frozenset({
+    "listing_create", "listing_buy", "auction_create", "auction_bid", "auction_settle", "order_place",
+})

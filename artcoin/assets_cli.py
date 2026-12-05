@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""ArtCoin -- native assets command line (tokens, NFT collections, marketplace, auctions, order book, pools).
+
+Talks to a node over REST (any node; use a comma separated list for failover), signs transactions locally with
+your wallet file and submits them with POST /tx/receive. Nothing secret ever leaves your machine.
+
+    python3 -m artcoin.assets_cli --node http://localhost:5001 --wallet miner_wallet.json <command> ...
+
+Amounts
+  * ART amounts are decimal ART ("2.5"); prices are ART per ONE WHOLE token ("0.25");
+  * token quantities are decimal WHOLE tokens ("12.5", converted with the token's decimals); add --units to give
+    smallest units instead.
+
+Read commands (no wallet needed): info, tokens, token, balance, collections, collection, items, listings, auctions,
+book, pools, pool, quote.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
+item-mint, item-transfer, item-burn, list-item, list-token, listing-cancel, buy, auction-create, bid, settle,
+auction-cancel, order, order-cancel, pool-create, pool-add, pool-remove, swap.
+"""
+import argparse
+import json
+import os
+import sys
+from decimal import Decimal, InvalidOperation
+
+ARTOSHI = 100_000_000
+
+
+def _api():
+    from .validator import standalone as s      # reuses the audited signing / failover / submit code
+    return s
+
+
+def parse_art(text: str) -> int:
+    try:
+        d = Decimal(str(text))
+    except InvalidOperation:
+        raise SystemExit(f"not a number: {text!r}")
+    v = d * ARTOSHI
+    if v != v.to_integral_value() or v < 0:
+        raise SystemExit(f"ART amounts have at most 8 decimals and cannot be negative: {text!r}")
+    return int(v)
+
+
+def parse_units(text: str, decimals: int, raw: bool) -> int:
+    if raw:
+        if not str(text).isdigit():
+            raise SystemExit(f"--units needs a whole number: {text!r}")
+        return int(text)
+    try:
+        d = Decimal(str(text))
+    except InvalidOperation:
+        raise SystemExit(f"not a number: {text!r}")
+    v = d * (10 ** decimals)
+    if v != v.to_integral_value() or v < 0:
+        raise SystemExit(f"this token has {decimals} decimals: {text!r}")
+    return int(v)
+
+
+def fmt_units(units, decimals: int) -> str:
+    units = int(units)
+    if decimals == 0:
+        return str(units)
+    s = str(units).rjust(decimals + 1, "0")
+    whole, frac = s[:-decimals], s[-decimals:].rstrip("0")
+    return whole + ("." + frac if frac else "")
+
+
+def fmt_art(artoshi) -> str:
+    return fmt_units(artoshi, 8) + " ART"
+
+
+class Client:
+    def __init__(self, node: str, wallet_path: str = ""):
+        self.s = _api()
+        self.node = node
+        self.w = self.s.load_wallet(wallet_path) if wallet_path else None
+        self._params = None
+
+    def get(self, path):
+        r = self.s.api(self.node, path)
+        if isinstance(r, dict) and r.get("error"):
+            raise SystemExit(f"error: {r['error']}")
+        return r
+
+    @property
+    def params(self):
+        if self._params is None:
+            self._params = self.get("/assets/params")
+        return self._params
+
+    def token(self, tid):
+        return self.get(f"/token/{tid}")
+
+    def tx(self, tx_type, payload, amount=0):
+        if self.w is None:
+            raise SystemExit("this command needs --wallet")
+        ok, msg = self.s.submit_action(self.node, self.w, tx_type, None, int(amount),
+                                       json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False))
+        print(("submitted: " if ok else "REFUSED: ") + (msg or ("it takes effect when the next block confirms it" if ok else "")))
+        return 0 if ok else 1
+
+
+def _units(c: Client, a) -> int:
+    return parse_units(a.amount, c.token(a.asset)["decimals"], a.units)
+
+
+def _order_lock(c: Client, asset, side, price, qty) -> int:
+    if side == "sell":
+        return 0
+    dec = c.token(asset)["decimals"]
+    return -(-(qty * price) // 10 ** dec) + int(c.params["MAX_FILLS_PER_ORDER"])
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="assets_cli", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--node", default=os.environ.get("ARTCOIN_NODE", "http://localhost:5001"))
+    p.add_argument("--wallet", default=os.environ.get("ARTCOIN_WALLET", ""))
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def cmd(name, *args, **flags):
+        sp = sub.add_parser(name)
+        for a in args:
+            sp.add_argument(a)
+        for f, kw in flags.items():
+            sp.add_argument("--" + f.replace("_", "-"), **kw)
+        return sp
+
+    cmd("info")
+    cmd("tokens", limit={"type": int, "default": 50})
+    cmd("token", "asset")
+    cmd("balance", "address")
+    cmd("collections", limit={"type": int, "default": 50})
+    cmd("collection", "collection")
+    cmd("items", "collection", limit={"type": int, "default": 50})
+    cmd("listings", limit={"type": int, "default": 50})
+    cmd("auctions")
+    cmd("book", "asset")
+    cmd("pools")
+    cmd("pool", "asset")
+    q = cmd("quote", "asset", "dir", "amount")
+    q.add_argument("--units", action="store_true")
+
+    t = cmd("token-create", "name", "symbol")
+    t.add_argument("--decimals", type=int, default=2)
+    t.add_argument("--supply", default="0", help="whole tokens (or units with --units)")
+    t.add_argument("--max-supply", default=None)
+    t.add_argument("--mintable", action="store_true")
+    t.add_argument("--uri", default="")
+    t.add_argument("--units", action="store_true")
+    for name, extra in (("token-transfer", ("asset", "to", "amount")), ("token-mint", ("asset", "to", "amount")),
+                        ("token-burn", ("asset", "amount"))):
+        sp = cmd(name, *extra)
+        sp.add_argument("--units", action="store_true")
+
+    cc = cmd("collection-create", "name", "symbol")
+    cc.add_argument("--max-supply", type=int, default=None)
+    cc.add_argument("--royalty-bps", type=int, default=0)
+    cc.add_argument("--closed", action="store_true", help="a collection nobody can mint into")
+    cc.add_argument("--base-uri", default="")
+    im = cmd("item-mint", "collection", "to", "uri")
+    im.add_argument("--sha256", default="")
+    cmd("item-transfer", "collection", "token", "to")
+    cmd("item-burn", "collection", "token")
+
+    li = cmd("list-item", "collection", "token", "price")
+    li.add_argument("--expires", type=int, default=0)
+    lt = cmd("list-token", "asset", "qty", "price", expires={"type": int, "default": 0})
+    lt.add_argument("--units", action="store_true")
+    cmd("listing-cancel", "listing")
+    cmd("buy", "listing")
+
+    ac = cmd("auction-create", "collection", "token", "reserve", "duration")
+    ac.add_argument("--increment-bps", type=int, default=500)
+    cmd("bid", "auction", "amount")
+    cmd("settle", "auction")
+    cmd("auction-cancel", "auction")
+
+    o = cmd("order", "asset", "side", "price", "qty")
+    o.add_argument("--tif", choices=["gtc", "ioc", "post_only"], default="gtc")
+    o.add_argument("--expires", type=int, default=0)
+    o.add_argument("--units", action="store_true")
+    cmd("order-cancel", "order")
+
+    pc = cmd("pool-create", "asset", "tokens", "art")
+    pc.add_argument("--units", action="store_true")
+    pa = cmd("pool-add", "asset", "tokens", "art")
+    pa.add_argument("--min-lp", type=int, default=0)
+    pa.add_argument("--units", action="store_true")
+    pr = cmd("pool-remove", "asset", "lp")
+    pr.add_argument("--min-token", type=int, default=0)
+    pr.add_argument("--min-art", default="0")
+    sw = cmd("swap", "asset", "dir", "amount")
+    sw.add_argument("--min-out", default="0", help="minimum output (tokens or ART, as the amount)")
+    sw.add_argument("--units", action="store_true")
+    return p
+
+
+def run(a) -> int:
+    c = Client(a.node, a.wallet)
+    n = a.cmd
+    # ---- reads
+    if n == "info":
+        st = c.get("/assets/stats")
+        print(json.dumps(st, indent=2))
+        print(json.dumps(c.params, indent=2))
+    elif n == "tokens":
+        for t in c.get(f"/tokens?limit={a.limit}")["tokens"]:
+            print(f"{t['id']}  {t['symbol']:<8} {t['name']:<24} supply {fmt_units(t['supply'], t['decimals'])}  dec {t['decimals']}")
+    elif n == "token":
+        print(json.dumps(c.token(a.asset), indent=2))
+    elif n == "balance":
+        r = c.get(f"/assets/address/{a.address}")
+        for t in r["tokens"]:
+            print(f"{t['symbol']:<8} {fmt_units(t['balance'], t['decimals']):>20}   ({t['asset']})")
+        for it in r["items"]:
+            print(f"item {it['collection']}:{it['token']}  {it['uri']}")
+        for p in r["lp_shares"]:
+            print(f"LP   {p['lp']} shares of pool {p['asset']}")
+    elif n == "collections":
+        for cl in c.get(f"/collections?limit={a.limit}")["collections"]:
+            print(f"{cl['id']}  {cl['symbol']:<8} {cl['name']:<24} minted {cl['minted']}/{cl['max_supply']}  royalty {cl['royalty_bps']} bps")
+    elif n == "collection":
+        print(json.dumps(c.get(f"/collection/{a.collection}"), indent=2))
+    elif n == "items":
+        for it in c.get(f"/collection/{a.collection}/items?limit={a.limit}")["items"]:
+            print(f"#{it['token']:<6} owner {it['owner'][:20]}...  {it['uri']}")
+    elif n == "listings":
+        for li in c.get(f"/market/listings?limit={a.limit}")["listings"]:
+            what = f"item {li['collection']}:{li['token']}" if li["kind"] == "item" else f"{li['qty']} units of {li['asset']}"
+            print(f"{li['id']}  {what:<44} {fmt_art(li['price'])}")
+    elif n == "auctions":
+        r = c.get("/market/auctions")
+        for au in r["auctions"]:
+            print(f"{au['id']}  item {au['collection']}:{au['token']}  reserve {fmt_art(au['reserve'])}  bid {fmt_art(au['bid'])}  "
+                  f"ends at block {au['end']} (now {r['height']})")
+    elif n == "book":
+        b = c.get(f"/market/orderbook/{a.asset}")
+        dec = b["decimals"]
+        print(f"{b['symbol']}: price in ART per whole token")
+        for lv in reversed(b["asks"][:10]):
+            print(f"  ask {fmt_units(lv['price'], 8):>14}  {fmt_units(lv['qty'], dec):>16}")
+        print("  " + "-" * 36)
+        for lv in b["bids"][:10]:
+            print(f"  bid {fmt_units(lv['price'], 8):>14}  {fmt_units(lv['qty'], dec):>16}")
+    elif n == "pools":
+        for p in c.get("/amm/pools")["pools"]:
+            print(f"{p['asset']}  {p['symbol']:<8} token {p['token']}  art {fmt_art(p['art'])}  lp {p['lp_total']}")
+    elif n == "pool":
+        print(json.dumps(c.get(f"/amm/pool/{a.asset}"), indent=2))
+    elif n == "quote":
+        dec = c.token(a.asset)["decimals"]
+        amount = parse_art(a.amount) if a.dir == "buy" else parse_units(a.amount, dec, a.units)
+        r = c.get(f"/amm/quote?asset={a.asset}&dir={a.dir}&amount_in={amount}")
+        out = r["amount_out"]
+        print("the swap would fail" if out is None else
+              (f"you receive {fmt_units(out, dec)} tokens" if a.dir == "buy" else f"you receive {fmt_art(out)}"))
+    # ---- writes
+    elif n == "token-create":
+        p = {"name": a.name, "symbol": a.symbol, "decimals": a.decimals,
+             "supply": parse_units(a.supply, a.decimals, a.units), "mintable": a.mintable}
+        if a.max_supply is not None:
+            p["max_supply"] = parse_units(a.max_supply, a.decimals, a.units)
+        if a.uri:
+            p["uri"] = a.uri
+        return c.tx("token_create", p, c.params["TOKEN_CREATE_FEE"])
+    elif n in ("token-transfer", "token-mint"):
+        key = n.replace("-", "_")
+        return c.tx(key, {"asset": a.asset, "to": a.to, "amount": _units(c, a)})
+    elif n == "token-burn":
+        return c.tx("token_burn", {"asset": a.asset, "amount": _units(c, a)})
+    elif n == "collection-create":
+        p = {"name": a.name, "symbol": a.symbol}
+        if a.max_supply is not None:
+            p["max_supply"] = a.max_supply
+        if a.royalty_bps:
+            p["royalty_bps"] = a.royalty_bps
+        if a.closed:
+            p["mintable"] = False
+        if a.base_uri:
+            p["base_uri"] = a.base_uri
+        return c.tx("collection_create", p, c.params["COLLECTION_CREATE_FEE"])
+    elif n == "item-mint":
+        p = {"collection": a.collection, "to": a.to, "uri": a.uri}
+        if a.sha256:
+            p["sha256"] = a.sha256
+        return c.tx("item_mint", p, c.params["ITEM_MINT_FEE"])
+    elif n == "item-transfer":
+        return c.tx("item_transfer", {"collection": a.collection, "token": int(a.token), "to": a.to})
+    elif n == "item-burn":
+        return c.tx("item_burn", {"collection": a.collection, "token": int(a.token)})
+    elif n == "list-item":
+        p = {"kind": "item", "collection": a.collection, "token": int(a.token), "price": parse_art(a.price)}
+        if a.expires:
+            p["expires"] = a.expires
+        return c.tx("listing_create", p)
+    elif n == "list-token":
+        dec = c.token(a.asset)["decimals"]
+        p = {"kind": "token", "asset": a.asset, "qty": parse_units(a.qty, dec, a.units), "price": parse_art(a.price)}
+        if a.expires:
+            p["expires"] = a.expires
+        return c.tx("listing_create", p)
+    elif n == "listing-cancel":
+        return c.tx("listing_cancel", {"listing": a.listing})
+    elif n == "buy":
+        li = c.get(f"/market/listing/{a.listing}")
+        return c.tx("listing_buy", {"listing": a.listing}, li["price"])
+    elif n == "auction-create":
+        return c.tx("auction_create", {"collection": a.collection, "token": int(a.token), "reserve": parse_art(a.reserve),
+                                       "duration": int(a.duration), "min_increment_bps": a.increment_bps})
+    elif n == "bid":
+        amt = parse_art(a.amount)
+        return c.tx("auction_bid", {"auction": a.auction, "amount": amt}, amt)
+    elif n == "settle":
+        return c.tx("auction_settle", {"auction": a.auction})
+    elif n == "auction-cancel":
+        return c.tx("auction_cancel", {"auction": a.auction})
+    elif n == "order":
+        dec = c.token(a.asset)["decimals"]
+        qty, price = parse_units(a.qty, dec, a.units), parse_art(a.price)
+        p = {"asset": a.asset, "side": a.side, "price": price, "qty": qty}
+        if a.tif != "gtc":
+            p["tif"] = a.tif
+        if a.expires:
+            p["expires"] = a.expires
+        return c.tx("order_place", p, _order_lock(c, a.asset, a.side, price, qty))
+    elif n == "order-cancel":
+        return c.tx("order_cancel", {"order": a.order})
+    elif n in ("pool-create", "pool-add"):
+        dec = c.token(a.asset)["decimals"]
+        art = parse_art(a.art)
+        p = {"asset": a.asset, "token_amount": parse_units(a.tokens, dec, a.units), "art": art}
+        if n == "pool-add":
+            p["min_lp"] = a.min_lp
+        return c.tx(n.replace("-", "_"), p, art)
+    elif n == "pool-remove":
+        return c.tx("pool_remove", {"asset": a.asset, "lp": int(a.lp), "min_token": a.min_token,
+                                    "min_art": parse_art(a.min_art)})
+    elif n == "swap":
+        dec = c.token(a.asset)["decimals"]
+        if a.dir == "buy":
+            amount_in, min_out = parse_art(a.amount), parse_units(a.min_out, dec, a.units)
+        else:
+            amount_in, min_out = parse_units(a.amount, dec, a.units), parse_art(a.min_out)
+        return c.tx("pool_swap", {"asset": a.asset, "dir": a.dir, "amount_in": amount_in, "min_out": min_out},
+                    amount_in if a.dir == "buy" else 0)
+    return 0
+
+
+def main(argv=None) -> int:
+    return run(build_parser().parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

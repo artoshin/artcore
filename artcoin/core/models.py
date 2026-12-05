@@ -1,0 +1,228 @@
+"""ArtCoin — Core data models: Block, Transaction, merkle_root
+
+amount/fee/timestamp are now plain ints (artoshi / unix seconds).
+No float ever enters tx_hash() or Block.compute_hash() -- this is what makes
+independently-run nodes compute byte-identical hashes for the same data.
+"""
+
+import hashlib, json, time
+from dataclasses import dataclass, field, asdict
+from typing import List, Optional, Dict, Any
+
+from .constants import MIN_TX_FEE, FEE_PER_BYTE
+
+# Transactions that a USER signs and that pay a fee to the miner: plain
+# transfers plus every state-changing action (see core/actions.py). Their
+# effect on NFT ownership, the validator registry, staking and governance is
+# applied by the block state transition, identically on every node.
+# Native assets (docs/21-assets.md): tokens, NFT collections, marketplace, auctions, order book and AMM pools.
+SHIELD_ACTION_TYPES = ("shield_deposit", "shield_withdraw")      # docs/22-shield-pool.md (own activation height)
+SPOOL_ACTION_TYPES = ("spool_deposit", "spool_withdraw", "spool_transfer")        # docs/24-shielded-staking.md
+ASSET_ACTION_TYPES = SHIELD_ACTION_TYPES + SPOOL_ACTION_TYPES + (
+    "token_create", "token_transfer", "token_mint", "token_burn",
+    "collection_create", "item_mint", "item_transfer", "item_burn",
+    "listing_create", "listing_cancel", "listing_buy",
+    "auction_create", "auction_bid", "auction_settle", "auction_cancel",
+    "order_place", "order_cancel",
+    "pool_create", "pool_add", "pool_remove", "pool_swap",
+)
+ACTION_TYPES = ("nft_transfer", "nft_merge", "validator_register",
+                "validator_set_name", "validator_exit", "validator_commission", "validator_slash",
+                "stake", "unstake", "claim", "gov_propose", "gov_vote") + ASSET_ACTION_TYPES
+FEE_TYPES = ("transfer",) + ACTION_TYPES
+
+
+# -- Merkle root ---------------------------------------------------------------
+
+def merkle_root(tx_hashes: List[str]) -> str:
+    """A Bitcoin-style Merkle root"""
+    if not tx_hashes:
+        return "0" * 64
+    layer = list(tx_hashes)
+    while len(layer) > 1:
+        if len(layer) % 2 == 1:
+            layer.append(layer[-1])   # odd count -> duplicate the last one
+        layer = [
+            hashlib.sha256((layer[i] + layer[i+1]).encode()).hexdigest()
+            for i in range(0, len(layer), 2)
+        ]
+    return layer[0]
+
+
+def _int_timestamp() -> int:
+    """Consensus timestamps are always whole unix seconds -- never float."""
+    return int(time.time())
+
+
+# -- Transaction -----------------------------------------------------------------
+
+@dataclass
+class Transaction:
+    sender:     str
+    recipient:  str
+    amount:     int           # artoshi (1 ART = 100,000,000 artoshi)
+    fee:        int           # artoshi
+    nonce:      int
+    timestamp:  int           = field(default_factory=_int_timestamp)
+    tx_type:    str           = "transfer"
+    memo:       str           = ""
+    signature:  str           = ""
+    public_key: str           = ""
+    chain_id:   str           = ""      # replay attack protection
+
+    # tx_type values:
+    #   transfer        -- an ordinary transfer
+    #   coinbase        -- mining reward
+    #   stake           -- staking to a validator
+    #   unstake_release -- unbonding-finished withdrawal
+    #   staker_reward   -- a staker's reward
+    #   validator_reg   -- validator registration (burn)
+    #   nft_transfer    -- transferring an NFT
+    #   nft_merge_fee   -- NFT merge fee
+
+    def __post_init__(self):
+        # Guard against float creeping into consensus data
+        self.amount    = int(self.amount)
+        self.fee       = int(self.fee)
+        self.nonce     = int(self.nonce)
+        self.timestamp = int(self.timestamp)
+
+    def text_problem(self) -> Optional[str]:
+        """None if every text field can be hashed (valid UTF-8), else a message.
+
+        A lone surrogate such as "\\ud800" is a valid JSON escape but cannot be
+        encoded as UTF-8, so tx_hash() used to raise UnicodeEncodeError deep
+        inside add_transaction / submit_block. Reject such a tx up front."""
+        for name in ("sender", "recipient", "tx_type", "memo", "signature",
+                     "public_key", "chain_id"):
+            v = getattr(self, name)
+            if not isinstance(v, str):
+                return f"Field {name} must be text"
+            try:
+                v.encode("utf-8")
+            except UnicodeError:
+                return f"Field {name} is not valid UTF-8 text"
+        return None
+
+    def signing_payload(self) -> bytes:
+        """Canonical bytes that tx_hash() hashes (and therefore what is signed).
+
+        (B2) the old format was a bare string concatenation
+        (f"{sender}{recipient}{amount}{fee}..."), so the boundary between two
+        neighbouring fields was ambiguous: amount=123456789,fee=15000 and
+        amount=1234567891,fee=5000 produced the SAME hash, i.e. the SAME
+        signature stayed valid after a relay moved value between fields.
+
+        New format: a JSON array with a fixed field order and an explicit
+        version tag, compact separators, UTF-8 (no ASCII escaping). Every
+        field is delimited and typed, so no two different transactions can
+        share a payload. The wallet JS must produce byte-identical output:
+        see docs/TX_HASH_SPEC.md (JSON.stringify([...]) is identical for the
+        values used here; amounts stay below 2^53).
+        """
+        fields = ["artcoin-tx-v2", self.sender, self.recipient,
+                  int(self.amount), int(self.fee), int(self.nonce),
+                  int(self.timestamp), self.tx_type, self.memo, self.chain_id]
+        return json.dumps(fields, separators=(",", ":"),
+                          ensure_ascii=False).encode("utf-8")
+
+    def tx_hash(self) -> str:
+        return hashlib.sha256(self.signing_payload()).hexdigest()
+
+    def size_bytes(self) -> int:
+        """Approximate byte size (for fee calculation)"""
+        base = 200
+        base += len(self.memo.encode())
+        base += len(self.signature) // 2 if self.signature else 0
+        base += len(self.public_key) // 2 if self.public_key else 0
+        return base
+
+    def wire_size(self) -> int:
+        """EXACT bytes this transaction takes inside a block's JSON (what MAX_BLOCK_BYTES is measured on): the
+        `size_bytes()` estimate used for fees is ~40% too small, so filling a block by it produced blocks the node itself
+        refused as "too large" (audit #1). +2 for the ", " between transactions."""
+        import json as _json
+        return len(_json.dumps(self.to_dict()).encode()) + 2
+
+    def calc_min_fee(self) -> int:
+        """The minimum fee required for this tx (int artoshi)"""
+        return max(self.size_bytes() * FEE_PER_BYTE, MIN_TX_FEE)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Transaction":
+        fields = set(cls.__dataclass_fields__)
+        return cls(**{k: d[k] for k in d if k in fields})
+
+
+# -- Block -------------------------------------------------------------------
+
+@dataclass
+class Block:
+    index:         int
+    transactions:  List[Transaction]
+    previous_hash: str
+    timestamp:     int            # unix seconds -- int, never float
+    nonce:         int
+    miner:         str
+    difficulty:    int
+    merkle_root:   str
+    hash:          str           = ""
+    art_score:     Dict          = field(default_factory=dict)
+    nft:           Optional[Dict] = None
+
+    def __post_init__(self):
+        self.timestamp = int(self.timestamp)
+
+    def compute_hash(self) -> str:
+        header = {
+            "index":         self.index,
+            "previous_hash": self.previous_hash,
+            "merkle_root":   self.merkle_root,
+            "timestamp":     self.timestamp,
+            "nonce":         self.nonce,
+            "miner":         self.miner,
+            "difficulty":    self.difficulty,
+        }
+        raw = json.dumps(header, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    def total_fees(self) -> int:
+        return sum(
+            tx.fee for tx in self.transactions
+            if tx.tx_type in FEE_TYPES
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "index":         self.index,
+            "transactions":  [tx.to_dict() for tx in self.transactions],
+            "previous_hash": self.previous_hash,
+            "timestamp":     self.timestamp,
+            "nonce":         self.nonce,
+            "miner":         self.miner,
+            "difficulty":    self.difficulty,
+            "merkle_root":   self.merkle_root,
+            "hash":          self.hash,
+            "art_score":     self.art_score,
+            "nft":           self.nft,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Block":
+        txs = [Transaction.from_dict(t) for t in d.get("transactions", [])]
+        return cls(
+            index         = d["index"],
+            transactions  = txs,
+            previous_hash = d["previous_hash"],
+            timestamp     = d["timestamp"],
+            nonce         = d["nonce"],
+            miner         = d["miner"],
+            difficulty    = d["difficulty"],
+            merkle_root   = d["merkle_root"],
+            hash          = d.get("hash", ""),
+            art_score     = d.get("art_score", {}),
+            nft           = d.get("nft"),
+        )

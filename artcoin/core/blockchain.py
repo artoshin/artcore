@@ -1,0 +1,2075 @@
+"""ArtCoin — Blockchain core"""
+import hashlib, json, time, math
+from collections import defaultdict, deque
+from typing import List, Dict, Tuple, Optional
+
+from . import constants as C
+# constants are accessed as C.NAME (module attribute), never bound as
+# bare local names. TestnetConfig.apply() mutates the `constants` module's
+# attributes at runtime; a `from .constants import C.BLOCK_REWARD` bare-name
+# import would freeze the *original* value into this module's namespace at
+# import time, silently ignoring any later testnet override.
+from .units import artoshi_to_str, artoshi_to_art, art_to_artoshi
+from .models import Block, Transaction, merkle_root, FEE_TYPES, ACTION_TYPES
+from . import actions as _actions
+from .difficulty import (
+    compact_to_target, target_to_compact, initial_target, asert_target,
+    stall_eased_target, max_target, difficulty_bits, block_work,
+)
+from .nft import ArtNFT
+from .assets import AssetState
+from .poaw import aesthetic_score, meets_difficulty, nft_rarity_q
+from .utxo import UTXOSet
+from .fee_market import FeeMarket
+from .finality import confirm_status, get_confirmation_level
+from .security import (
+    validate_timestamp, get_last_n_timestamps, min_next_timestamp,
+    CheckpointManager, verify_coinbase_amount,
+    detect_selfish_mining,
+)
+from ..validator.registry import ValidatorRegistry
+from ..governance.proposals import Governance
+from ..pool.mining_pool import MiningPool
+
+
+import functools as _functools
+
+def _mutates_state(fn):
+    """Marks a method that changes snapshot state OUTSIDE of block processing
+    (governance, validator registry, mining pool, NFT transfers...). Such
+    changes are not reproducible by replaying blocks, so the next block commit
+    must write a state snapshot even if it is not a SNAPSHOT_INTERVAL boundary
+    (same durability as before: persisted together with the next block)."""
+    @_functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        self._state_dirty = True
+        return fn(self, *a, **k)
+    return wrapper
+
+
+# -- Transaction classes -------------------------------------------------------
+#   transfer / ACTION_TYPES  user-signed, fully verified inside the block; the
+#                            actions change NFT ownership, the validator
+#                            registry, stakes and governance through the block
+#                            state transition (core/actions.py)
+#   coinbase                 the block reward (exactly one, always first)
+#   attestation              a validator node's signed "I saw block <hash>"
+# There are no node-issued transactions any more: every state change is signed
+# by its owner and applied identically by every node.
+# "attestation": a validator node's signed statement "I saw block <hash> at
+# height <n>". Signed with the validator's own key, so it is verified inside the
+# block like a transfer; it moves no money (amount = fee = 0). It counts toward
+# the validator's uptime in the epoch that contains block <n>.
+ATTEST_TYPE       = "attestation"
+ATTEST_NEW        = "Attestation accepted"        # relayed to peers
+ATTEST_KNOWN      = "Attestation already known"   # not relayed
+USER_TYPES        = ("transfer",) + ACTION_TYPES
+LEGACY_SYSTEM_TYPES = ("unstake_release", "staker_reward", "validator_reward",
+                       "validator_reg", "governance_proposal", "nft_merge_fee")
+ZERO_ADDR         = "0" * 64
+MAX_ORPHANS       = 256
+
+
+class Blockchain:
+    _state_dirty = False   # see _mutates_state
+
+    def __init__(self, testnet: bool = False, prune_blocks: int = C.DEFAULT_PRUNE_BLOCKS,
+                db_path: Optional[str] = None):
+        if prune_blocks:
+            # in-memory pruning (`self.chain = self.chain[keep_from:]`) corrupted the chain -- the next block index, the
+            # height and every `chain[index]` lookup are computed from len(self.chain), so after the first prune new blocks were
+            # numbered 21, 22, ... under a first block numbered 101. It was off by default (DEFAULT_PRUNE_BLOCKS = 0) and never
+            # used; refuse it until pruning is designed properly (docs/17-pruning.md) instead of silently forking the node.
+            raise ValueError("block pruning is not supported (it corrupted block indices); use prune_blocks=0")
+        self.testnet       = testnet
+        self.prune_blocks  = 0
+        self.chain: List[Block]            = []
+        self.pending_tx: List[Transaction] = []
+        # Difficulty (ASERT): `difficulty` is the compact target the NEXT block
+        # needs if it arrives on time; `anchor_*` define the schedule.
+        self.anchor_target = initial_target()           # int; 0 => PoW disabled (regtest)
+        self.anchor_time: Optional[int] = None          # timestamp of block 1
+        self.difficulty    = target_to_compact(self.anchor_target)
+        self.nfts: Dict[str, ArtNFT]       = {}
+        self.account_nonces                = defaultdict(int)
+        # Validator attestations. attest_book[h] = validators whose attestation of
+        # block h is already in the chain (duplicate guard, window only); the
+        # uptime counters live in registry.epochs. attestation_pool = signed
+        # attestations waiting for a block (RAM only).
+        self.attest_book: Dict[int, set]   = {}
+        self.attestation_pool: Dict[tuple, Transaction] = {}
+        self.reward_pool   = 0      # int artoshi
+        self.orphan_blocks: Dict[str, Block] = {}
+        self.side_blocks: Dict[str, Block] = {}     # competing-branch blocks by hash (bounded)
+        self.pre_confirmed: dict           = {}
+        self.fee_market       = FeeMarket()
+        self.registry      = ValidatorRegistry()
+        self.governance    = Governance()
+        self.assets        = AssetState()        # native tokens, collections, marketplace, order book, pools (core/assets.py)
+        self.mining_pool: Optional[MiningPool] = None   # only cmd_pool_start() creates this
+        self.utxo          = UTXOSet()
+        self.checkpoints   = CheckpointManager()
+        # Replay attack protection
+        self.confirmed_tx_hashes: set = set()   # set of confirmed TX hashes
+        self.chain_id: str = ""                  # derived from the genesis hash
+        # O(1) lookup: address → [{tx_hash, block_idx, amount, tx_type}]
+        self._tx_index: dict = defaultdict(list)
+        # (Step 3) optional SQLite-backed persistence (see storage.py).
+        # `store` stays None unless a db_path is given, so nothing about
+        # existing in-memory/JSON-save usage changes for callers who don't
+        # opt in.
+        self.store = None
+        self._create_genesis()
+        if db_path:
+            from .storage import ChainStore
+            self.store = ChainStore(db_path)
+            stored_genesis = self.store.genesis_hash()
+            if stored_genesis is not None and stored_genesis != self.chain[0].hash:
+                self.store.close(); self.store = None
+                raise ValueError(f"{db_path} belongs to another chain (stored genesis {stored_genesis[:12]}..., "
+                                 f"this network's is {self.chain[0].hash[:12]}...); archive it (tools/restart_testnet.sh)")
+            if self.store.tip_height() < 0:
+                self.store.append_block(self.chain[0])
+                self.store.save_state_snapshot(0, self._state_snapshot_dict())
+
+    # ── Genesis ──────────────────────────────────────────────
+    def _create_genesis(self):
+        gtx = Transaction(
+            sender="0"*64, recipient="ArtCoin_Genesis",
+            amount=0, fee=0, nonce=0, timestamp=0, tx_type="coinbase",
+            memo=C.TESTNET_GENESIS_MEMO if self.testnet else C.MAINNET_GENESIS_MEMO)
+        mr = merkle_root([gtx.tx_hash()])
+        g  = Block(index=0, transactions=[gtx], previous_hash="0"*64,
+                   timestamp=0, nonce=0, miner="genesis",
+                   difficulty=0, merkle_root=mr)
+        g.hash      = g.compute_hash()
+        g.art_score = aesthetic_score(g.hash)
+        self.chain.append(g)
+        self.utxo.process_block(g)
+        self.checkpoints.HARDCODED[0] = g.hash
+        self._index_block_txs(g)
+        # (critical, mainnet launch-blocking) chain_id used to
+        # append a RANDOM 4-byte salt (os.urandom(4)) for every non-testnet
+        # (i.e. mainnet) node. The genesis block's fields are all fixed
+        # constants (amount=0, fee=0, nonce=0, timestamp=0, difficulty=0)
+        # -- nothing about it varies by config -- so every mainnet node's
+        # genesis *hash* is identical, but each independently-started node
+        # got its OWN random chain_id anyway. validate_tx() rejects any tx
+        # whose chain_id doesn't match self.chain_id (see below), so two
+        # freshly-bootstrapped mainnet nodes could never accept each
+        # other's transactions -- this would have silently fragmented
+        # mainnet into as many incompatible chain_ids as there were nodes
+        # that started from scratch, discovered only once real multi-node
+        # testing began. Fixed: the mainnet/testnet distinction is now a
+        # FIXED suffix ("main"/"test"), deterministic and identical for
+        # every node, exactly like testnet's suffix already was.
+        _suffix = "test" if self.testnet else "main"
+        self.chain_id = g.hash[:12] + _suffix  # 16 chars, identical on every node
+
+    # ── Properties ───────────────────────────────────────────
+    @property
+    def last_block(self) -> Block: return self.chain[-1]
+    @property
+    def _lock(self):
+        """One writer at a time (REST threads, P2P, miner). Lazy so objects built
+        with cls.__new__ (open_db/load) get one too."""
+        lk = self.__dict__.get("_lk")
+        if lk is None:
+            lk = self.__dict__.setdefault("_lk", __import__("threading").RLock())
+        return lk
+
+    @property
+    def height(self) -> int: return len(self.chain) - 1
+
+    def era(self, idx=None):
+        return (idx if idx is not None else self.height) // C.HALVING_INTERVAL
+
+    def block_reward(self, idx=None) -> int:
+        """Int artoshi. Integer floor division -- reproduces Bitcoin-style
+        halving exactly, giving identical results on any machine."""
+        return C.BLOCK_REWARD // (2 ** self.era(idx))
+
+    def nft_mint_interval(self, era: int) -> int:
+        """
+        The NFT mint interval doubles (gets rarer) each halving era:
+        era0 -> every block (1), era1 -> every 8 blocks, era2 -> 16,
+        era3 -> 32, ... General formula: 8 * 2^(era-1) for era>=1.
+        Designed so early participants can capture a larger share of the
+        NFT supply (same principle as block reward halving, but applied
+        to NFTs specifically).
+        """
+        if era <= 0:
+            return 1
+        return 8 * (2 ** (era - 1))
+
+    def _nft_should_mint(self, block_index: int, era: int) -> bool:
+        """Whether this block should mint an NFT -- each era restarts its own
+        offset from 0 (an era's first block always mints)."""
+        interval = self.nft_mint_interval(era)
+        blocks_into_era = block_index % C.HALVING_INTERVAL
+        return blocks_into_era % interval == 0
+
+    def validator_active(self):
+        return self.height >= C.VALIDATOR_PHASE_START
+
+    # ── ChainLocks (v4, docs/27-chainlocks.md) ────────────────
+    @property
+    def locked_height(self) -> int:
+        """Highest block of OUR chain that validators with >= 2/3 of the lock weight have attested (0 = none). This node never
+        reorganises below it. Node-local fork-choice state (not part of the consensus state hash): it only ever moves up."""
+        return int(self.__dict__.get("_locked_height", 0))
+
+    def lock_weights(self) -> Dict[str, int]:
+        """{validator: lock weight} of the validators active at our tip, weight = (100 + nft_boost) x bonded stake (own +
+        delegated, artoshi). Empty (= no locks, plain proof of work) before the validator phase or with fewer than
+        C.CHAINLOCK_MIN_VALIDATORS active validators."""
+        if not self.validator_active():
+            return {}
+        from .fixed import to_sat
+        w = {v.address: (100 + int(v.nft_boost)) * to_sat(v.stake)
+             for v in self.registry.get_active(self.height) if v.slash_count == 0 and to_sat(v.stake) > 0}
+        return w if len(w) >= C.CHAINLOCK_MIN_VALIDATORS else {}
+
+    def _lock_signers(self, h: int) -> set:
+        """Validators whose attestation of OUR block at height h we hold (included on chain, or waiting in the pool)."""
+        return set(self.attest_book.get(h, ())) | {s for (s, hh) in self.attestation_pool if hh == h}
+
+    def _update_locks(self) -> None:
+        """Move locked_height up to the highest recent block whose attesters hold >= 2/3 of the lock weight."""
+        ws = self.lock_weights()
+        if not ws:
+            return
+        total = sum(ws.values())
+        for b in self.chain[-(C.ATTEST_WINDOW + 2):]:          # (by block index: a pruned chain does not start at 0)
+            if b.index <= self.locked_height or b.index < 1:
+                continue
+            got = sum(ws.get(a, 0) for a in self._lock_signers(b.index))
+            if 3 * got >= 2 * total:
+                self.__dict__["_locked_height"] = b.index
+                self.__dict__["_locked_hash"] = b.hash
+
+    def chainlock_status(self) -> dict:
+        ws = self.lock_weights()
+        lh = self.locked_height
+        return {"enabled": bool(ws), "locked_height": lh,
+                "locked_hash": self.__dict__.get("_locked_hash") if lh else None,
+                "validators": len(ws), "min_validators": C.CHAINLOCK_MIN_VALIDATORS,
+                "total_weight": sum(ws.values()), "quorum": "2/3 of the lock weight",
+                "tip": self.height}
+
+    def calc_fee(self, size_bytes=250) -> int:
+        return max(size_bytes * C.FEE_PER_BYTE, C.MIN_TX_FEE)
+
+    # ── Balance (UTXO-based O(1)) ────────────────────────────
+    def get_balance(self, address: str, at_block: int = None) -> int:
+        """Spendable balance (int artoshi) in block `at_block` (default: the next block) = UTXO balance - money minted too recently to
+        be spent (coinbase / claim, COINBASE_MATURITY) - locked money (validator stake, delegations, unbonding). Pure function of the
+        chain state: unclaimed rewards are NOT counted until a `claim` mints them."""
+        if at_block is None:
+            at_block = self.height + 1
+        bal = self.utxo.get_spendable(address, at_block) - self.registry.locked_of(address)
+        return max(bal, 0)
+
+    def get_immature(self, address: str, at_block: int = None) -> int:
+        """Minted money of `address` that is still maturing (not yet spendable in `at_block`, default the next block)."""
+        return self.utxo.immature(address, self.height + 1 if at_block is None else at_block)
+
+    def _bal_art(self, address: str) -> float:
+        """Wraps get_balance() as an ART float for validator/registry.py"""
+        return float(artoshi_to_art(self.get_balance(address)))
+
+    def get_nfts(self, address: str) -> List[ArtNFT]:
+        return [n for n in self.nfts.values() if n.owner == address]
+
+    def get_address_txs(self, address: str) -> list:
+        """O(1) lookup -- uses _tx_index"""
+        return list(self._tx_index.get(address, []))
+
+    def _index_block_txs(self, block) -> None:
+        """Update the tx index every time a block is confirmed"""
+        for tx in block.transactions:
+            entry = {
+                "tx_hash":   tx.tx_hash(),
+                "block_idx": block.index,
+                "amount":    tx.amount,
+                "fee":       tx.fee,
+                "tx_type":   tx.tx_type,
+                "timestamp": tx.timestamp,
+                "sender":    tx.sender,
+                "recipient": tx.recipient,
+            }
+            if tx.sender not in ("0"*64,):
+                self._tx_index[tx.sender].append(entry)
+            if tx.recipient not in ("ArtCoin_Genesis",):
+                self._tx_index[tx.recipient].append(entry)
+
+    # ── TX Validation ─────────────────────────────────────────
+    def validate_tx(self, tx: Transaction, _readd: bool = False) -> Tuple[bool, str]:
+        with self._lock:
+            return self._validate_tx(tx, _readd)
+
+    # -- mempool chaining ------------------------------------------------------
+    def _pending_of(self, sender: str) -> list:
+        return [t for t in self.pending_tx if t.sender == sender and t.tx_type in USER_TYPES]
+
+    def next_nonce(self, address: str) -> int:
+        """Nonce for the address' NEXT transaction: confirmed nonce, plus every
+        unconfirmed transaction it already has in the mempool."""
+        with self._lock:
+            n = self.account_nonces.get(address, 0)
+            for t in self._pending_of(address):
+                n = max(n, t.nonce)
+            return n + 1
+
+    def _action_allowed(self, sender: str) -> bool:
+        """Failed action dry-runs cost the sender nothing but cost us CPU: after
+        C.ACTION_FAIL_LIMIT rejected ones in a minute the node stops dry-running
+        that sender's actions until the window passes."""
+        fails = self.__dict__.setdefault("_action_fails", {})
+        now = time.time()
+        recent = [t for t in fails.get(sender, ()) if now - t < 60]
+        if recent:
+            fails[sender] = recent
+        else:
+            fails.pop(sender, None)
+        return len(recent) < C.ACTION_FAIL_LIMIT
+
+    def _note_action_failure(self, sender: str) -> None:
+        fails = self.__dict__.setdefault("_action_fails", {})
+        if len(fails) > 10_000:
+            fails.clear()
+        fails.setdefault(sender, []).append(time.time())
+
+    def _validate_tx(self, tx: Transaction, _readd: bool = False) -> Tuple[bool, str]:
+        bad = tx.text_problem()
+        if bad:
+            return False, bad
+        if tx.tx_type == "coinbase" or tx.tx_type in LEGACY_SYSTEM_TYPES:
+            return False, f"System transaction type '{tx.tx_type}' cannot be submitted by clients"
+        if tx.tx_type not in USER_TYPES:
+            return False, f"Unknown transaction type: {tx.tx_type!r}"
+        if tx.amount < 0 or tx.fee < 0:
+            return False, "Negative amount or fee"
+        if tx.sender == ZERO_ADDR:
+            return False, "Invalid sender"
+        if tx.recipient != ZERO_ADDR:
+            from .security import is_valid_address
+            if not is_valid_address(tx.recipient):
+                return False, "Invalid recipient address (format/checksum)"
+
+        # 1. Signature & public key -- checked first (protects against a forged sender)
+        if not tx.signature or not tx.public_key:
+            return False, "Signature and public key required"
+
+        # Public key → address binding + signature, with the scheme the sender's address names (core/sigscheme.py;
+        # ART1 = ECDSA/secp256k1 via coincurve/libsecp256k1, ART2 reserved for post-quantum)
+        from .sigscheme import verify_sender, FORMAT, MISMATCH, SCHEME
+        sig_ok, kind, sig_msg = verify_sender(tx.sender, tx.public_key, tx.signature, tx.tx_hash())
+        if not sig_ok:
+            if kind == FORMAT:
+                return False, "Invalid public key format"
+            if kind == MISMATCH:
+                return False, "Public key does not match sender address (address mismatch)"
+            return False, sig_msg
+
+        # 2. Chain ID check (cross-chain replay protection)
+        # (B1) an EMPTY chain_id used to be accepted, which defeated the
+        # protection (a tx signed with chain_id="" is valid on every chain).
+        if self.chain_id and tx.chain_id != self.chain_id:
+            return False, f"Chain ID mismatch: {tx.chain_id!r} != {self.chain_id!r}"
+
+        # 3. Replay attack check
+        tx_h = tx.tx_hash()
+        if tx_h in self.confirmed_tx_hashes:
+            return False, "Replay attack: TX already confirmed"
+
+        # TX timestamp window: older than 2 hours, or more than 10 min in the future
+        import time as _time
+        now = _time.time()
+        if tx.timestamp < now - 7200 and not _readd:   # (a tx coming back after a reorg may be old)
+            return False, f"TX too old (2+ hours): replay reject"
+        if tx.timestamp > now + 600:
+            return False, f"TX timestamp in the future (10+ min): reject"
+
+        # 2. Memo length limit (spam / block-fill protection)
+        if len(tx.memo) > (256 if tx.tx_type == "transfer" else _actions.MAX_ACTION_MEMO):
+            return False, f"Memo too long: {len(tx.memo)} chars"
+
+        # 3. Minimum amount (dust attack protection)
+        if tx.tx_type == "transfer" and tx.amount > 0 and tx.amount < C.MIN_TX_AMOUNT:
+            return False, f"Amount too small: {tx.amount} (min {C.MIN_TX_AMOUNT})"
+
+        # 3. Nonce -- chained: a sender may queue up to C.MAX_PENDING_PER_SENDER
+        # transfers; each must follow the previous one (RBF of a queued nonce is
+        # allowed). An ACTION (stake, register, vote, ...) depends on the exact
+        # state it will run in, so it may only be sent when nothing else of the
+        # sender is waiting, and nothing may be queued behind a pending action.
+        confirmed = self.account_nonces[tx.sender]
+        pend = self._pending_of(tx.sender)
+        same = [t for t in pend if t.nonce == tx.nonce]
+        others = [t for t in pend if t.nonce != tx.nonce]
+        nxt = max([confirmed] + [t.nonce for t in pend]) + 1
+        if tx.nonce <= confirmed:
+            return False, f"Invalid nonce: {tx.nonce} (expected {nxt})"
+        if not same and tx.nonce != nxt:
+            return False, f"Invalid nonce: {tx.nonce} (expected {nxt})"
+        if not same and len(pend) >= C.MAX_PENDING_PER_SENDER:
+            return False, f"Too many unconfirmed transactions from this address (max {C.MAX_PENDING_PER_SENDER})"
+        if tx.tx_type != "transfer" and others:
+            return False, "An action needs the sender's earlier transactions to confirm first"
+        if any(t.tx_type != "transfer" for t in others):
+            return False, "The sender has a pending action; wait for it to confirm"
+
+        # 4. Balance (what its own earlier queued transactions will spend is not available)
+        queued = sum(t.amount + t.fee for t in pend if t.nonce < tx.nonce)
+        bal = self.get_balance(tx.sender) - queued
+        if bal < tx.amount + tx.fee:
+            return False, f"Insufficient balance: {bal:.6f}"
+
+        # 5. Fee
+        min_fee = tx.calc_min_fee()
+        if tx.fee < min_fee:
+            return False, f"Fee too low: {tx.fee:.6f} (min {min_fee:.6f})"
+
+        # 6. Actions: dry-run the state transition on the current tip and undo it
+        if tx.tx_type != "transfer":
+            if not self._action_allowed(tx.sender):
+                return False, "Too many rejected actions from this address; try again in a minute"
+            ctx = self._new_tx_ctx(int(time.time()))
+            try:
+                err = self._tx_problem(tx, ctx, len(self.chain))
+            finally:
+                _actions.rollback(self, ctx["undo"])
+            if err:
+                self._note_action_failure(tx.sender)
+                return False, err
+
+        return True, "ok"
+
+    def add_transaction(self, tx: Transaction) -> Tuple[bool, str]:
+        with self._lock:
+            return self._add_transaction(tx)
+
+    def _add_transaction(self, tx: Transaction, _readd: bool = False) -> Tuple[bool, str]:
+        if len(self.pending_tx) >= C.MAX_MEMPOOL_SIZE:
+            return False, "Mempool full"
+
+        # RBF
+        for i, existing in enumerate(self.pending_tx):
+            if (existing.sender == tx.sender and
+                existing.nonce  == tx.nonce and
+                tx.tx_type in FEE_TYPES):
+                if tx.fee >= existing.fee * 1.1:
+                    ok, msg = self.validate_tx(tx, _readd)
+                    if not ok: return False, msg
+                    self.pending_tx[i] = tx
+                    return True, f"RBF: {existing.fee:.6f}→{tx.fee:.6f}"
+                return False, f"RBF fee insufficient (min {existing.fee*1.1:.6f})"
+
+        ok, msg = self.validate_tx(tx, _readd)
+        if not ok: return False, msg
+        if tx.tx_hash() in {t.tx_hash() for t in self.pending_tx}:
+            return False, "Duplicate transaction"
+        self.pending_tx.append(tx)
+        # Mempool eviction
+        self.pending_tx = self.fee_market.evict_low_fee_txs(
+            self.pending_tx, C.MAX_MEMPOOL_SIZE)
+        return True, "ok"
+
+    # ── Difficulty helpers ────────────────────────────────────
+    @property
+    def pow_enabled(self) -> bool:
+        """False only for regtest (INITIAL_DIFFICULTY = 0)."""
+        return self.anchor_target > 0
+
+    def required_difficulty(self, block_ts: int) -> int:
+        """Compact target a block with timestamp `block_ts` MUST carry.
+
+        = ASERT target (self.difficulty, fixed once the parent is known),
+        eased by the stall rule if the block comes more than STALL_THRESHOLD
+        after its parent. Pure function of chain state and `block_ts`."""
+        if not self.pow_enabled:
+            return 0
+        if len(self.chain) <= 1:                 # first block after genesis
+            return self.difficulty
+        base = compact_to_target(self.difficulty)
+        gap  = int(block_ts) - self.last_block.timestamp
+        return target_to_compact(stall_eased_target(base, gap))
+
+    def _update_difficulty(self):
+        """ASERT: recompute the target of the NEXT block from the block just added."""
+        if not self.pow_enabled:
+            return
+        last = self.chain[-1]
+        if last.index < 1:
+            return
+        if self.anchor_time is None:
+            if last.index != 1:                  # legacy state without an anchor
+                return
+            # The ASERT schedule starts at the LAUNCH time, not at whatever timestamp the miner of block 1 chose: stamping block
+            # 1 early can no longer buy a difficulty discount (networks without a launch time keep the block-1 anchor).
+            self.anchor_time = C.LAUNCH_TIMESTAMP or last.timestamp
+        old = self.difficulty
+        self.difficulty = target_to_compact(asert_target(
+            self.anchor_target, self.anchor_time, last.index, last.timestamp))
+        if self.difficulty != old and C.BLOCK_TIME >= 60:
+            print(f"⚙️  Difficulty: {difficulty_bits(old)} -> {difficulty_bits(self.difficulty)} bits")
+
+    # ── Block-level transaction rules (B1) ────────────────────
+    def _new_tx_ctx(self, block_ts: Optional[int] = None) -> dict:
+        return {"seen": set(), "minted": 0, "spent": defaultdict(int), "nonce": {},
+                "attest": set(), "ts": int(block_ts if block_ts is not None else time.time()),
+                "undo": _actions.new_undo()}
+
+    def _tx_problem(self, tx: Transaction, ctx: dict, block_index: int,
+                    trusted: bool = False) -> Optional[str]:
+        """Check ONE non-coinbase transaction as it would sit in a block and, for
+        actions, APPLY it to the state (ctx["undo"] lets the caller roll the
+        whole block back). Returns an error string, or None.
+
+        Block-level validation is what makes a block safe to accept from an
+        untrusted miner. Everything is signed by its owner and verified here, so
+        every node reaches the same verdict and the same state."""
+        t = tx.tx_type
+        bad = tx.text_problem()
+        if bad:
+            return bad
+        if tx.amount < 0 or tx.fee < 0 or tx.amount > C.MAX_SUPPLY or tx.fee > C.MAX_SUPPLY:
+            return "Negative or out-of-range amount/fee"
+        if not tx.recipient:
+            return "Empty recipient"
+        if tx.recipient != ZERO_ADDR and t in USER_TYPES:
+            from .security import is_valid_address
+            if not is_valid_address(tx.recipient):
+                return "Invalid recipient address (format/checksum)"
+        h = tx.tx_hash()
+        if h in ctx["seen"] or h in self.confirmed_tx_hashes:
+            return "Duplicate transaction"
+
+        if t in USER_TYPES:
+            if tx.sender == ZERO_ADDR or not tx.sender:
+                return "Invalid sender"
+            if not tx.signature or not tx.public_key:
+                return "Signature and public key required"
+            from .sigscheme import verify_sender, FORMAT, MISMATCH, SCHEME
+            sig_ok, kind, sig_msg = verify_sender(tx.sender, tx.public_key, tx.signature, h)
+            if not sig_ok:
+                if kind == FORMAT:
+                    return "Invalid public key format"
+                if kind == MISMATCH:
+                    return "Public key does not match sender address"
+                if kind == SCHEME:
+                    return sig_msg
+                return f"Bad signature: {sig_msg}"
+            if self.chain_id and tx.chain_id != self.chain_id:
+                return "Chain ID mismatch"
+            if len(tx.memo) > (256 if t == "transfer" else _actions.MAX_ACTION_MEMO):
+                return "Memo too long"
+            if t == "transfer" and tx.amount > 0 and tx.amount < C.MIN_TX_AMOUNT:
+                return "Amount below dust limit"
+            if tx.fee < tx.calc_min_fee():
+                return "Fee too low"
+            last_n = max(self.account_nonces.get(tx.sender, 0),
+                         ctx["nonce"].get(tx.sender, 0))
+            if tx.nonce <= last_n:
+                return f"Invalid nonce {tx.nonce} (last confirmed {last_n})"
+            need = tx.amount + tx.fee
+            if self.get_balance(tx.sender, block_index) - ctx["spent"][tx.sender] < need:
+                return "Insufficient balance"
+            ctx["spent"][tx.sender] += need
+            ctx["nonce"][tx.sender] = tx.nonce
+            if t != "transfer":
+                sender = tx.sender
+                bal_fn = lambda a: float(artoshi_to_art(
+                    max(self.get_balance(a, block_index) - ctx["spent"][a], 0)))
+                err = _actions.check_apply(self, tx, ctx["undo"], block_index,
+                                           ctx["ts"], bal_fn)
+                if err:
+                    return err
+        elif t == ATTEST_TYPE:
+            err = self._attestation_problem(tx, ctx, block_index, trusted)
+            if err:
+                return err
+        else:
+            return f"Unknown transaction type: {t!r}"
+
+        ctx["seen"].add(h)
+        return None
+
+    # ── Validator attestations ────────────────────────────────
+    def _recent_hashes(self) -> Dict[int, str]:
+        """{height: hash} of the last ATTEST_WINDOW+1 blocks of OUR chain."""
+        return {b.index: b.hash for b in self.chain[-(C.ATTEST_WINDOW + 1):]}
+
+    def _attestation_problem(self, tx: Transaction, ctx: dict, block_index: int,
+                             trusted: bool = False) -> Optional[str]:
+        """Rules for an attestation sitting in block `block_index`.
+
+        It attests block `tx.nonce` (hash in `tx.memo`), which must be one of the
+        last ATTEST_WINDOW blocks of the chain this block extends, signed by a
+        validator that was active at that height. One per (validator, height)."""
+        if tx.amount != 0 or tx.fee != 0 or tx.timestamp != 0:
+            return "Invalid attestation: amount, fee and timestamp must be 0"
+        if tx.recipient != ZERO_ADDR:
+            return "Invalid attestation: recipient must be the zero address"
+        height = tx.nonce
+        if not (block_index - C.ATTEST_WINDOW <= height <= block_index - 1):
+            return f"Attestation for block {height} is outside the window"
+        if height < C.VALIDATOR_PHASE_START:
+            return "Attestation before the validator phase"
+        if self._recent_hashes().get(height) != tx.memo:
+            return "Attestation does not match the block at that height"
+        if self.chain_id and tx.chain_id != self.chain_id:
+            return "Chain ID mismatch"
+        key = (tx.sender, height)
+        if key in ctx["attest"] or tx.sender in self.attest_book.get(height, ()):
+            return "Duplicate attestation"
+        if not tx.signature or not tx.public_key:
+            return "Signature and public key required"
+        from .sigscheme import verify_sender, FORMAT, MISMATCH, SCHEME
+        sig_ok, kind, sig_msg = verify_sender(tx.sender, tx.public_key, tx.signature, tx.tx_hash())
+        if not sig_ok:
+            if kind == FORMAT:
+                return "Invalid public key format"
+            if kind == MISMATCH:
+                return "Public key does not match sender address"
+            if kind == SCHEME:
+                return sig_msg
+            return f"Bad signature: {sig_msg}"
+        if not trusted:
+            v = self.registry.get_info(tx.sender)
+            if v is None or not v.is_active(height):
+                return "Attestation from a validator that was not active"
+        ctx["attest"].add(key)
+        return None
+
+    def add_attestation(self, tx: Transaction) -> Tuple[bool, str]:
+        with self._lock:
+            return self._add_attestation(tx)
+
+    def _add_attestation(self, tx: Transaction) -> Tuple[bool, str]:
+        """Accept a validator's signed attestation (REST /attest) into the pool
+        so the next candidate block can include it."""
+        if tx.tx_type != ATTEST_TYPE:
+            return False, "Not an attestation"
+        err = self._attestation_problem(tx, self._new_tx_ctx(), len(self.chain))
+        if err:
+            return False, err
+        key = (tx.sender, tx.nonce)
+        known = self.attestation_pool.get(key)
+        if known is not None and known.signature == tx.signature:
+            return True, ATTEST_KNOWN              # already in the pool: do NOT relay it again (no gossip loops)
+        self.attestation_pool[key] = tx
+        self._update_locks()
+        return True, ATTEST_NEW
+
+    def attest_todo(self, address: str) -> List[dict]:
+        with self._lock:
+            return self._attest_todo(address)
+
+    def _attest_todo(self, address: str) -> List[dict]:
+        """Blocks in the window that `address` could still attest (and be paid
+        for): [{height, hash}] oldest first. Empty if it is not an active validator."""
+        v = self.registry.get_info(address)
+        if v is None:
+            return []
+        out = []
+        for h, bh in sorted(self._recent_hashes().items()):
+            if h < C.VALIDATOR_PHASE_START or h <= 0:
+                continue
+            if h < len(self.chain) - C.ATTEST_WINDOW:   # next block can no longer include it
+                continue
+            if not v.is_active(h):
+                continue
+            if address in self.attest_book.get(h, ()):
+                continue
+            if (address, h) in self.attestation_pool:
+                continue
+            out.append({"height": h, "hash": bh})
+        return out
+
+    # ── Validator pool of a block ─────────────────────────────
+    def validator_pool_applies(self) -> bool:
+        """Does the block being built on the current tip carry a validator pool?
+        (Evaluated on the pre-block state, by miners AND by every validating node.)"""
+        return self.validator_active() and bool(self.registry.get_active(self.height))
+
+    def validator_pool_amount(self, idx: int) -> int:
+        # integer basis points, never a float product (0.50 -> 5000): the Rust core
+        # computes reward * bps // 10_000 and the two must agree for any future share
+        return self.block_reward(idx) * int(round(C.VALIDATOR_SHARE * 10_000)) // 10_000
+
+    def miner_base_reward(self, idx: int) -> int:
+        """What the miner of block `idx` may take from the block reward (fees
+        come on top). While validators are active a fixed share is reserved for
+        the validator pool; it is paid out later (ATTEST_WINDOW blocks) to the
+        validators that attested the block, and is NOT minted for anybody else.
+        Must be called on the tip's pre-block state (miners and validators)."""
+        reward = self.block_reward(idx)
+        if self.validator_pool_applies():
+            return reward - self.validator_pool_amount(idx)
+        return reward
+
+    def _check_block_txs(self, block: Block, trusted: bool = False,
+                         ctx: Optional[dict] = None) -> Tuple[bool, str]:
+        """Validate every transaction of `block`, applying actions as it goes.
+
+        With `ctx` given (submit_block) a successful check LEAVES the state
+        changes in place and the caller commits them; a failed check rolls
+        everything back. Without `ctx` it is a pure check (always rolled back)."""
+        pure = ctx is None
+        if ctx is None:
+            ctx = self._new_tx_ctx(block.timestamp)
+        ok, msg = self._check_block_txs_inner(block, trusted, ctx)
+        if not ok or pure:
+            _actions.rollback(self, ctx["undo"])
+        return ok, msg
+
+    def _check_block_txs_inner(self, block: Block, trusted: bool, ctx: dict) -> Tuple[bool, str]:
+        txs = block.transactions
+        if not txs:
+            return False, "Block has no transactions"
+        cb = txs[0]
+        if cb.tx_type != "coinbase":
+            return False, "First transaction must be the coinbase"
+        bad = cb.text_problem()
+        if bad:
+            return False, f"Invalid coinbase: {bad}"
+        if cb.sender != ZERO_ADDR or cb.fee != 0 or cb.amount < 0 or not cb.recipient:
+            return False, "Invalid coinbase"
+        if cb.nonce != block.index:
+            return False, "Invalid coinbase nonce (must equal block height)"
+        ctx["seen"].add(cb.tx_hash())
+        minted = cb.amount
+        custody0 = self.assets.custody_art()      # PRE-block custody: the ART the asset modules already held
+        for tx in txs[1:]:
+            if tx.tx_type == "coinbase":
+                return False, "More than one coinbase"
+            try:
+                err = self._tx_problem(tx, ctx, block.index, trusted)
+            except Exception as e:           # never let a hostile tx crash the node
+                err = f"malformed transaction ({type(e).__name__})"
+            if err:
+                try:
+                    hh = tx.tx_hash()[:12]
+                except Exception:
+                    hh = "?"
+                return False, f"Invalid transaction {hh}: {err}"
+        minted += sum(m[2] for m in ctx["undo"]["mints"])
+        ctx["minted"] = minted
+        # Supply cap over EVERY money-creating item (coinbase + claimed rewards). ART held in custody by the native
+        # asset modules (auction bids, buy-order locks, pool reserves) is part of the supply although it is not a UTXO.
+        cur = self.utxo.total_supply() + custody0
+        if cur + minted > C.MAX_SUPPLY:
+            return False, (f"Supply cap violation: {artoshi_to_str(cur)} + "
+                           f"{artoshi_to_str(minted)} > "
+                           f"{artoshi_to_str(C.MAX_SUPPLY)} ART")
+        return True, "ok"
+
+    # ── Block Creation ────────────────────────────────────────
+    def check_mining_license(self, miner_addr: str) -> tuple:
+        """(design decision, resolved) mining license requirement
+        REMOVED. Previously required already owning >=1 unstaked NFT to
+        mine past height VALIDATOR_PHASE_START (1,000) -- a ~7-day open
+        bootstrap window (at BLOCK_TIME=600s) followed by permanent
+        NFT-gated mining for anyone who missed it or never acquired one on
+        a (nonexistent) secondary market. Decision: mining stays fully
+        permissionless forever; NFTs remain valuable on their own merits
+        (validator registration burn, rarity boost, PoAW collectible
+        value) without also acting as a mining access gate. This method is
+        kept (rather than deleted) since /nft/license/<addr> and the demo
+        CLI still call it purely for informational display."""
+        return True, 'Mining permissionless -- no NFT license required'
+
+    def create_candidate(self, miner_addr: str, signal: Optional[str] = None) -> Block:
+        """`signal`: comma separated governance proposal ids this miner signals for (None = ARTCOIN_SIGNAL of this node)."""
+        with self._lock:
+            self._signal_override = signal
+            try:
+                return self._create_candidate(miner_addr)
+            finally:
+                self._signal_override = None
+
+    def _create_candidate(self, miner_addr: str) -> Block:
+        next_idx     = len(self.chain)
+        reward       = self.block_reward(next_idx)
+        miner_reward = self.miner_base_reward(next_idx)
+
+        def fee_rate(tx):
+            return tx.fee / max(tx.size_bytes(), 1)
+
+        # Highest fee rate first, but a sender's transactions must go in NONCE
+        # order: only the lowest-nonce queued tx of each sender is a candidate;
+        # when it is taken, the sender's next one becomes available.
+        import heapq
+        queues: Dict[str, list] = defaultdict(list)
+        for t in self.pending_tx:
+            queues[t.sender].append(t)
+        for q in queues.values():
+            q.sort(key=lambda t: t.nonce)
+        heap = [(-fee_rate(q[0]), i, snd) for i, (snd, q) in enumerate(sorted(queues.items()))]
+        heapq.heapify(heap)
+        sorted_tx = []
+        _tie = len(heap)
+        while heap:
+            _, _, snd = heapq.heappop(heap)
+            t = queues[snd].pop(0)
+            sorted_tx.append(t)
+            if queues[snd]:
+                _tie += 1
+                heapq.heappush(heap, (-fee_rate(queues[snd][0]), _tie, snd))
+        selected  = []; size = C.BLOCK_BASE_BYTES
+        ts = max(int(time.time()), min_next_timestamp(int(self.last_block.timestamp),
+                                                      [int(t) for t in get_last_n_timestamps(self.chain, 11)])) \
+            if self.last_block.index > 0 else int(time.time())
+        ctx = self._new_tx_ctx(ts)
+        stale = []
+        # Validator attestations first: tiny, free, and what the validators are
+        # paid for. Expired / invalid ones are dropped from the pool.
+        for key in sorted(self.attestation_pool, key=lambda k: (k[1], k[0])):
+            atx = self.attestation_pool[key]
+            try:
+                aerr = self._attestation_problem(atx, ctx, next_idx)
+            except Exception as e:
+                aerr = f"error: {e}"
+            if aerr:
+                if atx.nonce < next_idx - C.ATTEST_WINDOW or "Duplicate" in aerr:
+                    self.attestation_pool.pop(key, None)
+                continue
+            selected.append(atx); size += atx.wire_size()
+        skipped_senders = set()      # a sender whose earlier tx was refused: its later ones must wait
+        for tx in sorted_tx:
+            s = tx.wire_size()
+            if size + s > C.MAX_BLOCK_BYTES: break
+            if tx.sender in skipped_senders:
+                continue
+            # (B1) only put transactions into the candidate that the
+            # block rules would accept right now; otherwise one stale/invalid
+            # mempool entry would make every block we produce get rejected.
+            try:
+                err = self._tx_problem(tx, ctx, next_idx)
+            except Exception as e:
+                err = f"error: {e}"
+            if err:
+                if err.startswith("Duplicate"):
+                    stale.append(tx)
+                skipped_senders.add(tx.sender)
+                continue
+            selected.append(tx); size += s
+        _actions.rollback(self, ctx["undo"])      # candidate building must not change state
+        if stale:
+            stale_ids = {id(t) for t in stale}
+            self.pending_tx = [t for t in self.pending_tx if id(t) not in stale_ids]
+
+        # TX fees go 100% to whichever miner found this block
+        # (Bitcoin's standard model) -- validators don't do any PoW work,
+        # so they don't need fee income; their reward still comes only
+        # from the validator share of block_reward (the miner_reward
+        # calculation above). Uses the same filter as block.total_fees()
+        # (only "transfer" tx fees count) to keep both counts identical.
+        selected_fees = sum(tx.fee for tx in selected if tx.tx_type in FEE_TYPES)
+        miner_reward += selected_fees
+
+        coinbase = Transaction(
+            sender="0"*64, recipient=miner_addr,
+            # (BIP34-style) nonce=block height, NEVER a fixed 0.
+            # Two coinbase tx to the same miner for the same reward amount
+            # in the same wall-clock second (trivial with regtest instant
+            # mining, and not impossible in real mining either) used to
+            # hash identically -- sender/recipient/amount/fee/nonce/type/
+            # memo/chain_id all matched, so tx_hash() collided and the
+            # SECOND block's coinbase silently overwrote the first block's
+            # UTXO entry in the UTXO set (same dict key), destroying that
+            # miner's earlier reward. Committing the block height into the
+            # nonce field makes every coinbase transaction's hash unique
+            # by construction, permanently.
+            amount=miner_reward, fee=0, nonce=next_idx, tx_type="coinbase",
+            memo=self.coinbase_signal_memo())
+
+        all_tx = [coinbase] + selected
+        mr     = merkle_root([tx.tx_hash() for tx in all_tx])
+        # Timestamp: never earlier than the parent (consensus rule); the
+        # required difficulty depends on it (stall rule), so fix it first.
+        return Block(
+            index=next_idx, transactions=all_tx,
+            previous_hash=self.last_block.hash,
+            timestamp=ts, nonce=0,
+            miner=miner_addr, difficulty=self.required_difficulty(ts),
+            merkle_root=mr)
+
+    # ── Block Submission ──────────────────────────────────────
+    def submit_block(self, block: Block, _trusted_replay: bool = False) -> Tuple[bool, str]:
+        """Validate and append a block. Never raises on hostile input: any
+        unexpected error while checking is reported as an invalid block (the
+        state is rolled back by the checks themselves before anything commits)."""
+        n0 = len(self.chain)
+        try:
+            with self._lock:
+                try:
+                    return self._submit_block(block, _trusted_replay)
+                except (UnicodeError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+                    raise
+                except Exception as e:             # audit #6: anything else may have left the state half-applied
+                    return self._recover_after_internal_error(e, n0)
+        except (UnicodeError, TypeError, ValueError, KeyError, AttributeError, OverflowError) as e:
+            return False, f"Malformed block ({type(e).__name__}: {e})"
+
+    def _submit_block(self, block: Block, _trusted_replay: bool = False) -> Tuple[bool, str]:
+        """`_trusted_replay` is kept for API compatibility (replaying this
+        node's own database); it no longer relaxes any rule -- every block is
+        validated and applied the same way, by every node."""
+        # Every text field must be valid UTF-8 (a lone surrogate such as "\ud800"
+        # is valid JSON but cannot be hashed): reject before hashing anything.
+        for _t in block.transactions:
+            _bad = _t.text_problem()
+            if _bad:
+                return False, f"Invalid transaction: {_bad}"
+        for _f in (block.miner, block.previous_hash, block.hash, block.merkle_root):
+            if not isinstance(_f, str):
+                return False, "Malformed block field"
+            try:
+                _f.encode("utf-8")
+            except UnicodeError:
+                return False, "Block field is not valid UTF-8"
+        # Block size enforce (DoS protection)
+        import json as _json
+        _block_bytes = len(_json.dumps(block.to_dict()).encode())
+        if _block_bytes > C.MAX_BLOCK_BYTES:
+            return False, (f"Block too large: {_block_bytes:,} bytes "
+                           f"(max {C.MAX_BLOCK_BYTES:,})")
+
+        # Hash
+        if block.hash != block.compute_hash():
+            return False, "Invalid hash"
+        if not isinstance(block.difficulty, int) or isinstance(block.difficulty, bool) \
+           or block.difficulty < 0:
+            return False, "Invalid difficulty field"
+
+        # Does it extend our tip? If not it is an orphan (out-of-order
+        # arrival). We can't know its true required difficulty without its
+        # parent, so only demand PoW against its OWN claimed target (a real
+        # cost) and keep a small bounded cache; it is fully re-validated
+        # through this function when its parent shows up (see end).
+        if block.previous_hash != self.last_block.hash:
+            if self.pow_enabled and (block.difficulty <= 0 or
+                    compact_to_target(block.difficulty) > max_target()):
+                return False, "PoAW requirement not met"
+            if not meets_difficulty(block.hash, block.difficulty):
+                return False, "PoAW requirement not met"
+            if block.timestamp > time.time() + C.MAX_FUTURE_DRIFT:
+                return False, "Timestamp: too far in the future"
+            # The block hash does not cover signatures / public keys. A copy of a real block with broken signatures has
+            # the same hash: if it were cached (or its hash blacklisted when its branch fails) the honest copy would be
+            # refused for ever. So no block enters a cache before every signature is checked (audit #2).
+            # (the cheap lookups come first: only verified blocks are ever cached, so a repeated copy costs no signature work)
+            if block.hash in self.__dict__.get("_bad_blocks", ()):
+                return False, "Block of a branch that failed validation"
+            if block.hash in self.side_blocks:
+                return False, "Orphan block"
+            sig_err = self._block_signature_problem(block)
+            if sig_err:
+                return False, sig_err
+            # Bounded caches. When full, the block with the LEAST proof-of-work
+            # is the one to go, and a newcomer that is not better than that is
+            # refused -- cheap junk can never push out a block that cost real work.
+            if not self._cache_put(self.side_blocks, C.MAX_SIDE_BLOCKS, block):
+                return False, "Orphan block"
+            self._cache_put(self.orphan_blocks, MAX_ORPHANS, block)   # keyed by its own hash
+            # A competing branch with MORE cumulative work than ours wins,
+            # automatically (no manual /node/sync needed).
+            ok, msg = self._consider_side_branch(block)
+            if ok:
+                return True, msg
+            # This block may be the missing PARENT of blocks that arrived before it.
+            ok, msg = self._reconsider_descendants(block)
+            if ok:
+                return True, msg
+            return False, "Orphan block"
+        if block.index != len(self.chain):
+            return False, "Invalid index"
+        # audit #4: the miner and the coinbase recipient are shown by explorers and wallets: they must be real addresses
+        from .security import is_valid_address as _valid_addr
+        if block.index >= 1 and (not _valid_addr(block.miner) or not block.transactions
+                                 or not _valid_addr(block.transactions[0].recipient)):
+            return False, "Invalid miner or coinbase address"
+
+        # Timestamp validation (security fix #1) -- before difficulty: the
+        # stall rule makes the required difficulty depend on the timestamp.
+        last_11 = get_last_n_timestamps(self.chain, 11)
+        ts_ok, ts_msg = validate_timestamp(
+            block.timestamp,
+            self.last_block.timestamp,
+            last_11)
+        if not ts_ok:
+            return False, f"Timestamp: {ts_msg}"
+        if block.index == 1 and C.LAUNCH_TIMESTAMP:                    # audit #1: block 1 starts the ASERT schedule
+            if block.timestamp < C.LAUNCH_TIMESTAMP:
+                return False, f"Timestamp: block 1 is before launch time {C.LAUNCH_TIMESTAMP}"
+            if block.timestamp > C.LAUNCH_TIMESTAMP + C.LAUNCH_WINDOW:
+                return False, (f"Timestamp: block 1 is later than launch time + {C.LAUNCH_WINDOW}s: the network start was missed "
+                               f"(move LAUNCH_TIMESTAMP on every node)")
+
+        # Difficulty / PoAW: the header must carry EXACTLY the target the
+        # rules demand for this height and timestamp, and the hash must meet it.
+        required = self.required_difficulty(block.timestamp)
+        if block.difficulty != required:
+            return False, (f"Wrong difficulty: block has {block.difficulty}, "
+                           f"required {required}")
+        if not meets_difficulty(block.hash, required):
+            return False, "PoAW requirement not met"
+
+        # Merkle root
+        exp_mr = merkle_root([tx.tx_hash() for tx in block.transactions])
+        if block.merkle_root != exp_mr:
+            return False, "Invalid merkle root"
+
+        # Checkpoint (security fix #2)
+        cp_ok, cp_msg = self.checkpoints.verify(block.index, block.hash)
+        if not cp_ok:
+            return False, f"Checkpoint: {cp_msg}"
+
+        # Inflation guard (security fix #3): decided on the PRE-block state (the
+        # same state the miner's coinbase limit was computed on).
+        total_fees   = block.total_fees()
+        expected_rew = self.miner_base_reward(block.index)
+        pool_applies = self.validator_pool_applies()
+        pool_amount  = self.validator_pool_amount(block.index)
+        inf_ok, inf_msg = verify_coinbase_amount(block, expected_rew, total_fees)
+        if not inf_ok:
+            return False, f"Inflation guard: {inf_msg}"
+
+        # Transactions: signatures, nonces, balances, chain_id, supply cap -- and
+        # the state transition of every action (applied in block order; undone
+        # automatically if anything in the block turns out to be invalid).
+        tx_ctx = self._new_tx_ctx(block.timestamp)
+        tx_ok, tx_msg = self._check_block_txs(block, trusted=_trusted_replay, ctx=tx_ctx)
+        if not tx_ok:
+            return False, tx_msg
+
+        # Art score (used for stats/display -- computed for every block)
+        block.art_score = aesthetic_score(block.hash)
+
+        # NFT -- mint interval doubles (gets rarer) each halving era
+        # (era0: every block, era1: every 8 blocks, era2: 16, era3: 32, ...)
+        # so early participants end up holding a proportionally larger
+        # share of the total NFT supply.
+        era_num = self.era(block.index)
+        if self._nft_should_mint(block.index, era_num):
+            rarity, boost  = nft_rarity_q(block.art_score["total_q"], era_num)
+            nft = ArtNFT.create(block.hash, block.index, block.miner,
+                                block.art_score["total"], era_num, rarity, boost,
+                                timestamp=block.timestamp)
+            self.nfts[nft.nft_id] = nft
+            block.nft = nft.to_dict()
+
+        # Nonce update
+        for tx in block.transactions:
+            if tx.tx_type in USER_TYPES:
+                self.account_nonces[tx.sender] = max(
+                    self.account_nonces[tx.sender], tx.nonce)
+
+        # UTXO update (+ rewards minted by `claim` transactions)
+        self.utxo.process_block(block)
+        for key, addr, sat in tx_ctx["undo"]["mints"]:
+            self.utxo.add(key, 0, addr, sat, block.index, mint=1)      # a claim mints new money: it matures like a coinbase
+        # payouts of the native asset modules (sale proceeds, refunds, ...): conserving, they never create supply
+        for key, addr, sat, lock in tx_ctx["undo"]["payouts"]:
+            self.utxo.add(key, 0, addr, sat, block.index, mint=lock)    # lock 2: an unshield payout matures after C.UNSHIELD_DELAY
+
+        # Validator pool / uptime epochs.
+        #  1. attestations in this block count toward the epoch of the block
+        #     they attest (and are remembered so none is counted twice)
+        #  2. the validator pool of THIS block (decided on the pre-block state,
+        #     the same state the miner's coinbase limit was computed on) joins
+        #     the pool of its epoch
+        #  3. ATTEST_WINDOW-1 blocks after an epoch ends the pool is settled:
+        #     validators with uptime >= 80% share it (registry.settle_epoch)
+        for tx in block.transactions:
+            if tx.tx_type == ATTEST_TYPE:
+                self.attest_book.setdefault(tx.nonce, set()).add(tx.sender)
+                self.attestation_pool.pop((tx.sender, tx.nonce), None)
+                self.registry.epoch_attest(tx.sender, tx.nonce)
+        for h in [h for h in self.attest_book if h < block.index - C.ATTEST_WINDOW]:
+            self.attest_book.pop(h, None)
+        if pool_applies:
+            # protocol fees of the asset modules join the validator pool of this block (burned if no validator is active)
+            self.registry.epoch_block(block.index, pool_amount + tx_ctx["undo"]["pool_fees"])
+            self.registry.yuma_check(
+                block.hash, block.art_score["total"], self.height)
+        from . import spool as _spool
+        self.registry.epoch_boundary(block.index, _spool.pool_snapshot(self.assets))   # epoch-start balances (before the epoch is settled)
+        due_epoch = self.registry.epoch_due(block.index)
+        if due_epoch is not None:
+            self.registry.settle_epoch(due_epoch)
+            for v, amt in self.registry.take_pool_rewards().items():        # the pools' part of the epoch streams into their prices
+                _spool.stream_add(self.assets, v, amt, {})
+        _spool.block_hook(self.assets, {})                                 # every pool releases its share of the stream for this block
+
+        # Unbonding finished: the money was only locked, so simply unlock it.
+        self.registry.process_unbonding(self.height)
+
+        # Governance (v5, docs/28-governance.md): tallies, miner signalling and switches are decided by the chain itself.
+        if self.governance.proposals:
+            reg = self.registry
+
+            def _refund(addr, sat, reg=reg):
+                from ..core.fixed import to_sat as _s, from_sat as _a
+                reg.staker_rewards[addr] = _a(_s(reg.staker_rewards.get(addr, 0.0)) + int(sat))
+
+            self.governance.block_hook(block.index, block.transactions[0].memo,
+                                       len(reg.get_active(block.index)), reg._snapshot(None), _refund)
+
+        # Clear pending + update confirmed set
+        confirmed = {tx.tx_hash() for tx in block.transactions}
+        self._remember_confirmed(tx.tx_hash() for tx in block.transactions)
+        self.pending_tx = [tx for tx in self.pending_tx
+                           if tx.tx_hash() not in confirmed and
+                           not (tx.tx_type in USER_TYPES and
+                                tx.nonce <= self.account_nonces[tx.sender])]
+
+        # Clear pre-confirm
+        self.pre_confirmed = {
+            h: d for h, d in self.pre_confirmed.items()
+            if h not in confirmed}
+
+        self.chain.append(block)
+        self._index_block_txs(block)   # update TX index
+        self._update_locks()           # on-chain attestations may complete a ChainLock
+        self._maybe_anchor()           # H5: in-memory state copy every ANCHOR_STEP blocks (bounded reorg cost)
+
+        # Fee market update -- now feeds (fee, size) pairs so the
+        # fee market can track a real artoshi/vB RATE (mempool.space-style),
+        # not just a flat per-tx fee total.
+        fee_size_pairs = [(tx.fee, tx.size_bytes()) for tx in block.transactions
+                          if tx.tx_type in FEE_TYPES]
+        self.fee_market.update(fee_size_pairs)
+
+        self._update_difficulty()
+
+        if self.store:
+            self.store.append_block(block)          # O(1) per block
+            # Chainstate is O(state size) -- refresh it only every
+            # SNAPSHOT_INTERVAL blocks (see flush_state() and open_db() replay).
+            if self._state_dirty or self.height % C.SNAPSHOT_INTERVAL == 0:
+                self.store.save_state_snapshot(self.height, self._state_snapshot_dict())
+                self._state_dirty = False
+
+        # orphan blocks used to be stored in self.orphan_blocks and
+        # then NEVER looked at again -- a block that simply arrived a
+        # little out of order (very common over P2P) was silently lost
+        # forever instead of being reprocessed once its parent showed up.
+        for ch in [b for b in self.orphan_blocks.values() if b.previous_hash == block.hash]:
+            self.orphan_blocks.pop(ch.hash, None)
+            self.submit_block(ch)      # chain it on if possible (it may have its own child too)
+
+        return True, "ok"
+
+    def _difficulty_state(self) -> dict:
+        """ASERT anchor, JSON-safe (targets are > 2^53, so stored as hex)."""
+        return {"anchor_target": format(self.anchor_target, "x"),
+                "anchor_time":   self.anchor_time,
+                "attest_book":   {str(h): sorted(v) for h, v in self.attest_book.items()},
+                "chainlock":     self.locked_height}
+
+    def _restore_difficulty_state(self, data: dict) -> None:
+        """Counterpart of _difficulty_state() for snapshot/JSON loads. Older
+        files without an anchor fall back to the constants and block #1."""
+        at = data.get("anchor_target")
+        self.anchor_target = int(at, 16) if at else initial_target()
+        self.anchor_time   = data.get("anchor_time")
+        if self.anchor_time is None and len(getattr(self, "chain", [])) > 1:
+            for b in self.chain:
+                if b.index == 1:
+                    self.anchor_time = b.timestamp
+                    break
+        self.attest_book = {int(h): set(v) for h, v in data.get("attest_book", {}).items()}
+        self.attestation_pool = {}          # RAM only: signed attestations waiting for a block
+        lh = int(data.get("chainlock", 0) or 0)
+        blk = next((b for b in getattr(self, "chain", []) if b.index == lh), None) if lh > 0 else None
+        if blk is not None:
+            self.__dict__["_locked_height"], self.__dict__["_locked_hash"] = lh, blk.hash
+
+    def _state_snapshot_dict(self) -> dict:
+        """
+        Compact snapshot of the current chainstate (does not include the
+        blocks themselves -- those are already committed to
+        ChainStore.blocks table). Size is proportional to the size of
+        active state, not chain length.
+        """
+        return {
+            "tip_hash":       self.chain[-1].hash,         # checked when the snapshot is loaded
+            "version":        "2.0",
+            "testnet":        self.testnet,
+            "prune_blocks":   self.prune_blocks,
+            "difficulty":     self.difficulty,
+            **self._difficulty_state(),
+            "reward_pool":    self.reward_pool,
+            "account_nonces": dict(self.account_nonces),
+            "registry":       self.registry.to_dict(),
+            "governance":     self.governance.to_dict(),
+            "assets":         self.assets.to_dict(),
+            "mining_pool":    self.mining_pool.to_dict() if self.mining_pool else None,
+            "nfts":           {k: v.to_dict() for k, v in self.nfts.items()},
+            "utxo":           self.utxo.to_dict(),
+            "chain_id":       self.chain_id,
+        }
+
+    def coinbase_signal_memo(self) -> str:
+        """v5 governance: the coinbase memo signals for the proposals listed in ARTCOIN_SIGNAL (comma separated ids or 16-hex
+        prefixes; `cli.py node --signal`). Only proposals that are signalling right now are written."""
+        import os as _os
+        override = getattr(self, "_signal_override", None)
+        raw = override if override is not None else (_os.environ.get("ARTCOIN_SIGNAL") or "")
+        want = [x.strip().lower() for x in raw.split(",") if x.strip()]
+        if not want:
+            return ""
+        from ..governance.proposals import signal_memo
+        live = [p["id"] for p in self.governance.proposals.values() if p["status"] == "signalling"]
+        return signal_memo([pid for pid in live if any(pid.startswith(w[:16]) for w in want if len(w) >= 16)])
+
+    # ── Read-only helpers for the registry / governance ───────────────
+    # (There are no direct mutators any more: registering, staking, claiming,
+    # governance and NFT transfers/merges are signed transactions that the block
+    # state transition applies -- see core/actions.py.)
+    def get_proposals(self, active_only=False):
+        """Governance proposals for the API: without the stake snapshot, with the live signal count."""
+        props = (self.governance.unfinished() if active_only
+                 else [p for _, p in sorted(self.governance.proposals.items())])
+        out = []
+        for p in props:
+            d = {k: v for k, v in p.items() if k != "snapshot"}
+            d["votes"] = len(p["votes"])
+            d["prop_id"] = p["id"]
+            out.append(d)
+        return out
+
+    def governance_status(self) -> dict:
+        from ..governance.proposals import FEATURES
+        g = self.governance
+        return {"enabled": bool(C.GOVERNANCE_ENABLED), "feature_governance": bool(C.FEATURE_GOVERNANCE),
+                "features": {f: {**g.features[f], "earliest": C.SHIELD_ACTIVATION_HEIGHT if f == "shield" else C.SPOOL_ACTIVATION_HEIGHT}
+                             for f in FEATURES},
+                "cooldown": dict(g.cooldown),
+                "params": {k: getattr(C, k) for k in ("GOV_START_HEIGHT", "GOV_DEPOSIT", "GOV_VOTING_PERIOD", "GOV_SIGNAL_WINDOW",
+                                                      "GOV_SIGNAL_BPS", "GOV_ENACT_DELAY", "GOV_QUORUM_BPS", "GOV_MIN_VALIDATORS",
+                                                      "GOV_COOLDOWN", "GOV_MAX_OPEN")},
+                "open": [p["id"] for p in g.unfinished()]}
+
+    # ── Mining pool (local, NOT consensus state) ──────────────
+    @_mutates_state
+    def start_mining_pool(self, pool_address, fee_pct=0.01):
+        if not C.MINING_POOL_ENABLED:
+            return False, ("Mining pool is disabled: shares cannot be verified (no proof of work), so rewards could be "
+                           "claimed by anyone. Set ARTCOIN_UNSAFE_POOL=1 only for experiments.")
+        if self.mining_pool is not None:
+            return False, "Pool already running"
+        try:
+            self.mining_pool = MiningPool(pool_address, fee_pct=fee_pct)
+        except ValueError as e:
+            return False, str(e)
+        return True, f"Mining pool started: {pool_address[:20]}..."
+
+    @_mutates_state
+    def pool_join(self, address):
+        if not self.mining_pool: return False, "Pool not running"
+        return self.mining_pool.join(address)
+
+    @_mutates_state
+    def pool_leave(self, address):
+        if not self.mining_pool: return False, "Pool not running"
+        return self.mining_pool.leave(address)
+
+    @_mutates_state
+    def pool_submit_share(self, address, share_hash, weight=1.0):
+        if not self.mining_pool: return False, "Pool not running"
+        return self.mining_pool.submit_share(address, share_hash, weight)
+
+    @_mutates_state
+    def pool_distribute(self, total_reward_artoshi):
+        """
+        Compute this block's reward distribution to pool members using the
+        PROP method (int artoshi in, int artoshi out). Sending the payouts
+        happens from the pool operator's wallet (needs the private key).
+        """
+        if not self.mining_pool: return None
+        art_amount = float(artoshi_to_art(total_reward_artoshi))
+        payouts_art = self.mining_pool.distribute_reward(art_amount)
+        return {addr: art_to_artoshi(amt) for addr, amt in payouts_art.items()}
+
+    # ── Pre-confirm ───────────────────────────────────────────
+    @_mutates_state
+    def pre_confirm_tx(self, tx_hash, validator_addr):
+        v = self.registry.get_info(validator_addr)
+        if not v or not v.is_active(self.height): return False
+        if tx_hash not in self.pre_confirmed:
+            self.pre_confirmed[tx_hash] = {"validators":{}, "weight_sum":0.0}
+        entry = self.pre_confirmed[tx_hash]
+        if validator_addr in entry["validators"]: return False
+        entry["validators"][validator_addr] = v.ema_bond
+        entry["weight_sum"] += v.ema_bond
+        total_w = sum(vv.ema_bond for vv in self.registry.get_active(self.height))
+        return entry["weight_sum"] >= total_w * 0.5
+
+    def is_pre_confirmed(self, tx_hash):
+        entry = self.pre_confirmed.get(tx_hash)
+        if not entry: return {"confirmed":False,"weight_pct":0.0,"validators":0}
+        total_w = sum(vv.ema_bond for vv in self.registry.get_active(self.height)) or 1
+        pct = entry["weight_sum"] / total_w * 100
+        return {"confirmed":pct>=50.0,"weight_pct":round(pct,1),
+                "validators":len(entry["validators"])}
+
+    # ── Validation ────────────────────────────────────────────
+    def is_valid(self) -> bool:
+        for i in range(1, len(self.chain)):
+            cur, prv = self.chain[i], self.chain[i-1]
+            if cur.hash != cur.compute_hash(): return False
+            if cur.previous_hash != prv.hash: return False
+            if merkle_root([tx.tx_hash() for tx in cur.transactions]) != cur.merkle_root:
+                return False
+            if not meets_difficulty(cur.hash, cur.difficulty): return False
+            cp_ok, _ = self.checkpoints.verify(cur.index, cur.hash)
+            if not cp_ok: return False
+        return True
+
+    # ── Helpers ───────────────────────────────────────────────
+    def get_tx_status(self, tx_hash: str, amount: int = 0) -> dict:
+        """Tx finality status"""
+        for b in reversed(self.chain):
+            for tx in b.transactions:
+                if tx.tx_hash().startswith(tx_hash):
+                    return {
+                        'found': True,
+                        'block': b.index,
+                        **confirm_status(b.index, self.height, amount),
+                    }
+        for tx in self.pending_tx:
+            if tx.tx_hash().startswith(tx_hash):
+                preconf = self.is_pre_confirmed(tx.tx_hash())
+                return {'found': True, 'block': -1,
+                        'status': 'pending', 'confirmations': 0,
+                        'pre_confirmed': preconf.get('confirmed', False),
+                        'finalized': False}
+        return {'found': False}
+
+    def get_pending_rewards(self, address):
+        v = self.registry.get_info(address)
+        staker_r = self.registry.staker_rewards.get(address, 0)
+        validator_r = v.total_earned if v else 0
+        # staker_r/validator_r are already ART float by design in
+        # registry.py (not artoshi), so re-converting via artoshi_to_str()
+        # (dividing by 1e8 again) produced a wrong "0E-8"-style value. Just
+        # format the ART float directly here.
+        return {
+            "staker_rewards":       staker_r,
+            "validator_earned":     validator_r,
+            "total":                staker_r + validator_r,
+            "staker_rewards_art":   f"{staker_r:.8f}",
+            "validator_earned_art": f"{validator_r:.8f}",
+            "total_art":            f"{(staker_r + validator_r):.8f}",
+        }
+
+    def get_unbonding_status(self, address):
+        items = self.registry.get_unbonding_status(address)
+        for item in items:
+            item["blocks_left"]  = max(0, item["unlock_block"] - self.height)
+            item["minutes_left"] = round(item["blocks_left"] * C.BLOCK_TIME / 60, 1)
+            item["hours_left"]   = round(item["minutes_left"] / 60, 1)
+        return items
+
+    def validator_requirements(self):
+        """What a NEW validator must have right now (era-dependent).
+        `burn_art` is the flat registration burn; clients (validator CLI,
+        explorer) read all numbers from here instead of hard-coding them."""
+        req = dict(self.registry.era_requirements(self.height))
+        req["burn_art"] = C.VALIDATOR_BURN / C.ARTOSHI
+        req["delegator_min_art"] = C.DELEGATOR_MIN_STAKE / C.ARTOSHI
+        req["stake_cap_pct"] = C.STAKE_CAP_PCT
+        req["stake_cap_min_validators"] = C.STAKE_CAP_MIN_VALIDATORS
+        req["epoch_blocks"] = C.EPOCH_BLOCKS
+        req["uptime_threshold"] = C.UPTIME_THRESHOLD
+        req["max_boost_pct"] = 10 * 50
+        return req
+
+    def mempool_stats(self):
+        fees = [tx.fee for tx in self.pending_tx if tx.tx_type=="transfer"]
+        return {
+            "count":         len(self.pending_tx),
+            "avg_fee":       (sum(fees)//len(fees)) if fees else 0,
+            "min_fee":       min(fees) if fees else 0,
+            "max_fee":       max(fees) if fees else 0,
+            "total_fees":    sum(fees),
+            "pre_confirmed": len(self.pre_confirmed),
+        }
+
+    def stats(self):
+        from collections import Counter
+        scores    = [b.art_score.get("total",0) for b in self.chain[1:]]
+        rarity_cnt= Counter(n.rarity for n in self.nfts.values())
+        total_tx  = sum(len(b.transactions) for b in self.chain)
+        block_reward = self.block_reward()
+        miner_reward = block_reward - self.validator_pool_amount(self.height) \
+                       if self.validator_active() else block_reward
+        total_supply = self.utxo.total_supply()
+        return {
+            "height":            self.height,
+            "difficulty":        difficulty_bits(self.difficulty),   # bits of work (display)
+            "difficulty_compact": self.difficulty,                   # what the header carries
+            "block_time":        C.BLOCK_TIME,
+            "block_reward":      block_reward,
+            "block_reward_art":  artoshi_to_str(block_reward),
+            "miner_reward":      miner_reward,
+            "miner_reward_art":  artoshi_to_str(miner_reward),
+            "era":               self.era(),
+            "halving_in":        C.HALVING_INTERVAL-(self.height%C.HALVING_INTERVAL),
+            "validator_phase":   self.validator_active(),
+            "genesis_remaining": max(0,C.VALIDATOR_PHASE_START-self.height),
+            "active_validators": len(self.registry.get_active(self.height)),
+            "total_validators":  len(self.registry.validators),
+            "total_nfts":        len(self.nfts),
+            "nft_rarities":      dict(rarity_cnt),
+            "pending_tx":        len(self.pending_tx),
+            "total_tx":          total_tx,
+            "reward_pool":       self.reward_pool,
+            "reward_pool_art":   artoshi_to_str(self.reward_pool),
+            "avg_art":           round(sum(scores)/len(scores),4) if scores else 0,
+            "best_art":          round(max(scores),4) if scores else 0,
+            "total_supply":      total_supply,
+            "total_supply_art":  artoshi_to_str(total_supply),
+            "valid":             self.is_valid(),
+            "testnet":           self.testnet,
+            "fee_recommend":     self.fee_market.recommend(len(self.pending_tx)),
+            "checkpoints":       len(self.checkpoints.HARDCODED),
+        }
+
+    @classmethod
+    def open_db(cls, db_path: str, testnet: bool = False, verify: bool = False) -> "Blockchain":
+        """
+        Open a chain backed by SQLite (Step 3).
+        If a snapshot exists, restores in O(state size) -- no need to
+        reprocess every block (same principle as Bitcoin Core's
+        chainstate.dat). If no snapshot exists (first time), starts fresh
+        from genesis and attaches the store.
+        """
+        from .storage import ChainStore
+        store = ChainStore(db_path)
+        stored_genesis = store.genesis_hash()
+        if stored_genesis is not None and stored_genesis != cls(testnet=testnet).chain[0].hash:
+            store.close()
+            raise ValueError(f"{db_path} belongs to another chain (stored genesis {stored_genesis[:12]}...); "
+                             f"archive it and start fresh (tools/restart_testnet.sh, docs/19-testnet-restart.md)")
+        from .storage import SnapshotCorrupt
+        try:
+            snap = store.load_state_snapshot()
+        except SnapshotCorrupt as e:
+            print(f"  WARNING: {e} -- rebuilding the state by replaying every block")
+            return cls._rebuild_from_blocks(store, testnet)
+        if verify and snap is not None:
+            print("  --verify-db: replaying every block and comparing with the stored snapshot")
+            return cls._rebuild_from_blocks(store, testnet)
+
+        if snap is None:
+            store.close()
+            bc = cls(testnet=testnet, db_path=db_path)
+            return bc
+
+        snap_height, data = snap
+        bc = cls.__new__(cls)
+        bc.testnet       = data.get("testnet", testnet)
+        bc.prune_blocks  = 0               # never restore a pruning setting (see __init__)
+        bc.difficulty    = data.get("difficulty") or target_to_compact(initial_target())
+        bc.chain         = []          # filled below; _restore_difficulty_state reads it
+        bc._restore_difficulty_state(data)
+        bc.reward_pool   = int(data.get("reward_pool", 0))
+        bc.account_nonces= defaultdict(int, data.get("account_nonces", {}))
+        bc.nfts          = {k: ArtNFT.from_dict(v) for k, v in data.get("nfts", {}).items()}
+        bc.registry      = ValidatorRegistry.from_dict(data.get("registry", {}))
+        bc.governance    = Governance.from_dict(data.get("governance", {}))
+        bc.assets        = AssetState.from_dict(data.get("assets", {}))
+        bc.mining_pool   = (MiningPool.from_dict(data["mining_pool"])
+                           if data.get("mining_pool") else None)
+        bc.utxo          = UTXOSet.from_dict(data.get("utxo", {}))
+        bc.checkpoints   = CheckpointManager()
+        bc.chain_id      = data.get("chain_id", "")
+        bc.pending_tx    = []
+        bc.orphan_blocks = {}
+        bc.side_blocks   = {}     # (was missing here: a node restarted from chain.db crashed on its first fork block)
+        bc.pre_confirmed = {}
+        bc.fee_market    = FeeMarket()
+        bc.store         = store
+
+        # Load blocks up to the snapshot height, then REPLAY the blocks after it
+        # (written since the last snapshot -- at most SNAPSHOT_INTERVAL-1 after a
+        # normal run). Replay goes through submit_block() so every consensus rule
+        # is applied again; `store` is detached meanwhile so nothing is re-written.
+        bc.chain = []
+        for blk in store.iter_blocks(0):
+            if blk.index > snap_height:
+                break
+            bc.chain.append(blk)
+        if not bc.chain or bc.chain[-1].index != snap_height:
+            raise RuntimeError(
+                f"Chain DB inconsistent: snapshot at height {snap_height} but "
+                f"blocks table ends at {bc.chain[-1].index if bc.chain else -1}")
+        if data.get("tip_hash") and bc.chain[-1].hash != data["tip_hash"]:
+            print("  WARNING: snapshot belongs to a different tip than the stored blocks -- rebuilding by replay")
+            return cls._rebuild_from_blocks(store, testnet)
+        bc.confirmed_tx_hashes = set()
+        bc._tx_index = defaultdict(list)
+        for blk in bc.chain:
+            bc._index_block_txs(blk)
+            bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+        bc._restore_difficulty_state(data)   # now that the chain is loaded (anchor fallback)
+
+        bc.store = None
+        tail = list(store.iter_blocks(snap_height + 1))
+        for blk in tail:
+            # Blocks from our OWN database: the node-issued-tx lookup is
+            # skipped (the issuing state may be newer than the snapshot);
+            # every other consensus rule is re-applied.
+            ok, msg = bc.submit_block(blk, _trusted_replay=True)
+            if not ok:
+                print(f"  WARNING: replay stopped at block #{blk.index}: {msg} "
+                      f"-- the database is backed up to {store.quarantine_from(blk.index)} and cut there (will re-sync from peers)")
+                break
+        bc.store = store
+        if tail:
+            store.save_state_snapshot(bc.height, bc._state_snapshot_dict())
+
+        return bc
+
+    # ── Reorg anchors (H5) ───────────────────────────────
+    # A reorganisation used to replay the WHOLE chain from genesis (O(chain length) under the node lock, for a 1-block race too).
+    # Every ANCHOR_STEP blocks the node now keeps an in-memory copy of its consensus state; a reorg rebuilds the state from the
+    # newest anchor below the fork point and replays only the blocks after it, so its cost is bounded by the finality depth
+    # (the Rust core does the same: ForkChain anchors). Anchors older than the deepest possible fork are dropped.
+    ANCHOR_STEP = 72
+
+    def _maybe_anchor(self) -> None:
+        if self.__dict__.get("_no_anchors") or not self.chain or self.chain[0].index != 0:
+            return
+        h = self.height
+        anchors = self.__dict__.setdefault("_anchors", [])
+        if h > 0 and h % self.ANCHOR_STEP == 0 and (not anchors or anchors[-1][0] < h):
+            import json as _json
+            anchors.append((h, self.chain[-1].hash, _json.dumps(self._state_snapshot_dict(), separators=(",", ":"))))
+        lowest = h - C.MAX_REORG_DEPTH
+        keep = [a for a in anchors if a[0] <= lowest]
+        self.__dict__["_anchors"] = keep[-1:] + [a for a in anchors if a[0] > lowest]
+
+    @classmethod
+    def _from_snapshot(cls, data: dict, blocks: list, testnet: bool) -> "Blockchain":
+        """A Blockchain whose state is snapshot `data`, taken at the last of `blocks` (genesis .. that height). No store."""
+        import json as _json
+        data = _json.loads(data) if isinstance(data, str) else data
+        bc = cls.__new__(cls)
+        bc.testnet       = data.get("testnet", testnet)
+        bc.prune_blocks  = 0
+        bc.difficulty    = data.get("difficulty") or target_to_compact(initial_target())
+        bc.chain         = list(blocks)
+        bc._restore_difficulty_state(data)
+        bc.reward_pool   = int(data.get("reward_pool", 0))
+        bc.account_nonces= defaultdict(int, data.get("account_nonces", {}))
+        bc.nfts          = {k: ArtNFT.from_dict(v) for k, v in data.get("nfts", {}).items()}
+        bc.registry      = ValidatorRegistry.from_dict(data.get("registry", {}))
+        bc.governance    = Governance.from_dict(data.get("governance", {}))
+        bc.assets        = AssetState.from_dict(data.get("assets", {}))
+        bc.mining_pool   = (MiningPool.from_dict(data["mining_pool"]) if data.get("mining_pool") else None)
+        bc.utxo          = UTXOSet.from_dict(data.get("utxo", {}))
+        bc.checkpoints   = CheckpointManager()
+        bc.checkpoints.HARDCODED[0] = bc.chain[0].hash
+        bc.chain_id      = data.get("chain_id", "")
+        bc.pending_tx    = []
+        bc.orphan_blocks = {}
+        bc.side_blocks   = {}
+        bc.pre_confirmed = {}
+        bc.fee_market    = FeeMarket()
+        bc.store         = None
+        bc.confirmed_tx_hashes = set()
+        bc._tx_index = defaultdict(list)
+        for blk in bc.chain:
+            bc._index_block_txs(blk)
+            bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+        return bc
+
+    def _anchor_shadow(self, fork_at: int):
+        """A fresh Blockchain holding the state at the newest anchor below `fork_at` (None = none: replay from genesis)."""
+        for h, hsh, data in reversed(self.__dict__.get("_anchors", [])):
+            if h < fork_at and h < len(self.chain) and self.chain[h].hash == hsh:
+                return self._from_snapshot(data, self.chain[:h + 1], self.testnet)
+        return None
+
+    @classmethod
+    def _rebuild_from_blocks(cls, store, testnet: bool) -> "Blockchain":
+        """Recompute the whole state from the stored blocks (every consensus rule is applied again), discard the old
+        snapshot and write a fresh one. Used when the snapshot is damaged, edited, or --verify-db was asked for."""
+        bc = cls(testnet=testnet)
+        for blk in store.iter_blocks(1):
+            ok, msg = bc.submit_block(blk, _trusted_replay=True)
+            if not ok:
+                print(f"  WARNING: replay stopped at block #{blk.index}: {msg} -- the database is backed up to "
+                      f"{store.quarantine_from(blk.index)} and cut there (will re-sync from peers)")
+                break
+        bc.store = store
+        store.save_state_snapshot(bc.height, bc._state_snapshot_dict())
+        return bc
+
+    def flush_state(self):
+        """Write the chainstate snapshot now (call on clean shutdown)."""
+        if self.store:
+            self.store.save_state_snapshot(self.height, self._state_snapshot_dict())
+            self._state_dirty = False
+
+    def attach_store(self, db_path: str):
+        """
+        One-time migration: take an in-memory chain (e.g. loaded from the old
+        chain.json) and persist it into a fresh SQLite ChainStore, exactly as it
+        is (no re-validation -- blocks and state are copied verbatim).
+        """
+        from .storage import ChainStore
+        store = ChainStore(db_path)
+        if store.tip_height() >= 0:
+            store.close()
+            raise ValueError(f"{db_path} already contains a chain")
+        for blk in self.chain:
+            store.append_block(blk)
+        store.save_state_snapshot(self.height, self._state_snapshot_dict())
+        self.store = store
+
+    def close(self):
+        """Properly close the SQLite connection if there is a store."""
+        if self.store:
+            self.store.close()
+            self.store = None
+
+    # ── Save/Load ─────────────────────────────────────────────
+    def save(self, path):
+        import os
+        from datetime import datetime
+        data = {
+            "version":        "2.0",
+            "testnet":        self.testnet,
+            "prune_blocks":   self.prune_blocks,
+            "difficulty":     self.difficulty,
+            **self._difficulty_state(),
+            "reward_pool":    self.reward_pool,
+            "account_nonces": dict(self.account_nonces),
+            "registry":       self.registry.to_dict(),
+            "governance":     self.governance.to_dict(),
+            "assets":         self.assets.to_dict(),
+            "mining_pool":    self.mining_pool.to_dict() if self.mining_pool else None,
+            "nfts":           {k:v.to_dict() for k,v in self.nfts.items()},
+            "utxo":           self.utxo.to_dict(),
+            "chain_id":       self.chain_id,
+            "chain":          [b.to_dict() for b in self.chain],
+            "pending_tx":     [tx.to_dict() for tx in self.pending_tx],
+        }
+        with open(path,"w") as f: json.dump(data,f,indent=2)
+        # Auto backup (gzip-compressed, every 30 min, keeps 6 hours)
+        try:
+            import gzip
+            now  = time.time()
+            dir_ = os.path.dirname(path) or "."
+            marker = os.path.join(dir_, ".last_backup_ts")
+            should_backup = True
+            if os.path.exists(marker):
+                try:
+                    with open(marker) as f:
+                        last_ts = float(f.read().strip() or 0)
+                    should_backup = (now - last_ts) >= 1800
+                except Exception:
+                    should_backup = True
+            if should_backup:
+                ts  = datetime.now().strftime("%Y%m%d_%H%M")
+                bak = os.path.join(dir_,f"backup_{ts}_b{self.height}.json.gz")
+                with gzip.open(bak,"wt") as f: json.dump(data,f)
+                with open(marker,"w") as f: f.write(str(now))
+                cutoff = now - 6*3600
+                for fn in os.listdir(dir_):
+                    if fn.startswith("backup_") and (fn.endswith(".json") or fn.endswith(".json.gz")):
+                        fp = os.path.join(dir_,fn)
+                        if os.path.getmtime(fp) < cutoff:
+                            try: os.remove(fp)
+                            except: pass
+        except Exception: pass
+
+    @classmethod
+    def load(cls, path, testnet=False):
+        with open(path) as f: data=json.load(f)
+        from .models import Block, Transaction
+        from .nft import ArtNFT
+        bc = cls.__new__(cls)
+        bc.testnet       = data.get("testnet", testnet)
+        bc.prune_blocks  = 0               # never restore a pruning setting (see __init__)
+        bc.chain         = [Block.from_dict(b) for b in data["chain"]]
+        bc.pending_tx    = [Transaction.from_dict(t) for t in data.get("pending_tx",[])]
+        bc.difficulty    = data.get("difficulty") or target_to_compact(initial_target())
+        bc._restore_difficulty_state(data)
+        bc.reward_pool   = int(data.get("reward_pool", 0))
+        bc.account_nonces= defaultdict(int,data.get("account_nonces",{}))
+        bc.nfts          = {k:ArtNFT.from_dict(v) for k,v in data.get("nfts",{}).items()}
+        bc.registry      = ValidatorRegistry.from_dict(data.get("registry",{}))
+        bc.governance    = Governance.from_dict(data.get("governance", {}))
+        bc.assets        = AssetState.from_dict(data.get("assets", {}))
+        bc.mining_pool   = (MiningPool.from_dict(data["mining_pool"])
+                           if data.get("mining_pool") else None)
+        bc.utxo          = UTXOSet.from_dict(data.get("utxo",{}))
+        bc.checkpoints   = CheckpointManager()
+        bc.chain_id      = data.get("chain_id", "")
+        # `store` (SQLite persistence handle, Step 3) was never set
+        # at all here -- cls.__new__(cls) bypasses __init__ entirely, so any
+        # code later checking `if self.store:` (e.g. every submit_block())
+        # would raise AttributeError the moment a loaded chain tried to
+        # accept its next block.
+        bc.store         = None
+        # Rebuild TX index
+        bc._tx_index = defaultdict(list)
+        for blk in bc.chain:
+            bc._index_block_txs(blk)
+        bc.orphan_blocks         = {}
+        bc.side_blocks           = {}
+        bc.pre_confirmed         = {}
+        bc.confirmed_tx_hashes   = set()
+        bc.fee_market            = FeeMarket()
+        # Rebuild the confirmed TX hash set
+        for blk in bc.chain:
+            bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+        return bc
+
+    @property
+    def params_hash(self) -> str:
+        """Hash of the consensus parameters: exchanged in the P2P handshake (peers with other parameters would fork silently)."""
+        from .consensus_params import params_hash
+        return params_hash()
+
+    @staticmethod
+    def _max_plausible_length() -> int:
+        """Most blocks a real chain can have by now: it started at LAUNCH_TIMESTAMP and difficulty keeps the pace near
+        TARGET_BLOCK_TIME, so 20x that pace for the whole time is already absurd. A peer announcing more is lying, whatever it
+        serves afterwards. (Networks without a launch time, i.e. testnet/regtest, are bounded by MAX_RESYNC_BYTES only.)"""
+        import time
+        if not C.LAUNCH_TIMESTAMP:
+            return 1 << 62
+        elapsed = max(int(time.time()) + int(C.MAX_FUTURE_DRIFT) - int(C.LAUNCH_TIMESTAMP), 0)
+        return 20 * elapsed // max(int(C.BLOCK_TIME), 1) + 10_000
+
+    @staticmethod
+    def _block_signature_problem(block: Block) -> Optional[str]:
+        """Stateless check of every transaction signature in `block` (the coinbase, index 0, has none)."""
+        from .sigscheme import verify_sender, FORMAT, MISMATCH, SCHEME
+        for tx in block.transactions[1:]:
+            if not tx.signature or not tx.public_key:
+                return "Signature and public key required"
+            ok, kind, msg = verify_sender(tx.sender, tx.public_key, tx.signature, tx.tx_hash())
+            if not ok:
+                if kind == FORMAT:
+                    return "Invalid public key format"
+                if kind == MISMATCH:
+                    return "Public key does not match sender address"
+                if kind == SCHEME:
+                    return msg
+                return f"Bad signature: {msg}"
+        return None
+
+    @staticmethod
+    def _cache_put(cache: dict, cap: int, block: Block) -> bool:
+        """Insert `block` (by hash) into a bounded cache, evicting the block with
+        the least claimed work. False = refused (cache full of better blocks)."""
+        if block.hash in cache:
+            return True
+        # besides the number of blocks, a budget on their transactions (~0.6 KB each): 2048 blocks of 1 MB would be 2 GB
+        budget = C.MAX_SIDE_BLOCK_TXS
+        used = sum(len(getattr(b, "transactions", ())) for b in cache.values())
+        while len(cache) >= cap or (cache and used + len(getattr(block, "transactions", ())) > budget):
+            worst = min(cache.values(), key=lambda b: block_work(b.difficulty))
+            if block_work(block.difficulty) <= block_work(worst.difficulty):
+                return False
+            cache.pop(worst.hash, None)
+            used -= len(getattr(worst, "transactions", ()))
+        cache[block.hash] = block
+        return True
+
+    def _reconsider_descendants(self, block: Block) -> Tuple[bool, str]:
+        """`block` just became known: every branch that was waiting for it as an
+        ancestor is evaluated now (instead of waiting for yet another block)."""
+        kids: Dict[str, list] = defaultdict(list)
+        for b in self.side_blocks.values():
+            kids[b.previous_hash].append(b)
+        stack, leaves, seen = [block.hash], [], 0
+        while stack and seen < C.MAX_SIDE_BLOCKS:
+            h = stack.pop(); seen += 1
+            ch = kids.get(h, [])
+            if not ch and h != block.hash:
+                leaves.append(h)
+            stack.extend(c.hash for c in ch)
+        for h in leaves:
+            b = self.side_blocks.get(h)
+            if b is not None:
+                ok, msg = self._consider_side_branch(b)
+                if ok:
+                    return True, msg
+        return False, "no heavier branch"
+
+    def evict_pending(self, hash_prefix: str) -> int:
+        """Drop the pending transaction(s) / attestation(s) whose hash starts with ``hash_prefix``.
+        Used by the mining loop when our own node refuses the block we mined because of that entry."""
+        hash_prefix = str(hash_prefix)
+        if len(hash_prefix) < 6:
+            return 0
+        with self._lock:
+            keep = [t for t in self.pending_tx if not t.tx_hash().startswith(hash_prefix)]
+            n = len(self.pending_tx) - len(keep)
+            self.pending_tx = keep
+            for k in [k for k, a in self.attestation_pool.items() if a.tx_hash().startswith(hash_prefix)]:
+                self.attestation_pool.pop(k, None)
+                n += 1
+            return n
+
+    def _remember_confirmed(self, hashes) -> None:
+        """Record confirmed tx hashes in INSERTION order and forget the OLDEST
+        ones past 100k (the old code trimmed an unordered set, i.e. dropped
+        arbitrary entries). Replays are stopped by nonces; this set is only the
+        cheap first line of defence."""
+        order = self.__dict__.get("_confirmed_order")
+        if order is None:
+            order = self.__dict__["_confirmed_order"] = deque(self.confirmed_tx_hashes)
+        for h in hashes:
+            if h not in self.confirmed_tx_hashes:
+                self.confirmed_tx_hashes.add(h)
+                order.append(h)
+        if len(order) > 100_000:
+            while len(order) > 80_000:
+                self.confirmed_tx_hashes.discard(order.popleft())
+
+    @staticmethod
+    def _work_sum(blocks) -> int:
+        from .difficulty import block_work
+        return sum(block_work(b.difficulty) for b in blocks)
+
+    @staticmethod
+    def _work(blocks) -> int:
+        from .difficulty import block_work
+        return sum(block_work(b.difficulty) for b in blocks[1:])
+
+    def _consider_side_branch(self, block: Block) -> Tuple[bool, str]:
+        """Walk the competing branch back to the main chain; if it carries more
+        cumulative work than the main chain from the fork point, reorganize."""
+        if not self.chain or self.chain[0].index != 0:
+            return False, "pruned"
+        branch, cur = [block], block
+        fork_at = None
+        for _ in range(C.MAX_SIDE_BLOCKS):
+            pidx = cur.index - 1
+            if 0 <= pidx < len(self.chain) and self.chain[pidx].hash == cur.previous_hash:
+                fork_at = pidx + 1
+                break
+            par = self.side_blocks.get(cur.previous_hash)
+            if par is None or par.index != cur.index - 1:
+                return False, "parent unknown"
+            branch.append(par)
+            cur = par
+        if fork_at is None:
+            return False, "branch too long"
+        branch.reverse()
+        if fork_at < len(self.chain) - C.MAX_REORG_DEPTH:
+            return False, "fork deeper than the finality depth"
+        if fork_at <= self.locked_height:
+            return False, f"fork below a ChainLock (block #{self.locked_height} is locked)"
+        hard = max(self.checkpoints.HARDCODED, default=0)
+        if fork_at < hard:
+            return False, "fork before a hardcoded checkpoint"
+        if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]):
+            return False, "less work"
+        return self._adopt_chain(self.chain[:fork_at] + branch, fork_at)
+
+    def try_replace_chain(self, candidate_data: list, force_deep: bool = False) -> Tuple[bool, str]:
+        with self._lock:
+            return self._try_replace_chain(candidate_data, force_deep)
+
+    def _try_replace_chain(self, candidate_data: list, force_deep: bool = False) -> Tuple[bool, str]:
+        """Validate a full chain received from a peer FROM GENESIS and switch
+        to it if it carries MORE CUMULATIVE WORK than ours (not merely more
+        blocks)."""
+        try:
+            candidate = [Block.from_dict(d) for d in candidate_data]
+        except Exception as e:
+            return False, f"Candidate chain format invalid: {e}"
+        if not candidate or candidate[0].hash != self.chain[0].hash:
+            return False, "Candidate chain has a different genesis (different network)"
+        if self._work(candidate) <= self._work(self.chain):
+            return False, (f"Candidate chain shorter/equal length: "
+                           f"{len(candidate)} <= {len(self.chain)} (not more work)")
+        fork_at = len(self.chain)
+        for i in range(min(len(self.chain), len(candidate))):
+            if self.chain[i].hash != candidate[i].hash:
+                fork_at = i
+                break
+        if fork_at < len(self.chain) - C.MAX_REORG_DEPTH and not force_deep:
+            # M2: after a network partition longer than the finality depth the two sides never re-merge by themselves. The
+            # operator of the node on the losing side can then accept the heavier chain explicitly (POST /node/sync
+            # {"force_deep": true}, local only) -- still never below a ChainLock and never across a hardcoded checkpoint.
+            return False, f"Reorg rejected: deeper than the finality depth (fork at #{fork_at})"
+        if fork_at <= self.locked_height:
+            return False, f"Reorg rejected: block #{self.locked_height} is ChainLocked (fork at #{fork_at})"
+        if fork_at < max(self.checkpoints.HARDCODED, default=0):
+            return False, f"Reorg rejected: cannot roll back to before a checkpoint, to block #{fork_at}"
+        return self._adopt_chain(candidate, fork_at)
+
+    def _take_state(self, shadow: "Blockchain") -> None:
+        """Make the whole consensus state of `shadow` (a freshly replayed chain) ours."""
+        self.chain               = shadow.chain
+        self.utxo                = shadow.utxo
+        self.registry            = shadow.registry
+        self.nfts                = shadow.nfts
+        self.reward_pool         = shadow.reward_pool
+        self.account_nonces      = shadow.account_nonces
+        self.checkpoints         = shadow.checkpoints
+        self.confirmed_tx_hashes = shadow.confirmed_tx_hashes
+        self.__dict__["_confirmed_order"] = shadow.__dict__.get("_confirmed_order")
+        self.difficulty          = shadow.difficulty
+        self.anchor_target       = shadow.anchor_target
+        self.anchor_time         = shadow.anchor_time
+        self.governance          = shadow.governance
+        self.assets              = shadow.assets
+        self.attest_book         = shadow.attest_book
+        self.attestation_pool    = {}
+        self._tx_index           = shadow._tx_index
+        self.fee_market          = shadow.fee_market
+
+    def _recover_after_internal_error(self, err: Exception, n0: int) -> Tuple[bool, str]:
+        """Audit #6: an UNEXPECTED exception (AssertionError, ZeroDivisionError, ...) while a block was being applied could
+        leave the state half-updated. Rebuild the whole state from the blocks that were already accepted (every block
+        is re-validated by a fresh node) and report the block as invalid."""
+        msg = f"Internal error while applying block ({type(err).__name__}: {err})"
+        keep = list(self.chain[:n0])
+        if not keep or keep[0].index != 0:
+            self.__dict__["needs_restart"] = True      # pruned in memory: cannot replay here, reload from disk
+            return False, msg + "; state may be inconsistent: restart the node to reload it from disk"
+        shadow = Blockchain(testnet=self.testnet, prune_blocks=0)
+        for blk in keep[1:]:
+            ok, why = shadow.submit_block(blk)
+            if not ok:
+                self.__dict__["needs_restart"] = True
+                return False, msg + f"; recovery stopped at block {blk.index}: {why}"
+        self._take_state(shadow)
+        return False, msg + "; state restored"
+
+    def _adopt_chain(self, candidate: list, fork_at: int) -> Tuple[bool, str]:
+        """Re-validate `candidate` from genesis on a fresh Blockchain (every rule
+        applies) and, if it is valid, make it ours. Work-gated by the callers, so
+        the O(n) replay is only ever paid by a branch that really out-worked us."""
+        shadow = None
+        try:
+            shadow = self._anchor_shadow(fork_at)
+        except Exception:                    # a damaged anchor is never fatal: replay from genesis instead
+            shadow = None
+        start = shadow.height + 1 if shadow is not None else 1
+        if shadow is None:
+            shadow = Blockchain(testnet=self.testnet, prune_blocks=0)
+        self.__dict__["last_replay"] = len(candidate) - start
+        for i, blk in enumerate(candidate):
+            if i < start:
+                continue
+            ok, msg = shadow.submit_block(blk)
+            if not ok:
+                if "too far in the future" in str(msg):
+                    # TIME-DEPENDENT, not invalid: the block becomes valid once our clock catches up. Blacklisting it
+                    # split a testnet for good -- the heavier branch could never be adopted again (Bitcoin Core treats
+                    # BLOCK_TIME_FUTURE the same way: rejected now, never marked invalid).
+                    return False, f"Candidate block #{i} not yet acceptable: {msg}"
+                bad = self.__dict__.setdefault("_bad_blocks", set())
+                if len(bad) > 10_000:
+                    bad.clear()
+                bad.add(blk.hash)                       # never replay this branch again
+                self.side_blocks.pop(blk.hash, None)
+                return False, f"Candidate block #{i} invalid: {msg}"
+        old_tail = list(self.chain[fork_at:])          # blocks leaving the main chain
+        old_anchors = [a for a in self.__dict__.get("_anchors", []) if a[0] < fork_at]
+        self._take_state(shadow)
+        self.__dict__["_anchors"] = old_anchors + [a for a in shadow.__dict__.get("_anchors", []) if a[0] >= fork_at]
+        # Blocks that are main-chain now are no longer side blocks / orphans;
+        # blocks that just LEFT the main chain become side blocks, so a later
+        # re-reorganisation back onto that branch is possible.
+        new_hashes = {b.hash for b in self.chain[fork_at:]}
+        for h in list(self.side_blocks):
+            if h in new_hashes or self.side_blocks[h].index < fork_at - C.MAX_REORG_DEPTH:
+                self.side_blocks.pop(h, None)
+        for h in new_hashes:
+            self.orphan_blocks.pop(h, None)
+        for blk in old_tail:
+            if blk.hash not in new_hashes:
+                self._cache_put(self.side_blocks, C.MAX_SIDE_BLOCKS, blk)
+        # Mempool: drop what the new chain already confirmed or made stale, then
+        # put the transactions of the disconnected blocks BACK (coinbase and
+        # attestations excluded), in block order so per-sender nonces stay in
+        # sequence. Each one is re-validated against the new state; those that
+        # became invalid (double-spent on the winning branch, balance gone, ...)
+        # are silently dropped -- exactly what Bitcoin Core does.
+        self.pending_tx = [tx for tx in self.pending_tx
+                           if tx.tx_hash() not in self.confirmed_tx_hashes and
+                           not (tx.tx_type in USER_TYPES and
+                                tx.nonce <= self.account_nonces[tx.sender])]
+        restored = 0
+        for blk in old_tail:
+            for tx in blk.transactions:
+                if tx.tx_type in USER_TYPES and tx.tx_hash() not in self.confirmed_tx_hashes:
+                    try:
+                        ok, _ = self._add_transaction(tx, _readd=True)
+                    except Exception:
+                        ok = False
+                    restored += 1 if ok else 0
+        self.reorg_restored_txs = restored
+        if self.store:
+            self.store.truncate_from(fork_at)
+            for blk in self.chain[fork_at:]:
+                self.store.append_block(blk)
+            self.store.save_state_snapshot(self.height, self._state_snapshot_dict())
+        return True, f"Reorg successful: {fork_at} -> {self.height} (+{len(candidate)-fork_at} blocks)"
+
+    @classmethod
+    def resync(cls, peers: List[str], testnet: bool = False) -> Optional[list]:
+        """
+        Fetch the raw data of the longest (reported) chain from peers.
+        #1: the `/chain` endpoint returns a "blocks" key, but this
+        used to look for "chain" -- so it never found anything, ever.
+        #2: `/chain?size=` is capped at 500, so a single request
+        can never return an entire long chain -- paginate by offset to
+        collect every block.
+        #3 (Sybil/eclipse protection): this function ONLY fetches
+        data, it grants NO trust whatsoever. The returned data must never
+        be absorbed into local state without first being passed through
+        `try_replace_chain()` for full validation.
+        """
+        import requests as hr
+        PAGE = 100                      # = the most /chain?size= returns (explorer/server.py); asking for more leaves gaps
+        MAX_BYTES = C.MAX_RESYNC_BYTES  # a lying peer cannot make us hold more than this in memory
+        base = lambda peer: peer if "://" in peer else f"http://{peer}"       # a full https:// URL is accepted as is
+        best_len = 0; best_peer = None
+        for peer in peers:
+            try:
+                r = hr.get(f"{base(peer)}/chain?size=1", timeout=10)
+                d = r.json()
+                n = d.get("length", 0)
+                if isinstance(n, int) and not isinstance(n, bool) and n > best_len and n <= Blockchain._max_plausible_length():
+                    best_len = n; best_peer = peer
+            except Exception:
+                pass
+        if not best_peer:
+            return None
+
+        blocks: list = []
+        received = 0
+        while len(blocks) < best_len:
+            offset = max(best_len - len(blocks) - PAGE, 0)
+            size   = min(PAGE, best_len - len(blocks))
+            try:
+                r = hr.get(f"{base(best_peer)}/chain?size={size}&offset={offset}", timeout=30)
+                received += len(r.content)
+                if received > MAX_BYTES:
+                    return None         # the peer announced an absurd chain: refuse the whole download
+                page_blocks = r.json().get("blocks", [])
+                if not page_blocks or len(page_blocks) > size:
+                    break
+                blocks = page_blocks + blocks
+            except Exception:
+                break
+        return blocks or None

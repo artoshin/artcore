@@ -1,0 +1,360 @@
+"""ArtCoin -- on-chain actions (the state transition for everything that is not
+a plain transfer).
+
+Principle: consensus state (NFT ownership, validator registry, stakes,
+governance, nonces) is a PURE FUNCTION OF THE CHAIN. Every state change is a
+transaction signed by the address it acts for; every node applies the same
+transaction in the same order inside the block and reaches the identical state.
+Nothing here depends on "which node issued it", the wall clock, or randomness.
+
+tx_type        | recipient | amount (burned)   | memo
+---------------+-----------+-------------------+---------------------------------
+nft_transfer   | new owner | 0                 | nft_id
+nft_merge      | ZERO      | MERGE_FEE[rarity] | {"nfts":[id,...]}
+validator_register | ZERO  | VALIDATOR_BURN    | {"burn":[10 ids],"lock":[10 ids],"name":""}
+validator_set_name | ZERO  | 0                 | the name
+validator_exit | ZERO      | 0                 | ""
+validator_commission | ZERO| 0                 | {"bps": 0..5000}
+validator_slash | ZERO     | 0                 | {"validator","height","pk","a":{"hash","sig"},"b":{"hash","sig"}}  (v4, anyone)
+stake / unstake| ZERO      | 0                 | {"validator": addr, "amount": artoshi}
+claim          | ZERO      | 0                 | ""   (mints the caller's rewards)
+gov_propose    | ZERO      | GOV_DEPOSIT       | {"kind":"feature","feature","action","title"} | {"kind":"text","title","text"}
+gov_vote       | ZERO      | 0                 | {"prop": id, "choice": "yes"|"no"|"veto"}
+
+Amounts of stake / unstake travel in the memo (staking is a lock, not a
+transfer). All of them also pay the normal transaction fee to the miner.
+
+`check_apply` validates ONE action and, if it is fine, applies it. It is
+check-then-mutate; the block-level undo (ctx) lets the caller roll everything
+back if a later transaction of the same block turns out to be invalid.
+"""
+import copy
+import hashlib
+import json
+import re
+from typing import Optional
+
+from . import constants as C
+from .models import ASSET_ACTION_TYPES, SHIELD_ACTION_TYPES, SPOOL_ACTION_TYPES
+from .units import art_to_artoshi, artoshi_to_art
+
+ZERO_ADDR = "0" * 64
+ADDR_RE = re.compile(r"ART1[0-9a-f]{40}")
+# gov_propose's deposit is burned by the transaction itself (checked in
+# required_amount); the proposal registry must not check the balance a second time.
+_DEPOSIT_ALREADY_BURNED = float(C.MAX_SUPPLY)
+MAX_ACTION_MEMO = 4096          # chars (validator_register carries 20 NFT ids)
+
+
+# -- block-level undo -----------------------------------------------------------
+
+def new_undo() -> dict:
+    # assets: key-level undo log of the native asset ledger (core/assets.py); payouts: (key, address, artoshi) outputs
+    # created after the block's transactions; pool_fees: protocol fees (artoshi) for the validator pool of the block
+    return {"backup": None, "nft": {}, "mints": [], "assets": {}, "payouts": [], "pool_fees": 0}
+
+
+def _backup(bc, ctx) -> None:
+    if ctx["backup"] is None:
+        ctx["backup"] = (bc.registry.fast_copy(), bc.governance.fast_copy())
+
+
+def _touch_nft(bc, ctx, nft_id) -> None:
+    """Remember the pre-block state of an NFT the first time it is touched."""
+    if nft_id in ctx["nft"]:
+        return
+    n = bc.nfts.get(nft_id)
+    ctx["nft"][nft_id] = copy.copy(n) if n is not None else None
+
+
+def rollback(bc, ctx) -> None:
+    if ctx["backup"] is not None:
+        bc.registry, bc.governance = ctx["backup"]
+        ctx["backup"] = None
+    for nid, prior in ctx["nft"].items():
+        if prior is None:
+            bc.nfts.pop(nid, None)
+        else:
+            bc.nfts[nid] = prior
+    ctx["nft"].clear()
+    ctx["mints"].clear()
+    bc.assets.rollback(ctx["assets"])
+    ctx["payouts"].clear()
+    ctx["pool_fees"] = 0
+
+
+# -- payload helpers ------------------------------------------------------------
+
+MAX_JSON_DEPTH = 16
+
+
+def _nesting_depth(text: str) -> int:
+    """Deepest [ / { nesting OUTSIDE strings. Iterative, so a hostile memo cannot hit the
+    interpreter's recursion limit (whose value depends on the caller's stack depth and
+    therefore must never decide consensus)."""
+    depth = deepest = 0
+    in_str = esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch in "]}":
+            depth -= 1
+    return deepest
+
+
+def _has_surrogate(v) -> bool:
+    if isinstance(v, str):
+        return any("\ud800" <= c <= "\udfff" for c in v)
+    if isinstance(v, list):
+        return any(_has_surrogate(x) for x in v)
+    if isinstance(v, dict):
+        return any(_has_surrogate(k) or _has_surrogate(x) for k, x in v.items())
+    return False
+
+
+def _json(tx) -> Optional[dict]:
+    """The memo as a JSON object, or None. Consensus rules on top of json.loads (the Rust core
+    implements exactly these): nesting depth <= MAX_JSON_DEPTH, and no string may contain a lone
+    UTF-16 surrogate (it cannot be stored as UTF-8 text)."""
+    try:
+        if _nesting_depth(tx.memo) > MAX_JSON_DEPTH:
+            return None
+        d = json.loads(tx.memo)
+    except (ValueError, TypeError):
+        return None
+    if _has_surrogate(d):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _ids(x, n=None) -> Optional[list]:
+    if not isinstance(x, list) or not all(isinstance(i, str) and 0 < len(i) <= 128 for i in x):
+        return None
+    if n is not None and len(x) != n:
+        return None
+    return x
+
+
+def required_amount(bc, tx) -> Optional[int]:
+    """Artoshi the action must burn (None = not decidable -> caller reports)."""
+    t = tx.tx_type
+    if t in ASSET_ACTION_TYPES:
+        from . import assets
+        d = _json(tx)
+        return assets.required_amount(bc, tx, d) if d is not None else None
+    if t == "validator_register":
+        return C.VALIDATOR_BURN
+    if t == "gov_propose":
+        return C.GOV_DEPOSIT
+    if t == "nft_merge":
+        d = _json(tx)
+        ids = _ids(d.get("nfts")) if d else None
+        if not ids:
+            return None
+        first = bc.nfts.get(ids[0])
+        if first is None:
+            return None
+        from .nft import MERGE_FEE
+        return MERGE_FEE.get(first.rarity, 0)
+    return 0
+
+
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def evidence_attestation(chain_id: str, validator: str, height: int, block_hash: str, pk: str, sig: str):
+    """The attestation a validator signed (Wallet.create_attestation): rebuilt from the evidence fields."""
+    from .models import Transaction
+    return Transaction(sender=validator, recipient=ZERO_ADDR, amount=0, fee=0, nonce=int(height), timestamp=0,
+                       tx_type="attestation", memo=block_hash, public_key=pk, chain_id=chain_id, signature=sig)
+
+
+def slash_evidence_problem(bc, chain_id: str, d) -> Optional[str]:
+    """v4 equivocation evidence (docs/27-chainlocks.md): two attestations by ONE registered, not yet slashed validator for two
+    DIFFERENT blocks at the SAME height, both validly signed for this chain. Anyone may submit it (it is the reporter's reward)."""
+    if (not isinstance(d, dict) or set(d) != {"validator", "height", "pk", "a", "b"}
+            or not isinstance(d["validator"], str) or not isinstance(d["pk"], str)
+            or not isinstance(d["height"], int) or isinstance(d["height"], bool) or d["height"] < 0):
+        return "Invalid validator_slash payload"
+    if chain_id != bc.chain_id:
+        return "Chain ID mismatch"
+    items = []
+    for k in ("a", "b"):
+        e = d[k]
+        if (not isinstance(e, dict) or set(e) != {"hash", "sig"} or not isinstance(e["hash"], str)
+                or not isinstance(e["sig"], str) or not _HEX64.fullmatch(e["hash"])):
+            return "Invalid validator_slash payload"
+        items.append(e)
+    if items[0]["hash"] == items[1]["hash"]:
+        return "Slash evidence must name two different blocks"
+    v = bc.registry.get_info(d["validator"])
+    if v is None:
+        return "Validator not found"
+    if v.slash_count > 0:
+        return "Validator already slashed"
+    if d["height"] < v.registered_at:
+        return "Slash evidence is older than the validator's registration"
+    from .sigscheme import verify_sender
+    for e in items:
+        att = evidence_attestation(chain_id, d["validator"], d["height"], e["hash"], d["pk"], e["sig"])
+        ok, _kind, _msg = verify_sender(att.sender, att.public_key, att.signature, att.tx_hash())
+        if not ok:
+            return "Invalid slash evidence signature"
+    return None
+
+
+def check_apply(bc, tx, ctx, block_index: int, block_ts: int, bal_fn) -> Optional[str]:
+    """Validate and apply one action. `bal_fn(addr)` -> spendable ART (float)
+    AFTER this tx's burn and fee. Returns an error string or None."""
+    t, who = tx.tx_type, tx.sender
+    if len(tx.memo) > MAX_ACTION_MEMO:
+        return "Memo too long"
+    if t in ASSET_ACTION_TYPES:
+        if t in SHIELD_ACTION_TYPES or t in SPOOL_ACTION_TYPES:
+            from ..governance.proposals import feature_problem
+            err = feature_problem(bc.governance, t, block_index)       # earliest height + the governance switch
+            if err:
+                return err
+        elif block_index < C.ASSETS_ACTIVATION_HEIGHT:
+            return f"{t} is not active before block {C.ASSETS_ACTIVATION_HEIGHT}"
+    want = required_amount(bc, tx)
+    if want is None:
+        return f"Invalid {t} payload"
+    if tx.amount != want:
+        return f"{t} must burn exactly {want} artoshi (got {tx.amount})"
+    if t != "nft_transfer" and tx.recipient != ZERO_ADDR:
+        return f"{t} recipient must be the zero address"
+    reg = bc.registry
+
+    if t in ASSET_ACTION_TYPES:
+        from . import assets
+        return assets.apply(bc, tx, _json(tx), ctx, block_index, block_ts)
+
+    if t == "nft_transfer":
+        from .security import is_valid_address
+        if not is_valid_address(tx.recipient) or tx.recipient == who:
+            return "Invalid nft_transfer recipient"
+        nft = bc.nfts.get(tx.memo)
+        if nft is None:
+            return "NFT not found"
+        if nft.owner != who:
+            return "Not your NFT"
+        if nft.staked_to:
+            return "NFT is locked by a validator"
+        _touch_nft(bc, ctx, nft.nft_id)
+        nft.owner = tx.recipient
+        return None
+
+    if t == "nft_merge":
+        from .nft_ops import validate_merge, execute_merge
+        ids = _ids(_json(tx).get("nfts"))
+        if len(set(ids)) != len(ids):
+            return "Duplicate NFT in merge"
+        nfts = [bc.nfts.get(i) for i in ids]
+        if any(n is None for n in nfts):
+            return "NFT not found"
+        ok, msg = validate_merge(nfts, who, want)      # fee itself was already burned
+        if not ok:
+            return msg
+        for n in nfts:
+            _touch_nft(bc, ctx, n.nft_id)
+        ok, msg, merged = execute_merge(nfts, who, bc.nfts, seed=tx.tx_hash(),
+                                        timestamp=block_ts)
+        if not ok:
+            return msg
+        ctx["nft"].setdefault(merged.nft_id, None)        # created: undo = delete
+        return None
+
+    # everything below touches the registry / governance
+    _backup(bc, ctx)
+
+    if t == "validator_register":
+        d = _json(tx)
+        burn, lock = _ids(d.get("burn")), _ids(d.get("lock"))
+        name = d.get("name", "")
+        if burn is None or lock is None or not isinstance(name, str):
+            return "Invalid validator_register payload"
+        for nid in burn + lock:
+            _touch_nft(bc, ctx, nid)
+        ok, msg = reg.register(who, burn, lock, bc.nfts, bc.height + 0, bal_fn, name=name)
+        return None if ok else msg
+
+    if t == "validator_set_name":
+        ok, msg = reg.set_name(who, tx.memo)
+        return None if ok else msg
+
+    if t == "validator_exit":
+        v = reg.get_info(who)
+        if v is not None:
+            for nid in v.nft_ids:
+                _touch_nft(bc, ctx, nid)
+        ok, msg = reg.exit_validator(who, bc.height, bc.nfts)
+        return None if ok else msg
+
+    if t == "validator_slash":
+        d = _json(tx)
+        err = slash_evidence_problem(bc, tx.chain_id, d)
+        if err:
+            return err
+        v = reg.get_info(d["validator"])
+        for nid in (v.nft_ids if v else []):
+            _touch_nft(bc, ctx, nid)
+        ok, msg = reg.slash(d["validator"], who, bc.height, bc.nfts)
+        return None if ok else msg
+
+    if t == "validator_commission":
+        d = _json(tx)
+        bps = d.get("bps") if d else None
+        if not isinstance(bps, int) or isinstance(bps, bool) or not (0 <= bps <= 10000):
+            return "Invalid commission payload"
+        ok, msg = reg.set_commission(who, bps / 10000.0, bc.height)
+        return None if ok else msg
+
+    if t in ("stake", "unstake"):
+        d = _json(tx)
+        val, amt = (d.get("validator"), d.get("amount")) if d else (None, None)
+        if not isinstance(val, str) or not isinstance(amt, int) or isinstance(amt, bool) or amt <= 0:
+            return f"Invalid {t} payload"
+        art = float(artoshi_to_art(amt))
+        if t == "stake":
+            ok, msg = reg.stake(who, val, art, bc.height, bal_fn)
+        else:
+            ok, msg = reg.unstake(who, val, art, bc.height)
+        return None if ok else msg
+
+    if t == "claim":
+        a1 = reg.staker_rewards.get(who, 0.0)
+        v = reg.get_info(who)
+        a2 = v.total_earned if v else 0.0
+        sat = int(round(a1 * 1e8)) + int(round(a2 * 1e8))
+        if sat <= 0:
+            return "Nothing to claim"
+        reg.staker_rewards[who] = 0.0
+        if v:
+            v.total_earned = 0.0
+        key = hashlib.sha256(f"claim:{tx.tx_hash()}".encode()).hexdigest()
+        ctx["mints"].append((key, who, sat))
+        return None
+
+    if t in ("gov_propose", "gov_vote") and not C.GOVERNANCE_ENABLED:
+        return "Governance is disabled in this version"
+
+    if t == "gov_propose":                      # v5 feature-switch governance (docs/28-governance.md); the deposit is burned by the tx
+        _backup(bc, ctx)
+        return bc.governance.propose(_json(tx), who, tx.tx_hash(), bc.height, block_index, reg._snapshot(None))
+
+    if t == "gov_vote":
+        _backup(bc, ctx)
+        return bc.governance.vote(_json(tx), who, block_index, reg.has_bonded_stake(who))
+
+    return f"Unknown action {t!r}"

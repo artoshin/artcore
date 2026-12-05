@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ArtCoin Explorer</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 860 860%22 role=%22img%22 aria-label=%22ArtCoin%22%3E%3Ccircle cx=%22430%22 cy=%22430%22 r=%22429%22 fill=%22%23FFB400%22/%3E%3Ccircle cx=%22430%22 cy=%22430%22 r=%22387.5%22 fill=%22%23fff%22/%3E%3Ccircle cx=%22430%22 cy=%22430%22 r=%22351%22 fill=%22%23FFB400%22/%3E%3Cpath fill=%22%23fff%22 fill-rule=%22evenodd%22 d=%22M391.5,179.5L470.5,178.5L576.5,373.5L668.5,374.5L668.5,421.5L604.5,421.5L623.5,457.5L710.5,457.5L710.5,503.5L647.5,505.5L702.5,610.5L609.5,609.5L549.5,503.5L315.5,503.5L255.5,610.5L162.5,610.5L216.5,505.5L151.5,503.5L149.5,458.5L242.5,456.5L261.5,422.5L191.5,421.5L191.5,374.5L285.5,374.5ZM356.5,420.5L508.5,420.5L527.5,457.5L337.5,457.5ZM431.5,274.5L484.5,372.5L379.5,372.5Z%22/%3E%3C/svg%3E"><meta name="theme-color" content="#F5A900">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400&family=Albert+Sans:wght@400;500&family=DM+Mono&display=swap" rel="stylesheet">
+<script>(function(){var t;try{t=localStorage.getItem('art-theme')}catch(e){}if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t)})()</script>
+
+<style>
+:root{color-scheme:light;--bg:#f1f1f1;--card:#fff;--head:rgba(241,241,241,.92);--line:#dcdcdc;--tx:#151515;--dim:#77777a;--soft:#f6f6f6;--green:#1f9d55;--yellow:#b7791f;--red:#d64545;--blue:#5563d6;--shadow:rgba(0,0,0,.28);--serif:"Fraunces",Georgia,serif;--sans:"Albert Sans","Helvetica Neue",Arial,sans-serif;--mono:"DM Mono",ui-monospace,Menlo,Consolas,monospace}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0e0e0f;--card:#171719;--head:rgba(14,14,15,.92);--line:#2b2b2f;--tx:#ececec;--dim:#8c8c92;--soft:#1d1d20;--green:#4cc77a;--yellow:#e0b04a;--red:#f06a6a;--blue:#8a96ff;--shadow:rgba(0,0,0,.65)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;transition:background .25s,color .25s}
+a{color:var(--tx);text-decoration:none;cursor:pointer}a:hover{text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--tx);outline-offset:2px}
+.mono{font-family:var(--mono);font-size:12.5px}
+nav{background:var(--head);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:22px;padding:0 24px;min-height:58px;flex-wrap:wrap;position:sticky;top:0;z-index:5}
+.logo{display:flex;align-items:baseline;gap:10px;color:var(--tx)}.logo i{font:italic 300 32px/1 var(--serif)}.logo span{font:10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+nav .links{display:flex;gap:22px;flex:1;flex-wrap:wrap}
+nav .links a{font:11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim);padding:6px 0;border-bottom:1px solid transparent}
+nav .links a.on,nav .links a:hover{color:var(--tx);border-bottom-color:var(--tx);text-decoration:none}
+.badge{border:1px solid var(--line);padding:2px 10px;font:10px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim)}
+.live{display:flex;align-items:center;gap:7px;color:var(--dim);font:10.5px var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--dim)}.live i.on{background:var(--green)}.live i.off{background:var(--red)}
+.search{flex:0 1 340px;min-width:190px}
+.search input{width:100%;background:var(--card);border:1px solid var(--line);color:var(--tx);border-radius:0;padding:8px 12px;outline:none;font:13px var(--sans)}
+.search input:focus{border-color:var(--tx)}.search input::placeholder{color:var(--dim)}
+.theme{font:10.5px var(--mono);letter-spacing:.09em;text-transform:uppercase;background:transparent;color:var(--tx);border:1px solid var(--line);padding:8px 12px;cursor:pointer;transition:border-color .2s}.theme:hover{border-color:var(--tx)}
+main{max-width:1400px;margin:0 auto;padding:22px 24px}
+#res{display:none;background:var(--card);margin-bottom:22px;border:1px solid var(--tx)}
+#res.show{display:block}
+#res h3{display:flex;justify-content:space-between;padding:12px 18px;background:var(--soft);border-bottom:1px solid var(--line);font:11px var(--mono);letter-spacing:.09em;text-transform:uppercase}
+#res h3 span{cursor:pointer;color:var(--dim)}#res h3 span:hover{color:var(--tx)}
+#res .bd{padding:8px 18px 14px}
+.kv{display:flex;justify-content:space-between;gap:16px;padding:9px 0;border-bottom:1px solid var(--line)}
+.kv:last-child{border:0}.kv .k{color:var(--dim)}.kv .val{text-align:right;word-break:break-all}
+.chain{display:flex;align-items:center;overflow-x:auto;padding:8px 2px 26px;gap:0;scrollbar-width:thin}
+.bk{flex:0 0 auto;width:142px;margin-right:16px;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--rc,var(--line));box-shadow:0 14px 22px -14px var(--shadow);text-align:center;cursor:pointer;transition:transform .18s}
+.bk:hover{transform:translateY(-3px)}
+.bk .hd{font:300 24px/1 var(--serif);letter-spacing:-.02em;padding:14px 0 4px}
+.bk .bd{padding:6px 6px 14px;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.bk .fee{font:12px var(--mono)}.bk .sub{font-size:11px;color:var(--dim)}
+.bk .ft{padding:7px 0;border-top:1px solid var(--line);font:10px var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
+.bk.pend{background:transparent;border:1px dashed var(--dim);border-top:3px dashed var(--tx);box-shadow:none;cursor:default}
+.bk.pend:hover{transform:none}.bk.pend .hd{font:400 15px/1 var(--mono);padding:18px 0 6px}
+.sep{flex:0 0 1px;height:156px;background:var(--tx);margin:0 26px 0 10px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}
+@media(max-width:1000px){.grid,.grid2{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);padding:20px;min-width:0}
+.card h2{font:300 21px/1.2 var(--serif);letter-spacing:-.015em;margin-bottom:16px;display:flex;justify-content:space-between;align-items:baseline}
+.card h2 small{color:var(--dim);font:10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.fees{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+.fees div{background:var(--soft);border:1px solid var(--line);padding:10px 2px}
+.fees em{display:block;font:normal 9.5px var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
+.fees b{display:block;font-size:13.5px;margin:6px 0 2px;font-weight:500}
+.fees span{font-size:10.5px;color:var(--dim)}
+.bar{height:6px;background:var(--line);overflow:hidden;margin:10px 0 14px}
+.bar i{display:block;height:100%;background:var(--tx);transition:width .4s}
+.st{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.st div{font:10.5px var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--dim)}
+.st b{display:block;color:var(--tx);font:300 27px/1.2 var(--serif);letter-spacing:-.02em;text-transform:none;margin-top:2px}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font:10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;font-weight:400;color:var(--dim);padding:6px 10px 10px 0;border-bottom:1px solid var(--tx);white-space:nowrap}
+td{padding:10px 10px 10px 0;border-bottom:1px solid var(--line);white-space:nowrap;font-size:13px}
+tr:last-child td{border-bottom:0}tr[onclick]:hover td{background:var(--soft)}
+.sc{overflow-x:auto}
+.pill{display:inline-block;padding:1px 9px;border:1px solid var(--line);font:10px var(--mono);letter-spacing:.07em;text-transform:uppercase}
+.nfts{display:grid;grid-template-columns:repeat(auto-fill,minmax(116px,1fr));gap:16px}
+.nft{background:var(--card);border:1px solid var(--line);border-top:3px solid var(--rc,var(--line));padding:9px;cursor:pointer;box-shadow:0 12px 20px -14px var(--shadow);transition:transform .18s}
+.nft:hover{transform:translateY(-3px)}
+.nft canvas{width:100%;aspect-ratio:1;display:block;image-rendering:pixelated;background:var(--soft)}
+.nft div{text-align:center;font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:8px 0 0}
+.empty{color:var(--dim);padding:22px;text-align:center}
+.rr{display:grid;grid-template-columns:110px 70px 60px 1fr;align-items:center;gap:10px;padding:9px 10px;cursor:pointer;border-bottom:1px solid var(--line)}.rr:hover,.rr.on{background:var(--soft)}.rr em{font-style:normal;color:var(--dim)}.rr .bar{margin:0}
+.v{display:none}.v.on{display:block}
+footer{text-align:center;color:var(--dim);font:10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:34px 24px 40px;border-top:1px solid var(--line);margin-top:30px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+/* native assets */
+select{background:var(--card);border:1px solid var(--line);color:var(--tx);border-radius:0;padding:7px 10px;font:13px var(--sans);outline:none;max-width:100%}
+select:focus{border-color:var(--tx)}
+.note{border:1px solid var(--line);background:var(--card);padding:10px 14px;margin-bottom:16px;color:var(--dim);font:11px var(--mono);letter-spacing:.04em}
+.dp{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line);font:12.5px var(--mono)}
+.dp i{position:absolute;top:0;bottom:0;right:0;opacity:.14}
+.dp span{position:relative}
+.dp.ask i{background:var(--red)}.dp.bid i{background:var(--green)}
+.dp.ask .p{color:var(--red)}.dp.bid .p{color:var(--green)}
+.dp.hd{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.1em}
+.dp.mid{color:var(--dim);justify-content:center;background:var(--soft,transparent)}
+.tools{display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<nav>
+  <a class="logo" href="#/" aria-label="ArtCoin Explorer"><svg width="34" height="34" style="align-self:center;flex:none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 860" role="img" aria-label="ArtCoin"><circle cx="430" cy="430" r="429" fill="#FFB400"/><circle cx="430" cy="430" r="387.5" fill="#fff"/><circle cx="430" cy="430" r="351" fill="#FFB400"/><path fill="#fff" fill-rule="evenodd" d="M391.5,179.5L470.5,178.5L576.5,373.5L668.5,374.5L668.5,421.5L604.5,421.5L623.5,457.5L710.5,457.5L710.5,503.5L647.5,505.5L702.5,610.5L609.5,609.5L549.5,503.5L315.5,503.5L255.5,610.5L162.5,610.5L216.5,505.5L151.5,503.5L149.5,458.5L242.5,456.5L261.5,422.5L191.5,421.5L191.5,374.5L285.5,374.5ZM356.5,420.5L508.5,420.5L527.5,457.5L337.5,457.5ZM431.5,274.5L484.5,372.5L379.5,372.5Z"/></svg><span>ArtCoin Explorer</span></a>
+  <div class="links" id="links">
+    <a href="#/" data-v="dash">Explorer</a><a href="#/mempool" data-v="mempool">Mempool</a><a href="#/holders" data-v="holders">Holders</a><a href="#/validators" data-v="validators">Validators</a><a href="#/nfts" data-v="nfts">NFTs</a><a href="#/tokens" data-v="tokens">Tokens</a><a href="#/collections" data-v="collections">Collections</a><a href="#/market" data-v="market">Market</a><a href="#/exchange" data-v="exchange">Exchange</a>
+  </div>
+  <span class="badge" id="net">—</span>
+  <span class="live"><i id="dot"></i><span id="livetxt">connecting…</span></span>
+  <div class="search"><input id="q" placeholder="Search block, transaction, address, NFT, token or collection" onkeydown="if(event.key==='Enter')doSearch()"></div>
+  <button class="theme" id="themebtn" type="button" onclick="toggleTheme()" aria-label="Switch colour theme">Dark</button>
+</nav>
+<main>
+  <div id="res"><h3><b id="rtag">—</b><span onclick="$('res').className=''">✕</span></h3><div class="bd" id="rbody"></div></div>
+  <div id="anote"></div>
+  <div class="chain" id="chain"></div>
+
+  <div class="v on" id="v-dash">
+    <div class="grid">
+      <div class="card"><h2>Transaction Fees <small id="fillb">—</small></h2>
+        <div class="fees">
+          <div><em>No Priority</em><b id="f-no" style="color:var(--blue)">—</b><span id="f-no-a">—</span></div>
+          <div><em>Low</em><b id="f-low" style="color:var(--green)">—</b><span id="f-low-a">—</span></div>
+          <div><em>Medium</em><b id="f-med" style="color:var(--yellow)">—</b><span id="f-med-a">—</span></div>
+          <div><em>High</em><b id="f-high" style="color:var(--red)">—</b><span id="f-high-a">—</span></div>
+        </div></div>
+      <div class="card"><h2>Mempool</h2>
+        <div class="bar"><i id="mpbar" style="width:0"></i></div>
+        <div class="st"><div>Pending TX<b id="s-pend">—</b></div><div>Fill<b id="s-fill">—</b></div></div></div>
+      <div class="card"><h2>Network</h2>
+        <div class="st"><div>Height<b id="s-h">—</b></div><div>Difficulty<b id="s-d">—</b></div><div>Total supply<b id="s-sup">—</b></div><div>Validators<b id="s-val">—</b></div></div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h2>Latest Blocks</h2><div class="sc"><table><thead><tr><th>Height</th><th>Miner</th><th>Art score</th><th>NFT</th><th>TX</th><th>Mined</th></tr></thead><tbody id="blocks"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody></table></div></div>
+      <div class="card"><h2>Latest Transactions</h2><div class="sc"><table><thead><tr><th>TXID</th><th>Block</th><th>Amount</th></tr></thead><tbody id="txs"><tr><td colspan="3" class="empty">Loading…</td></tr></tbody></table></div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h2>Assets <small id="a-note">—</small></h2>
+        <div class="st"><div>Tokens<b id="a-tok">—</b></div><div>Collections<b id="a-col">—</b></div><div>Listings &amp; auctions<b id="a-lst">—</b></div><div>Pools<b id="a-pool">—</b></div></div></div>
+      <div class="card"><h2>Newest Tokens</h2><div class="sc"><table><thead><tr><th>Token</th><th>Name</th><th>Supply</th></tr></thead><tbody id="dtok"><tr><td colspan="3" class="empty">Loading…</td></tr></tbody></table></div></div>
+    </div>
+  </div>
+
+  <div class="v" id="v-mempool"><div class="card"><h2>Mempool <small id="mpct">—</small></h2><div class="sc"><table><thead><tr><th>TXID</th><th>Sender</th><th>Recipient</th><th>Amount</th><th>Type</th></tr></thead><tbody id="mp"></tbody></table></div></div></div>
+  <div class="v" id="v-holders"><div class="card"><h2>Top Holders <small id="hct">—</small></h2><div class="sc"><table><thead><tr><th>#</th><th>Address</th><th>Total</th><th>Staked</th><th>%</th><th>NFT</th><th>Validator</th></tr></thead><tbody id="holders"></tbody></table></div></div></div>
+  <div class="v" id="v-validators"><div class="card"><h2>Validators <small id="valb">—</small></h2><div class="sc"><table><thead><tr><th>Name</th><th>Address</th><th>Commission</th><th>Reputation</th></tr></thead><tbody id="vals"></tbody></table></div></div></div>
+  <div class="v" id="v-nfts"><div class="card"><h2>NFT Supply <small id="nsup">—</small></h2><div id="rar"></div></div><div class="card" style="margin-top:16px"><h2 id="nttl">Latest NFTs</h2><div class="nfts" id="nfts"></div></div></div>
+  <div class="v" id="v-tokens"><div class="card"><h2>Tokens <small id="tkn">—</small></h2><div class="sc"><table><thead><tr><th>Token</th><th>Name</th><th>Supply</th><th>Decimals</th><th>Mint</th><th>Creator</th><th>Block</th><th>ID</th></tr></thead><tbody id="tk"></tbody></table></div></div></div>
+  <div class="v" id="v-collections"><div class="card"><h2>NFT Collections <small id="coln">—</small></h2><div class="sc"><table><thead><tr><th>Collection</th><th>Name</th><th>Minted</th><th>Royalty</th><th>Status</th><th>Creator</th><th>ID</th></tr></thead><tbody id="cl"></tbody></table></div></div></div>
+  <div class="v" id="v-market">
+    <div class="card"><h2>Fixed-price Listings <small id="lstn">—</small></h2><div class="sc"><table><thead><tr><th>ID</th><th>For sale</th><th>Price</th><th>Seller</th><th>Expires</th></tr></thead><tbody id="lst"></tbody></table></div></div>
+    <div class="card" style="margin-top:16px"><h2>Auctions <small id="aucn">—</small></h2><div class="sc"><table><thead><tr><th>ID</th><th>Item</th><th>Reserve</th><th>Top bid</th><th>Ends</th></tr></thead><tbody id="auc"></tbody></table></div></div>
+  </div>
+  <div class="v" id="v-exchange"><div class="grid2">
+    <div class="card"><h2>Order Book <small id="obct">—</small></h2><div class="tools"><select id="obsel" onchange="loadBook(this.value)"></select></div><div id="ob"></div></div>
+    <div class="card"><h2>Liquidity Pools <small id="poolct">—</small></h2><div class="sc"><table><thead><tr><th>Token</th><th>Token reserve</th><th>ART reserve</th><th>Price</th><th>Fee</th></tr></thead><tbody id="pools"></tbody></table></div></div>
+  </div></div>
+</main>
+<footer>ArtCoin Explorer · read-only · data from your node's REST API</footer>
+
+<script>
+const $=id=>document.getElementById(id);
+const get=async p=>{const r=await fetch(p);if(!r.ok)throw 0;return r.json()};
+const art=v=>(typeof v==='number'?v:parseFloat(v||0))/1e8;
+const fA=(v,d=4)=>art(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const f4=v=>v==null?'—':(+v).toFixed(4);
+const sh=(s,n=10)=>s?escH(s.length>n?s.slice(0,n)+'…':s):'—';  /* escaped: miner / address text on chain is untrusted */
+const escH=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); /* validator names are user-supplied */
+const cmp=n=>{n=+n||0;return n>=1e9?(n/1e9).toFixed(2)+'B':n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(2)+'K':n.toFixed(2)};
+const ago=t=>{if(!t)return'—';const s=Math.max(0,Date.now()/1e3-t);return s<60?Math.round(s)+' sec ago':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago'};
+const RC={Mythic:'#e08fff',Legendary:'#f2a63d',Epic:'#8b7ff0',Rare:'#4da6ff',Uncommon:'#35d0a0',Common:'#6f7e8a'};
+const HUE={Mythic:285,Legendary:38,Epic:265,Rare:210,Uncommon:150,Common:205};
+const pal=r=>Array.from({length:16},(_,i)=>`hsl(${HUE[r]??205} ${r==='Common'?10:75}% ${i<=8?6+i*9.5:i<15?70-(i-9)*10:94}%)`);
+function drawPix(cv,g,r){const p=pal(r),n=g.length;cv.width=cv.height=n;const x=cv.getContext('2d');for(let i=0;i<n;i++)for(let j=0;j<n;j++){x.fillStyle=p[g[i][j]]||'#333';x.fillRect(j,i,1,1)}}
+const paint=root=>root.querySelectorAll('canvas[data-grid]').forEach(c=>{const g=JSON.parse(c.dataset.grid);if(g&&g.length)drawPix(c,g,c.dataset.rarity)});
+const nftTile=n=>`<div class="nft" style="--rc:${RC[n.rarity]||'var(--line)'}" onclick="searchQ('${n.nft_id}')"><canvas data-grid='${JSON.stringify(n.grid||[])}' data-rarity="${n.rarity}"></canvas><div style="color:${RC[n.rarity]||'#6f7e8a'}">${n.rarity}</div></div>`;
+const empty=(c,m)=>`<tr><td colspan="${c}" class="empty">${m}</td></tr>`;
+const setLive=s=>{$('dot').className=s==='live'?'on':s==='off'?'off':'';$('livetxt').textContent=s==='live'?'Connected':s==='off'?'Offline':'connecting…'};
+
+/* routing */
+function route(){
+  const h=location.hash.replace('#/','').split('/'),v=h[0]||'dash',arg=h[1],key=['mempool','holders','validators','nfts','tokens','collections','market','exchange'].includes(v)?v:'dash';
+  window.curKey=key;
+  document.querySelectorAll('.v').forEach(e=>e.classList.toggle('on',e.id==='v-'+key));
+  document.querySelectorAll('#links a').forEach(a=>a.classList.toggle('on',a.dataset.v===key));
+  ({mempool:loadMempool,holders:loadHolders,validators:loadVals,nfts:loadNFTs,tokens:()=>loadTokens(arg),collections:()=>loadCollections(arg),market:loadMarket,exchange:()=>loadExchange(arg)})[key]?.();
+}
+addEventListener('hashchange',route);
+
+/* stats + fees */
+async function loadStats(){
+  try{
+    const s=await get('/stats');setLive('live');
+    $('net').textContent=s.testnet?'Testnet':'Mainnet';
+    $('s-h').textContent=s.height??'—';$('s-d').textContent=s.difficulty??'—';
+    const sup=s.total_supply_art!=null?parseFloat(s.total_supply_art):art(s.total_supply);
+    $('s-sup').textContent=cmp(sup)+' ART';$('s-val').textContent=s.active_validators??0;
+    $('s-pend').textContent=s.pending_tx??0;
+    window.rar=s.nft_rarities;window.totNft=s.total_nfts;nftSummary();
+    if(s.fee_recommend)fees(s.fee_recommend);
+  }catch(e){setLive('off')}
+}
+function fees(fr){
+  [['no','no_priority'],['low','low_priority'],['med','medium_priority'],['high','high_priority']].forEach(([id,k])=>{
+    const t=fr[k];if(!t)return;$('f-'+id).textContent=t.rate+' art/vB';$('f-'+id+'-a').textContent=fA(t.total_fee,8)+' ART';
+  });
+  const p=fr.mempool_fill_pct??0;$('fillb').textContent=p+'% full';$('s-fill').textContent=p+'%';$('mpbar').style.width=p+'%';
+  window.medRate=fr.medium_priority?.rate;
+}
+async function loadFee(){try{fees(await get('/fee'))}catch(e){}}
+
+/* blockchain strip: projected block | mined blocks */
+let avg=30,lastTs=null;
+setInterval(()=>{const e=$('eta');if(e&&lastTs)e.textContent='In ~'+Math.max(0,Math.round(avg-(Date.now()/1e3-lastTs)))+' sec'},1000);
+async function loadChain(){
+  try{
+    const c=await get('/chain'),all=Array.isArray(c)?c:(c.chain||c.blocks||[]),rec=all.slice(-12);
+    if(!rec.length)return;
+    const tip=rec[rec.length-1];lastTs=tip.timestamp||Date.now()/1e3;
+    const d=[];for(let i=1;i<rec.length;i++){const x=(rec[i].timestamp||0)-(rec[i-1].timestamp||0);if(x>0&&(rec[i-1].timestamp||0)>1e9)d.push(x)}
+    if(d.length)avg=d.reduce((a,b)=>a+b,0)/d.length;
+    const pend=+$('s-pend').textContent||0;
+    const proj=`<div class="bk pend"><div class="hd">~${window.medRate??'—'} art/vB</div><div class="bd"><div class="fee">${pend} transactions</div><div class="sub">${$('s-fill').textContent} full</div></div><div class="ft" id="eta">In ~${Math.round(avg)} sec</div></div>`;
+    const mined=rec.slice().reverse().map(b=>`<div class="bk" style="--rc:${RC[b.nft?.rarity]||'var(--line)'}" onclick="searchQ('${b.index}')"><div class="hd">${b.index}</div><div class="bd"><div class="fee">${f4(b.art_score?.total??b.art_score)} score</div><div class="sub">${(b.transactions||[]).length} transactions</div></div><div class="ft">${ago(b.timestamp)}</div></div>`).join('');
+    $('chain').innerHTML=proj+'<div class="sep"></div>'+mined;
+
+    $('blocks').innerHTML=rec.slice().reverse().map(b=>{const r=b.nft?.rarity&&RC[b.nft.rarity]?b.nft.rarity:null;
+      return `<tr onclick="searchQ('${b.index}')" style="cursor:pointer"><td><a>${b.index}</a></td><td class="mono">${sh(b.miner,12)}</td><td>${f4(b.art_score?.total??b.art_score)}</td><td>${r?`<span class="pill" style="color:${RC[r]||'#6f7e8a'}">${r}</span>`:'—'}</td><td>${(b.transactions||[]).length}</td><td>${ago(b.timestamp)}</td></tr>`}).join('');
+    const t=[];rec.slice().reverse().forEach(b=>(b.transactions||[]).forEach(x=>t.push({...x,bi:b.index})));
+    $('txs').innerHTML=t.length?t.slice(0,12).map(x=>{const h=x.tx_hash||x.hash||'';return `<tr onclick="searchQ('${h}')" style="cursor:pointer"><td class="mono"><a>${sh(h,16)}</a></td><td>${x.bi}</td><td>${fA(x.amount)} ART</td></tr>`}).join(''):empty(3,'No transactions');
+  }catch(e){$('blocks').innerHTML=empty(6,'Could not reach API')}
+}
+
+/* other views */
+async function loadMempool(){
+  try{const m=await get('/mempool'),l=Array.isArray(m)?m:(m.pending||m.pending_tx||m.mempool||[]);
+    $('mpct').textContent=l.length+' pending';
+    $('mp').innerHTML=l.length?l.map(t=>{const h=t.tx_hash||t.hash||'';return `<tr onclick="searchQ('${h}')" style="cursor:pointer"><td class="mono"><a>${sh(h,16)}</a></td><td class="mono">${sh(t.sender,12)}</td><td class="mono">${sh(t.recipient,12)}</td><td>${fA(t.amount)} ART</td><td>${t.tx_type||'—'}</td></tr>`}).join(''):empty(5,'Mempool is empty')
+  }catch(e){$('mp').innerHTML=empty(5,'Could not reach API')}
+}
+async function loadHolders(){
+  try{const d=await get('/holders?limit=100');$('hct').textContent=(d.total_holders??(d.holders||[]).length)+' holders';
+    $('holders').innerHTML=(d.holders||[]).map(h=>`<tr onclick="searchQ('${h.address}')" style="cursor:pointer"><td>${h.rank}</td><td class="mono"><a>${sh(h.address,20)}</a></td><td>${fA(h.total??h.balance)} ART</td><td>${h.staked?fA(h.staked)+' ART':'—'}</td><td>${h.pct}%</td><td>${h.nft_count}</td><td>${h.is_validator?'<span style="color:var(--green)">✓</span>':'—'}</td></tr>`).join('')||empty(7,'Empty')
+  }catch(e){$('holders').innerHTML=empty(7,'Could not reach API')}
+}
+async function loadVals(){
+  try{const v=await get('/validators'),l=Array.isArray(v)?v:(v.validators||[]);
+    $('valb').textContent=l.length+' registered';
+    $('vals').innerHTML=l.map(x=>`<tr onclick="searchQ('${x.address}')" style="cursor:pointer"><td>${x.name?'<b>'+escH(x.name)+'</b>':'—'}</td><td class="mono"><a>${sh(x.address,24)}</a></td><td>${x.commission==null?'—':Math.round(x.commission*100)+'%'}</td><td style="color:var(--green)">${Math.round(x.reputation??100)}/100</td></tr>`).join('')||empty(4,'No validators')
+  }catch(e){$('vals').innerHTML=empty(4,'Could not reach API')}
+}
+let rf=null;
+function nftSummary(){
+  const d=window.rar||{};
+  const ord=['Mythic','Legendary','Epic','Rare','Uncommon','Common'],ks=ord.concat(Object.keys(d).filter(k=>!ord.includes(k)));
+  const tot=Object.values(d).reduce((a,b)=>a+b,0);
+  $('nsup').textContent=(window.totNft??tot)+' total';
+  const row=(k,n,p,c,on)=>`<div class="rr${on?' on':''}" onclick="setRF(${k?`'${k}'`:'null'})"><span style="color:${c}">${k||'All'}</span><b>${n}</b><em>${p.toFixed(1)}%</em><div class="bar"><i style="width:${p}%;background:${c}"></i></div></div>`;
+  $('rar').innerHTML=row(null,tot,100,'var(--tx)',!rf)+ks.map(k=>row(k,d[k]||0,tot?(d[k]||0)/tot*100:0,RC[k]||'#6f7e8a',rf===k)).join('');
+}
+function setRF(k){rf=k;nftSummary();loadNFTs()}
+async function loadNFTs(){
+  nftSummary();$('nttl').textContent=rf?rf+' NFTs':'Latest NFTs';
+  try{const d=await get('/nfts?limit=100'+(rf?'&rarity='+rf:'')),l=(Array.isArray(d)?d:(d.nfts||[])).filter(n=>!rf||n.rarity===rf);
+    $('nfts').innerHTML=l.map(nftTile).join('')||'<div class="empty">No NFTs</div>';paint($('nfts'));if(rf&&d.matched!=null)$('nttl').textContent=rf+' NFTs · '+l.length+' of '+d.matched
+  }catch(e){$('nfts').innerHTML='<div class="empty">Could not reach API</div>'}
+}
+
+/* native assets: tokens, collections, market, exchange (REST: /tokens /collections /market/* /amm/* /assets/*) */
+/* every string that a user chose (names, symbols, URIs) goes through escH: it is untrusted */
+const U=(u,d)=>{let s=BigInt(u).toString();if(!d)return s;s=s.padStart(d+1,'0');const f=s.slice(-d).replace(/0+$/,''),w=s.slice(0,-d).replace(/\B(?=(\d{3})+(?!\d))/g,',');return w+(f?'.'+f:'')};
+const A8=v=>U(v,8)+' ART';
+const E=escH;
+const who=a=>a&&String(a).startsWith('custody:')?'<span class="pill">in custody</span>':`<span class="mono">${E(sh(a,16))}</span>`;
+const dur=s=>s<90?Math.round(s)+' sec':s<5400?Math.round(s/60)+' min':s<172800?Math.round(s/3600)+' h':Math.round(s/86400)+' d';
+const eta=(end,h)=>{const n=end-h;return n<=0?'ended':n+' blocks (~'+dur(n*avg)+')'};
+const uriLink=u=>{if(!u)return'—';let h=null;if(u.startsWith('https://'))h=u;else if(u.startsWith('ipfs://'))h='https://ipfs.io/ipfs/'+u.slice(7);else if(u.startsWith('ar://'))h='https://arweave.net/'+u.slice(5);return h?`<a href="${E(h)}" target="_blank" rel="noopener noreferrer nofollow">${E(sh(u,44))}</a>`:E(sh(u,44))};
+const HEX=/^[0-9a-f]{1,64}$/;
+let TKC=null;
+async function tmap(force){if(!TKC||force){const m={};((await get('/tokens?limit=500')).tokens||[]).forEach(t=>m[t.id]=t);TKC=m}return TKC}
+const tsym=(m,id)=>m[id]?E(m[id].symbol):E(sh(id,8));
+const subh=t=>`<h2 style="margin:14px 0 8px;font-size:14px">${t}</h2>`;
+
+async function loadAssetStats(){
+  try{
+    const s=await get('/assets/stats'),c=s.counts||{};window.AST=s;
+    $('a-tok').textContent=c.tokens;$('a-col').textContent=c.collections;$('a-lst').textContent=(c.listings||0)+(c.auctions||0);$('a-pool').textContent=c.pools;
+    $('a-note').textContent=s.active?'live':'from block '+s.activation_height;
+    $('anote').innerHTML=s.active?'':`<div class="note">Native assets are not active yet: they start at block ${s.activation_height} (the chain is at ${s.height}). Until then no token, collection or offer can be created.</div>`;
+    const T=(await get('/tokens?limit=6')).tokens||[];
+    $('dtok').innerHTML=T.map(t=>`<tr onclick="showAsset('token','${t.id}')" style="cursor:pointer"><td><span class="pill">${E(t.symbol)}</span></td><td>${E(t.name)}</td><td>${U(t.supply,t.decimals)}</td></tr>`).join('')||empty(3,'No tokens yet');
+  }catch(e){}
+}
+async function loadTokens(arg){
+  try{const m=await tmap(true),l=Object.values(m).sort((a,b)=>b.created-a.created);
+    $('tkn').textContent=l.length+' tokens';
+    $('tk').innerHTML=l.map(t=>`<tr onclick="showAsset('token','${t.id}')" style="cursor:pointer"><td><span class="pill">${E(t.symbol)}</span></td><td><b>${E(t.name)}</b></td><td>${U(t.supply,t.decimals)}</td><td>${t.decimals}</td><td>${t.mintable?'yes':'fixed'}</td><td class="mono">${E(sh(t.creator,14))}</td><td>${t.created}</td><td class="mono"><a>${t.id.slice(0,8)}…</a></td></tr>`).join('')||empty(8,'No tokens yet');
+  }catch(e){$('tk').innerHTML=empty(8,'Could not reach API')}
+  if(arg&&HEX.test(arg))showAsset('token',arg);
+}
+async function loadCollections(arg){
+  try{const d=await get('/collections?limit=100'),l=d.collections||[];
+    $('coln').textContent=(d.total??l.length)+' collections';
+    $('cl').innerHTML=l.map(c=>`<tr onclick="showAsset('collection','${c.id}')" style="cursor:pointer"><td><span class="pill">${E(c.symbol)}</span></td><td><b>${E(c.name)}</b></td><td>${c.minted} / ${c.max_supply}</td><td>${c.royalty_bps/100}%</td><td>${c.mintable?'open':'closed'}</td><td class="mono">${E(sh(c.creator,14))}</td><td class="mono"><a>${c.id.slice(0,8)}…</a></td></tr>`).join('')||empty(7,'No collections yet');
+  }catch(e){$('cl').innerHTML=empty(7,'Could not reach API')}
+  if(arg&&HEX.test(arg))showAsset('collection',arg);
+}
+async function loadMarket(){
+  try{const m=await tmap(),[L,Au]=await Promise.all([get('/market/listings?limit=100'),get('/market/auctions')]),h=Au.height;
+    $('lstn').textContent=L.total+' open';
+    $('lst').innerHTML=(L.listings||[]).map(l=>`<tr onclick="showAsset('listing','${l.id}')" style="cursor:pointer"><td class="mono"><a>${l.id.slice(0,8)}…</a></td><td>${l.kind==='item'?'NFT <span class="mono">'+E(sh(l.collection,8))+' #'+l.token+'</span>':U(l.qty,m[l.asset]?m[l.asset].decimals:0)+' '+tsym(m,l.asset)}</td><td>${A8(l.price)}</td><td>${who(l.seller)}</td><td>${l.expires?eta(l.expires,h):'—'}</td></tr>`).join('')||empty(5,'No listings');
+    $('aucn').textContent=Au.total+' open';
+    $('auc').innerHTML=(Au.auctions||[]).map(a=>`<tr onclick="showAsset('auction','${a.id}')" style="cursor:pointer"><td class="mono"><a>${a.id.slice(0,8)}…</a></td><td>NFT <span class="mono">${E(sh(a.collection,8))} #${a.token}</span></td><td>${A8(a.reserve)}</td><td>${a.bid?A8(a.bid):'no bids'}</td><td>${eta(a.end,h)}</td></tr>`).join('')||empty(5,'No auctions');
+  }catch(e){$('lst').innerHTML=empty(5,'Could not reach API');$('auc').innerHTML=empty(5,'Could not reach API')}
+}
+async function loadExchange(arg){
+  try{const m=await tmap(true),ids=Object.keys(m),sel=$('obsel');
+    sel.innerHTML=ids.map(id=>`<option value="${id}">${E(m[id].symbol)} · ${id.slice(0,8)}</option>`).join('')||'<option value="">no tokens yet</option>';
+    const pick=arg&&m[arg]?arg:(window.obPick&&m[window.obPick]?window.obPick:(ids[0]||''));
+    sel.value=pick;window.obPick=pick;
+    const P=await get('/amm/pools'),ps=P.pools||[];
+    $('poolct').textContent=(P.total??ps.length)+' pools';
+    $('pools').innerHTML=ps.map(p=>{const d=p.decimals||0,spot=BigInt(p.token)>0n?BigInt(p.art)*10n**BigInt(d)/BigInt(p.token):0n;
+      return `<tr onclick="showAsset('pool','${p.asset}')" style="cursor:pointer"><td><span class="pill">${E(p.symbol)}</span></td><td>${U(p.token,d)}</td><td>${A8(p.art)}</td><td>${A8(spot)}</td><td>${p.fee_bps/100}%</td></tr>`}).join('')||empty(5,'No pools yet');
+    if(pick)loadBook(pick);else{$('ob').innerHTML='<div class="empty">No tokens yet</div>';$('obct').textContent='—'}
+  }catch(e){$('ob').innerHTML='<div class="empty">Could not reach API</div>'}
+}
+async function loadBook(id){
+  if(!id||!HEX.test(id))return;window.obPick=id;
+  try{const b=await get('/market/orderbook/'+id),d=b.decimals,mx=l=>l.reduce((m,x)=>BigInt(x.qty)>m?BigInt(x.qty):m,0n),M=mx(b.asks.slice(0,12))>mx(b.bids.slice(0,12))?mx(b.asks.slice(0,12)):mx(b.bids.slice(0,12));
+    const row=(c,l)=>`<div class="dp ${c}"><i style="width:${M>0n?Number(BigInt(l.qty)*100n/M):0}%"></i><span class="p">${U(l.price,8)}</span><span>${U(l.qty,d)}</span></div>`;
+    const sp=b.best_ask!=null&&b.best_bid!=null?U(BigInt(b.best_ask)-BigInt(b.best_bid),8):'—';
+    $('obct').textContent=E(b.symbol)+' · '+b.asks.length+' asks · '+b.bids.length+' bids';
+    $('ob').innerHTML=`<div class="dp hd"><span>Price (ART per token)</span><span>Quantity</span></div>`+b.asks.slice(0,12).reverse().map(l=>row('ask',l)).join('')+`<div class="dp mid"><span>Spread ${sp}</span><span></span></div>`+b.bids.slice(0,12).map(l=>row('bid',l)).join('')||'';
+    if(!b.asks.length&&!b.bids.length)$('ob').innerHTML='<div class="empty">The order book is empty</div>';
+  }catch(e){$('ob').innerHTML='<div class="empty">Could not reach API</div>'}
+}
+function refreshAssets(){if(window.curKey==='market')loadMarket();else if(window.curKey==='exchange'&&window.obPick)loadBook(window.obPick)}
+
+async function showAsset(kind,id){
+  if(!/^[0-9a-f]{1,64}(\/\d+)?$/.test(id)){return}
+  $('rtag').textContent='Loading…';$('rbody').innerHTML='<div class="empty">…</div>';$('res').className='show';$('rbody').dataset.addr='';scrollTo({top:0,behavior:'smooth'});
+  try{let tag='',r=[],ex='';
+    if(kind==='token'){const t=await get('/token/'+id),d=t.decimals;tag='Token';
+      r=[['Token ID',t.id],['Name',(t.name)],['Symbol',(t.symbol)],['Decimals',d],['Supply',U(t.supply,d)],['Max supply',U(t.max_supply,d)],['Mintable',t.mintable?'yes':'no (fixed supply)'],['Creator',(t.creator)],['Created at block',t.created],['Metadata',{html:uriLink(t.uri)}],['Holders',t.holders]];
+      if(t.pool)r.push(['Liquidity pool',U(t.pool.token,d)+' '+t.symbol+' + '+A8(t.pool.art)]);
+      if((t.top_holders||[]).length)ex+=subh('Top holders')+`<div class="sc"><table><thead><tr><th>Holder</th><th>Balance</th></tr></thead><tbody>${t.top_holders.map(h=>`<tr><td>${who(h.custody?'custody:x':h.address)}</td><td>${U(h.balance,d)} ${E(t.symbol)}</td></tr>`).join('')}</tbody></table></div>`;
+      ex+=`<div style="margin-top:14px"><a onclick="location.hash='#/exchange/${t.id}'">Open the order book and pool →</a></div>`;
+    }else if(kind==='collection'){const c=await get('/collection/'+id),it=(await get('/collection/'+id+'/items?limit=60')).items||[];tag='NFT collection';
+      r=[['Collection ID',c.id],['Name',(c.name)],['Symbol',(c.symbol)],['Minted',c.minted+' of '+c.max_supply],['Royalty',c.royalty_bps/100+'% to the creator on every marketplace sale'],['Mintable',c.mintable?'yes':'closed'],['Creator',(c.creator)],['Created at block',c.created],['Base URI',{html:uriLink(c.base_uri)}]];
+      ex=subh('Items')+`<div class="sc"><table><thead><tr><th>#</th><th>Owner</th><th>Metadata</th><th>sha256</th></tr></thead><tbody>${it.map(x=>`<tr><td><a onclick="showAsset('item','${c.id}/${x.token}')">${x.token}</a></td><td>${who(x.owner)}</td><td>${uriLink(x.uri)}</td><td class="mono">${x.sha256?E(sh(x.sha256,12)):'—'}</td></tr>`).join('')||empty(4,'No items minted yet')}</tbody></table></div>`;
+    }else if(kind==='item'){const [c,n]=id.split('/'),x=await get('/item/'+c+'/'+n);tag='NFT item';
+      r=[['Collection',(x.collection_info.name)+' ('+(x.collection_info.symbol)+')'],['Item number',x.token],['Owner',x.custody?'in custody of '+x.custody:(x.owner)],['Metadata',{html:uriLink(x.uri)}],['sha256',x.sha256?(x.sha256):'—'],['Royalty',x.collection_info.royalty_bps/100+'%']];
+      ex=`<div style="margin-top:14px"><a onclick="showAsset('collection','${c}')">Open the collection →</a></div>`;
+    }else if(kind==='listing'){const l=await get('/market/listing/'+id),m=await tmap();tag='Listing';
+      r=[['Listing ID',l.id],['For sale',l.kind==='item'?'NFT '+(sh(l.collection,12))+' #'+l.token:U(l.qty,m[l.asset]?m[l.asset].decimals:0)+' '+tsym(m,l.asset)],['Price',A8(l.price)],['Seller',(l.seller)],['Created at block',l.created],['Expires',l.expires?'block '+l.expires:'never']];
+      ex=`<div class="empty">To buy: wallet → Assets → "Buy a listing", or <span class="mono">assets_cli buy ${l.id}</span></div>`;
+    }else if(kind==='auction'){const a=await get('/market/auction/'+id),h=(window.AST||{}).height||0;tag='Auction';
+      r=[['Auction ID',a.id],['Item','NFT '+(sh(a.collection,12))+' #'+a.token],['Reserve',A8(a.reserve)],['Top bid',a.bid?A8(a.bid):'no bids yet'],['Top bidder',a.bid?(a.bidder):'—'],['Minimum raise',a.inc/100+'%'],['Ends',eta(a.end,h)+' · block '+a.end],['Seller',(a.seller)]];
+    }else if(kind==='pool'){const p=await get('/amm/pool/'+id);tag='Liquidity pool';const d=p.decimals;
+      r=[['Token',(p.symbol)+' · '+p.asset],['Token reserve',U(p.token,d)],['ART reserve',A8(p.art)],['Price',A8(p.spot_price)+' per '+(p.symbol)],['LP shares',p.lp_total],['Swap fee',p.fee_bps/100+'% (stays with the liquidity providers)']];
+      ex=`<div style="margin-top:14px"><a onclick="location.hash='#/exchange/${p.asset}'">Open the order book →</a></div>`;
+    }else return;
+    $('rtag').textContent=tag;
+    $('rbody').innerHTML=r.map(([k,v])=>`<div class="kv"><span class="k">${escH(k)}</span><span class="val mono">${v&&typeof v==='object'&&v.html!==undefined?v.html:escH(v??'—')}</span></div>`).join('')+ex;
+  }catch(e){$('rtag').textContent='Not found';$('rbody').innerHTML='<div class="empty">Not found</div>'}
+}
+async function assetSearch(q){
+  if(HEX.test(q)){
+    for(const [k,p] of [['token','/token/'],['collection','/collection/'],['listing','/market/listing/'],['auction','/market/auction/'],['pool','/amm/pool/']]){
+      try{await get(p+q);showAsset(k,q);return true}catch(e){}
+    }
+  }
+  const w=q.toLowerCase();
+  try{const t=Object.values(await tmap()).find(t=>t.symbol.toLowerCase()===w||t.name.toLowerCase()===w);if(t){showAsset('token',t.id);return true}}catch(e){}
+  try{const c=((await get('/collections?limit=500')).collections||[]).find(c=>c.symbol.toLowerCase()===w||c.name.toLowerCase()===w);if(c){showAsset('collection',c.id);return true}}catch(e){}
+  return false;
+}
+async function addrAssets(a){
+  try{const r=await get('/assets/address/'+a);if($('rbody').dataset.addr!==a)return;
+    const tk=r.tokens||[],it=r.items||[],lp=r.lp_shares||[],n={Listings:(r.listings||[]).length,Auctions:(r.auctions||[]).length,'Highest bids':(r.bids||[]).length,Orders:(r.orders||[]).length,'Tokens created':(r.created_tokens||[]).length,'Collections created':(r.created_collections||[]).length};
+    let h='';
+    if(tk.length)h+=subh('Tokens')+`<div class="sc"><table><thead><tr><th>Token</th><th>Balance</th></tr></thead><tbody>${tk.map(t=>`<tr onclick="showAsset('token','${t.asset}')" style="cursor:pointer"><td><span class="pill">${E(t.symbol)}</span> ${E(t.name)}</td><td>${U(t.balance,t.decimals)}</td></tr>`).join('')}</tbody></table></div>`;
+    if(it.length)h+=subh('NFT items')+`<div class="sc"><table><thead><tr><th>Item</th><th>Metadata</th></tr></thead><tbody>${it.slice(0,30).map(x=>`<tr onclick="showAsset('item','${x.collection}/${x.token}')" style="cursor:pointer"><td class="mono">${E(sh(x.collection,8))} #${x.token}</td><td>${uriLink(x.uri)}</td></tr>`).join('')}</tbody></table></div>`;
+    if(lp.length)h+=subh('Liquidity')+lp.map(p=>`<div class="kv"><span class="k">Pool ${E(sh(p.asset,8))}</span><span class="val mono">${E(p.lp)} LP shares</span></div>`).join('');
+    const rows=Object.entries(n).filter(([,v])=>v).map(([k,v])=>`<div class="kv"><span class="k">${escH(k)}</span><span class="val mono">${v}</span></div>`).join('');
+    if(rows)h+=subh('Asset activity')+rows;
+    if(h)$('rbody').insertAdjacentHTML('beforeend',h);
+  }catch(e){}
+}
+
+/* search */
+function searchQ(q){$('q').value=q;doSearch();scrollTo({top:0,behavior:'smooth'})}
+async function doSearch(){
+  const q=$('q').value.trim();if(!q)return;
+  $('rtag').textContent='Searching…';$('rbody').innerHTML='<div class="empty">…</div>';$('res').className='show';
+  try{const d=await get('/search?q='+encodeURIComponent(q));if((d.error||d.type==='error')&&await assetSearch(q))return;render(d)}
+  catch(e){$('rtag').textContent='Error';$('rbody').innerHTML='<div class="empty">Could not reach API</div>'}
+}
+function render(d){
+  const L={block:'Block',tx:'Transaction',address:'Address',nft:'NFT',error:'Not found'};
+  $('rtag').textContent=L[d.type]||d.type||'';
+  if(d.error||d.type==='error'){$('rbody').innerHTML=`<div class="empty">${escH(d.error||'Not found')}</div>`;return}
+  const x=d.data||{},dt=t=>t?new Date(t*1000).toLocaleString('en-US'):'—';let r=[],ex='';
+  if(d.type==='block')r=[['Height',x.index],['Hash',x.hash],['Miner',x.miner],['Art score',f4(x.art_score?.total??x.art_score)],['Transactions',(x.transactions||[]).length],['NFT',x.nft?.rarity||'—'],['Timestamp',dt(x.timestamp)]];
+  else if(d.type==='tx')r=[['TXID',x.tx_hash||'—'],['Type',x.tx_type],['Sender',x.sender],['Recipient',x.recipient],['Amount',fA(x.amount)+' ART'],['Fee',fA(x.fee,6)+' ART'],['Block',x.block_idx??x.status??'—']];
+  else if(d.type==='address'){
+    r=[['Address',x.address],['Balance',fA(x.balance)+' ART'],['NFTs',x.nft_count||0],['Transactions',x.tx_count||0],['First seen',x.first_seen?dt(x.first_seen.timestamp)+' · block '+x.first_seen.block_idx:'—'],['Last active',x.last_seen?dt(x.last_seen.timestamp):'—'],['Validator',x.validator?'✓ stake '+f4(x.validator.stake)+' ART':'—']];
+    if(x.breakdown){const b=x.breakdown;r.push(['Total received (UTXO)',fA(b.utxo)+' ART'],['Locked as validator stake',fA(b.locked_validator_stake)+' ART'],['Staked to validators',fA(b.staked_to_validators)+' ART'],['Unclaimed rewards',fA(b.unclaimed_staker_rewards)+' ART'],['Unclaimed validator earnings',fA(b.unclaimed_validator_earnings)+' ART']);
+      if(b.immature>0)r.push(['Maturing (newly minted, spendable later)',fA(b.immature)+' ART']);
+      if(b.raw_balance<0)r.push(['Note','Locked stake is larger than the funds. Spendable shows 0, short by '+fA(-b.raw_balance)+' ART']);}
+    if(x.nfts?.length)ex+=`<h2 style="margin:14px 0 8px;font-size:14px">NFTs</h2><div class="nfts">${x.nfts.slice(0,12).map(nftTile).join('')}</div>`;
+    if(x.txs?.length)ex+=`<h2 style="margin:14px 0 8px;font-size:14px">Recent transactions</h2><div class="sc"><table><thead><tr><th>TXID</th><th>Block</th><th>Type</th><th>Amount</th></tr></thead><tbody>${x.txs.slice().reverse().map(t=>`<tr><td class="mono">${sh(t.tx_hash,14)}</td><td>${t.block_idx}</td><td>${t.tx_type}</td><td>${fA(t.amount)} ART</td></tr>`).join('')}</tbody></table></div>`;
+  }else if(d.type==='nft'){
+    r=[['NFT ID',x.nft_id],['Rarity',{html:`<span style="color:${RC[x.rarity]||'#6f7e8a'}">${escH(x.rarity)}</span>`}],['Art score',f4(x.art_score)],['Block',x.block_height],['Owner',x.owner],['Generation',x.generation||0],['Boost',(x.boost_pct||0)+'%'],['Miner',x.miner]];
+    if(x.grid)ex=`<div style="width:180px;margin:12px auto"><div class="nfts" style="display:block">${nftTile({nft_id:x.nft_id,grid:x.grid,rarity:x.rarity})}</div></div>`;
+  }
+  $('rbody').innerHTML=r.map(([k,v])=>`<div class="kv"><span class="k">${escH(k)}</span><span class="val mono">${v&&typeof v==='object'&&v.html!==undefined?v.html:escH(v??'—')}</span></div>`).join('')+ex;
+  paint($('rbody'));
+  $('rbody').dataset.addr=d.type==='address'?x.address:'';if(d.type==='address')addrAssets(x.address);
+}
+
+function setTheme(t){document.documentElement.setAttribute('data-theme',t);try{localStorage.setItem('art-theme',t)}catch(e){}$('themebtn').textContent=t==='dark'?'Light':'Dark'}
+function toggleTheme(){setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark')}
+$('themebtn').textContent=document.documentElement.getAttribute('data-theme')==='dark'?'Light':'Dark';
+
+(async()=>{await loadStats();await loadFee();loadChain();loadAssetStats();route();
+  setInterval(loadStats,8000);setInterval(loadFee,8000);setInterval(loadChain,3000);setInterval(loadAssetStats,8000);setInterval(refreshAssets,8000)})();
+</script>
+</body>
+</html>
