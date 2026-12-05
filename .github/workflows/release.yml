@@ -1,0 +1,36 @@
+# Builds the release packages (node, miner, wallet extension) and attaches them, with the white paper and SHA256SUMS,
+# to a GitHub Release.  Publish with:  git tag v1.01 && git push origin v1.01
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Tests (packages + core)
+        run: python -m pytest -q test_packages.py test_standalone_miner.py test_validator_standalone.py test_standalone_scripts.py test_branding.py
+      - name: Build packages
+        run: |
+          python tools/build_packages.py --out dist
+          cd dist
+          rm -f artcoin-explorer-*.zip artcoin-validator-*.zip artcoin-wallet-v*.zip artcore-*.zip
+          cp ../docs/whitepaper/artcoin.pdf .
+          sha256sum artcoin-node-*.zip artcoin-miner-*.zip artcoin-wallet-extension-*.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

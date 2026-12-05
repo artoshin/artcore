@@ -1,0 +1,95 @@
+{
+ "format": "sha256(utf8(JSON.stringify([\"artcoin-tx-v2\",sender,recipient,amount,fee,nonce,timestamp,tx_type,memo,chain_id])))",
+ "vectors": [
+  {
+   "tx": {
+    "sender": "ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "recipient": "ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "amount": 123456789,
+    "fee": 15000,
+    "nonce": 1,
+    "timestamp": 1700000000,
+    "tx_type": "transfer",
+    "memo": "",
+    "chain_id": "1ca3d6ff2f35main"
+   },
+   "payload": "[\"artcoin-tx-v2\",\"ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",123456789,15000,1,1700000000,\"transfer\",\"\",\"1ca3d6ff2f35main\"]",
+   "hash": "5bb558b167024783da45745c2808057d9becff02d2c61ccc6c8b758b077865ef"
+  },
+  {
+   "tx": {
+    "sender": "ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "recipient": "ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "amount": 1234567891,
+    "fee": 5000,
+    "nonce": 1,
+    "timestamp": 1700000000,
+    "tx_type": "transfer",
+    "memo": "",
+    "chain_id": "1ca3d6ff2f35main"
+   },
+   "payload": "[\"artcoin-tx-v2\",\"ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",1234567891,5000,1,1700000000,\"transfer\",\"\",\"1ca3d6ff2f35main\"]",
+   "hash": "f49aa227fd689a302539f4121fa4f3cbd45f48cb6859bed7c38a18ff249fdab6"
+  },
+  {
+   "tx": {
+    "sender": "ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "recipient": "ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "amount": 2100000000000000,
+    "fee": 1000,
+    "nonce": 4294967295,
+    "timestamp": 1700000123,
+    "tx_type": "transfer",
+    "memo": "hello",
+    "chain_id": "1ca3d6ff2f35test"
+   },
+   "payload": "[\"artcoin-tx-v2\",\"ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",2100000000000000,1000,4294967295,1700000123,\"transfer\",\"hello\",\"1ca3d6ff2f35test\"]",
+   "hash": "eaa8e051296a35f866b780d566f6c9190e4d62aff6612d725dca41dd0d783fdf"
+  },
+  {
+   "tx": {
+    "sender": "ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "recipient": "ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "amount": 1,
+    "fee": 1000,
+    "nonce": 2,
+    "timestamp": 1700000001,
+    "tx_type": "transfer",
+    "memo": "quote \" backslash \\ slash / tab\t nl\n",
+    "chain_id": "x"
+   },
+   "payload": "[\"artcoin-tx-v2\",\"ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",1,1000,2,1700000001,\"transfer\",\"quote \\\" backslash \\\\ slash / tab\\t nl\\n\",\"x\"]",
+   "hash": "38ce8abd4a9412771cff2388692f0acb56bad3d517462063f62c896ef0957e54"
+  },
+  {
+   "tx": {
+    "sender": "ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "recipient": "ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "amount": 5,
+    "fee": 1000,
+    "nonce": 3,
+    "timestamp": 1700000002,
+    "tx_type": "transfer",
+    "memo": "Сайн байна уу 🎨    \u0001",
+    "chain_id": "x"
+   },
+   "payload": "[\"artcoin-tx-v2\",\"ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"ART1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\",5,1000,3,1700000002,\"transfer\",\"Сайн байна уу 🎨    \\u0001\",\"x\"]",
+   "hash": "9640018ba31670d3f4252a8f15f4476bef9ab554f308e4550ca8c0a49c2f7711"
+  },
+  {
+   "tx": {
+    "sender": "0000000000000000000000000000000000000000000000000000000000000000",
+    "recipient": "ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "amount": 5000000000,
+    "fee": 0,
+    "nonce": 17,
+    "timestamp": 1700000003,
+    "tx_type": "coinbase",
+    "memo": "",
+    "chain_id": ""
+   },
+   "payload": "[\"artcoin-tx-v2\",\"0000000000000000000000000000000000000000000000000000000000000000\",\"ART1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",5000000000,0,17,1700000003,\"coinbase\",\"\",\"\"]",
+   "hash": "6dda4b7fbbef78feeddd1e9ea696529560ca81bb4c35c06bbfa18e80ebc1d4a2"
+  }
+ ]
+}
