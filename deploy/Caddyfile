@@ -1,0 +1,31 @@
+# ArtCoin v2 -- Caddy reverse proxy (HTTPS termination for the REST/explorer API)
+#
+# Caddy is recommended over nginx here specifically because it gets you
+# automatic TLS (Let's Encrypt issuance + renewal) with no extra certbot
+# setup -- just point a domain's DNS A/AAAA record at this server and
+# run `caddy run`. If you'd rather use nginx, terminate TLS there and
+# `proxy_pass http://127.0.0.1:5000;` with the same headers below; nginx
+# needs certbot (or your own certs) wired in separately.
+#
+# NOTE: this proxies the REST/explorer HTTP API ONLY (port 5000 in the
+# systemd unit). The P2P port (5000+1000=6000) is a raw custom TCP
+# protocol, not HTTP -- it CANNOT go through this proxy. It must be
+# opened directly on the firewall / port-forwarded on the router. See
+# deploy/DEPLOY.md.
+
+explorer.yourdomain.example {
+    reverse_proxy 127.0.0.1:5000 {
+        # The node's rate limiter (flask-limiter) keys on remote address --
+        # without these it would see Caddy's IP for every request and rate
+        # limit ALL visitors together instead of individually.
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    encode gzip
+
+    log {
+        output file /var/log/caddy/artcoin-explorer.log
+    }
+}

@@ -1,0 +1,44 @@
+# ArtCoin RUST node -- TESTNET (optional second implementation next to the Python node; same network, same rules).
+#
+# Install:   sudo cp deploy/artcoin-rs-node-testnet.service /etc/systemd/system/
+#            sudo systemctl daemon-reload && sudo systemctl enable --now artcoin-rs-node-testnet
+# Logs:      journalctl -u artcoin-rs-node-testnet -f        Status: cat /var/lib/artcoin-rs/status.json
+#
+# Prerequisites (as the artcoin user, from /opt/artcoin):
+#   cd artcoin-rs && cargo build --release -p artcoin-node          # or copy artcoin-rs/dist/artcoin-rs-node
+#   python3 tools/export_params.py /var/lib/artcoin-rs/params_testnet.json --profile testnet
+#   (the TESTNET profile, not the mainnet constants: a wrong params file makes this node reject the real chain)
+#
+# - The P2P port (6010) is the only thing it opens; it has no REST API. Open it in the firewall only if other peers must reach you.
+# - --seed lists the bootstrap node(s); the node learns more peers from them (`getpeers`) and remembers them in peers.json.
+# - Add `--mine ART1yourminingaddress` to mine with this node (omit on a pure validator/relay).
+# - Restart=always: the chain is in SQLite (chain.db); a crash replays only the blocks after the last snapshot.
+[Unit]
+Description=ArtCoin Rust node (testnet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artcoin
+Group=artcoin
+WorkingDirectory=/var/lib/artcoin-rs
+ExecStart=/opt/artcoin/artcoin-rs/target/release/artcoin-rs-node \
+  --db /var/lib/artcoin-rs/chain.db \
+  --params /var/lib/artcoin-rs/params_testnet.json \
+  --testnet \
+  --listen 0.0.0.0:6010 \
+  --seed seed1.example.org:6001 \
+  --peers-file /var/lib/artcoin-rs/peers.json \
+  --status-file /var/lib/artcoin-rs/status.json
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+# basic hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/artcoin-rs
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

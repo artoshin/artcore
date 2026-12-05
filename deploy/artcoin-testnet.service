@@ -1,0 +1,50 @@
+# ArtCoin v2 -- TESTNET central node (one server holds the chain; people mine
+# from home with the thin miner and talk to this node over HTTPS).
+#
+# Install:   sudo cp deploy/artcoin-testnet.service /etc/systemd/system/artcoin-testnet.service
+#            sudo systemctl daemon-reload && sudo systemctl enable --now artcoin-testnet
+# Logs:      journalctl -u artcoin-testnet -f
+#
+# - gunicorn with exactly ONE worker (the node keeps chain + mempool in memory;
+#   several workers would each run a diverging copy -- see wsgi.py). Concurrency
+#   comes from --threads.
+# - REST API binds 127.0.0.1 only; Caddy (deploy/Caddyfile.testnet) is the only
+#   thing the internet talks to. Port 5001/6001 are NOT opened in the firewall.
+# - ARTCOIN_NO_MINE=1: this server only validates and stores blocks; it creates
+#   no wallet and mines nothing. Miners are the people at home.
+# - Restart=always: the node comes back by itself after a crash / OOM-kill /
+#   reboot. A hard kill loses at most the blocks since the last state snapshot,
+#   and they are replayed from chain.db on start (no data loss).
+[Unit]
+Description=ArtCoin v2 testnet node (central server, no mining)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artcoin
+Group=artcoin
+WorkingDirectory=/opt/artcoin
+ExecStart=/opt/artcoin/venv/bin/gunicorn --workers 1 --threads 8 --timeout 120 --graceful-timeout 25 --bind 127.0.0.1:5001 wsgi:app
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+Environment=PYTHONUNBUFFERED=1
+Environment=ARTCOIN_PORT=5001
+Environment=ARTCOIN_TESTNET=1
+Environment=ARTCOIN_NO_MINE=1
+# Behind Caddy only: trust ITS X-Forwarded-For (one hop) for the per-IP rate limits.
+# Never set this if the node port can be reached directly.
+Environment=ARTCOIN_TRUST_PROXY=1
+
+# The chain lives in /opt/artcoin/testnet_data/chain.db -- THIS DIRECTORY IS THE
+# NODE: back it up (deploy/backup_chain_db.sh).
+# Sandboxing: the process may write only to testnet_data.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/artcoin/testnet_data
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,124 @@
+"""The assets REST endpoints and command line client against a real HTTP node (regtest chain)."""
+import io
+import os
+import sys
+import threading
+from contextlib import redirect_stdout
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import pytest
+from werkzeug.serving import make_server
+
+from artcoin.assets_cli import fmt_units, main as cli, parse_art, parse_units
+from artcoin.network.node import create_node
+from test_assets import Env, URI
+
+
+@pytest.fixture
+def srv(tmp_path):
+    e = Env()
+    out = create_node([e.bc], set(), e.miner, None, {"active": False}, testnet=True, port=0)
+    app = out[0] if isinstance(out, tuple) else out
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    wallets = {}
+    for name, w in (("alice", e.alice), ("bob", e.bob), ("carol", e.carol)):
+        path = str(tmp_path / f"{name}.json")
+        w.save(path)
+        wallets[name] = path
+    yield e, f"http://127.0.0.1:{server.server_port}", wallets
+    server.shutdown()
+
+
+def run(url, wallet, *args):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = cli(["--node", url] + (["--wallet", wallet] if wallet else []) + list(args))
+    return code, buf.getvalue()
+
+
+def test_amount_parsing_and_formatting():
+    assert parse_art("2.5") == 250_000_000 and parse_art("0.00000001") == 1
+    with pytest.raises(SystemExit):
+        parse_art("0.000000001")
+    with pytest.raises(SystemExit):
+        parse_art("-1")
+    assert parse_units("12.5", 2, False) == 1250 and parse_units("7", 0, False) == 7 and parse_units("42", 2, True) == 42
+    with pytest.raises(SystemExit):
+        parse_units("1.234", 2, False)
+    assert fmt_units(1250, 2) == "12.5" and fmt_units(5, 3) == "0.005" and fmt_units(1000, 2) == "10"
+
+
+def test_full_flow_through_http_and_the_cli(srv):
+    e, url, w = srv
+    code, _ = run(url, w["alice"], "token-create", "Gold", "GLD", "--decimals", "2", "--supply", "1000", "--mintable")
+    assert code == 0
+    e.step([])
+    gld = list(e.bc.assets.t["tokens"])[0]
+    assert e.bc.assets.bal(gld, e.alice.address) == 100_000                      # 1000.00 whole tokens
+
+    code, text = run(url, "", "tokens")
+    assert code == 0 and "GLD" in text and "supply 1000" in text
+    assert run(url, w["alice"], "token-transfer", gld, e.bob.address, "250.5")[0] == 0
+    e.step([])
+    assert e.bc.assets.bal(gld, e.bob.address) == 25_050
+    _, text = run(url, "", "balance", e.bob.address)
+    assert "250.5" in text
+
+    # refused by the node (the CLI prints the reason and exits non-zero)
+    code, text = run(url, w["bob"], "token-transfer", gld, e.alice.address, "99999")
+    assert code == 1 and "REFUSED" in text and "Insufficient" in text
+
+    # collection, item, fixed-price sale
+    assert run(url, w["bob"], "collection-create", "Gallery", "GAL", "--royalty-bps", "300")[0] == 0
+    e.step([])
+    col = list(e.bc.assets.t["collections"])[0]
+    assert run(url, w["bob"], "item-mint", col, e.bob.address, URI)[0] == 0
+    e.step([])
+    assert run(url, w["bob"], "list-item", col, "1", "5")[0] == 0
+    e.step([])
+    lid = list(e.bc.assets.t["listings"])[0]
+    _, text = run(url, "", "listings")
+    assert lid in text and "5 ART" in text
+    before = e.art(e.bob)
+    assert run(url, w["carol"], "buy", lid)[0] == 0
+    e.step([])
+    assert e.bc.assets.t["items"][f"{col}:1"]["owner"] == e.carol.address
+    # price - 1 % protocol fee; the 3 % royalty goes to the collection creator, who is the seller himself
+    assert e.art(e.bob) - before == 5 * 10 ** 8 - 5 * 10 ** 6
+
+    # order book and pool
+    assert run(url, w["alice"], "order", gld, "sell", "2", "100")[0] == 0
+    e.step([])
+    _, text = run(url, "", "book", gld)
+    assert "ask" in text and "2" in text
+    assert run(url, w["bob"], "order", gld, "buy", "2", "40")[0] == 0
+    e.step([])
+    assert e.bc.assets.bal(gld, e.bob.address) == 25_050 + 4_000
+    assert run(url, w["alice"], "pool-create", gld, "100", "20")[0] == 0
+    e.step([])
+    code, text = run(url, "", "quote", gld, "buy", "1")
+    assert code == 0 and "you receive" in text
+    assert run(url, w["carol"], "swap", gld, "buy", "1")[0] == 0
+    e.step([])
+    assert e.bc.assets.bal(gld, e.carol.address) > 0
+    _, text = run(url, "", "pools")
+    assert "GLD" in text
+
+
+def test_rest_formats_and_errors(srv):
+    import requests
+    e, url, w = srv
+    run(url, w["alice"], "token-create", "Big", "BIG", "--decimals", "18", "--supply", "1000000000000")
+    e.step([])
+    tid = list(e.bc.assets.t["tokens"])[0]
+    t = requests.get(f"{url}/token/{tid}").json()
+    assert t["supply"] == str(10 ** 12 * 10 ** 18) and isinstance(t["supply"], str)   # beyond 2^53: a string
+    assert requests.get(f"{url}/token/nope").status_code == 404
+    assert requests.get(f"{url}/amm/quote?asset={tid}&dir=buy&amount_in=1").status_code == 404
+    s = requests.get(f"{url}/assets/stats").json()
+    assert s["active"] is True and s["counts"]["tokens"] == 1
+    p = requests.get(f"{url}/assets/params").json()
+    assert p["TOKEN_CREATE_FEE"] == 0 and p["MAX_TOKEN_SUPPLY"] == str(10 ** 30)

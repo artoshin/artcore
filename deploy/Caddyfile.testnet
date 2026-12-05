@@ -1,0 +1,53 @@
+# ArtCoin v2 TESTNET -- Caddy in front of the node (REST API on 127.0.0.1:5001).
+# Install Caddy, then:  sudo cp deploy/Caddyfile.testnet /etc/caddy/Caddyfile
+#                       sudo systemctl reload caddy
+#
+# Pick ONE of the two blocks below and delete the other.
+
+# ---- A) You have a domain: HTTPS with an automatic certificate -------------------
+# Point the domain's A record at this server first, then replace the name:
+testnet.example.com {
+    # The node's admin routes are for the server's own shell only (the node also
+    # refuses them -- this is a second lock).
+    @admin path /node/*
+    handle @admin {
+        respond "forbidden" 403
+    }
+
+    handle {
+        request_body {
+            max_size 3MB              # a block is at most 2 MB
+        }
+        reverse_proxy 127.0.0.1:5001 {
+            # The node rate-limits per client IP and refuses admin routes when
+            # these headers are present, so they must always be set by us.
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+    encode gzip
+}
+
+# ---- B) No domain yet: plain HTTP on the server's IP (testnet only) -------------
+# Everything on this API is public chain data or signed requests, but traffic is
+# not encrypted. Use A) as soon as you have a domain.
+# (Remove the "#" in front of every line of this block, and delete block A.)
+#
+# :80 {
+#     @admin path /node/*
+#     handle @admin {
+#         respond "forbidden" 403
+#     }
+#     handle {
+#         request_body {
+#             max_size 3MB
+#         }
+#         reverse_proxy 127.0.0.1:5001 {
+#             header_up X-Real-IP {remote_host}
+#             header_up X-Forwarded-For {remote_host}
+#             header_up X-Forwarded-Proto {scheme}
+#         }
+#     }
+#     encode gzip
+# }

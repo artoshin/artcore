@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest
+hypothesis
+maturin>=1.4,<2   # builds artcoin-rs/py (optional, for test_rust_parity.py)
