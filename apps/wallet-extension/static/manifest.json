@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "ArtCoin Wallet",
+  "short_name": "ArtCoin",
+  "version": "0.2.0",
+  "description": "ArtCoin wallet: keys are created and encrypted in your browser, transactions are signed locally.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "ArtCoin Wallet",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "host_permissions": [
+    "https://artcoinexplorer.vercel.app/*",
+    "http://149.28.21.138/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "permissions": [
+    "storage"
+  ]
+}
