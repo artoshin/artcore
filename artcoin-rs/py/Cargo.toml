@@ -1,0 +1,18 @@
+[package]
+name = "artcoin-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "artcoin_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3.workspace = true
+num-bigint.workspace = true
+artcoin-primitives = { path = "../primitives" }
+artcoin-crypto = { path = "../crypto" }
+artcoin-consensus = { path = "../consensus" }
+artcoin-store = { path = "../store" }
