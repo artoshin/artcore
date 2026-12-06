@@ -1,7 +1,7 @@
 # 28 — Feature-switch governance (consensus rules v5)
 
 Status: specified and implemented  (`RULES_VERSION` 5), Python reference and Rust core, same verdicts on every golden
-vector. Not externally audited.
+vector.
 
 ## 1. Purpose and scope
 

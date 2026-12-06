@@ -155,12 +155,14 @@ def generate_wallet(name="miner"):
     # Same scheme as artcoin/wallet/wallet.py (cli.py wallet, web wallet v5):
     # 16 random bytes -> 12-word BIP39 phrase; private key = sha256(entropy + "ARTCOIN-V2-SEED").
     # (Older miner versions used the BIP39 PBKDF2 seed, so their phrases did NOT restore anywhere else.)
-    if MNEMONIC_OK:
-        entropy=os.urandom(16)
-        phrase=Mnemonic("english").to_mnemonic(entropy)
-        seed=hashlib.sha256(entropy+SEED_TAG).digest()
-    else:
-        seed=os.urandom(32); phrase=seed.hex()
+    # Without the mnemonic package there is no 12-word phrase, and a wallet without one cannot be restored
+    # in any other ArtCoin wallet: refuse instead of writing such a file.
+    if not MNEMONIC_OK:
+        raise SystemExit("The 'mnemonic' package is missing. Activate your virtual environment or run: "
+                         "pip install -r requirements.txt   (no wallet was created)")
+    entropy=os.urandom(16)
+    phrase=Mnemonic("english").to_mnemonic(entropy)
+    seed=hashlib.sha256(entropy+SEED_TAG).digest()
     return _wallet_from_seed(name, phrase, seed)
 
 

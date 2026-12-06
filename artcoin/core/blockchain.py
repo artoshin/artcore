@@ -221,32 +221,60 @@ class Blockchain:
 
     def lock_weights(self) -> Dict[str, int]:
         """{validator: lock weight} of the validators active at our tip, weight = (100 + nft_boost) x bonded stake (own +
-        delegated, artoshi). Empty (= no locks, plain proof of work) before the validator phase or with fewer than
-        C.CHAINLOCK_MIN_VALIDATORS active validators."""
+        delegated, artoshi), capped by `cap_lock_weights` so no validator counts for more than 1/3. Empty (= no locks, plain
+        proof of work) before the validator phase or with fewer than C.CHAINLOCK_MIN_VALIDATORS active validators."""
         if not self.validator_active():
             return {}
         from .fixed import to_sat
         w = {v.address: (100 + int(v.nft_boost)) * to_sat(v.stake)
              for v in self.registry.get_active(self.height) if v.slash_count == 0 and to_sat(v.stake) > 0}
-        return w if len(w) >= C.CHAINLOCK_MIN_VALIDATORS else {}
+        return self.cap_lock_weights(w) if len(w) >= C.CHAINLOCK_MIN_VALIDATORS else {}
 
-    def _lock_signers(self, h: int) -> set:
-        """Validators whose attestation of OUR block at height h we hold (included on chain, or waiting in the pool)."""
-        return set(self.attest_book.get(h, ())) | {s for (s, hh) in self.attestation_pool if hh == h}
+    @staticmethod
+    def cap_lock_weights(ws: Dict[str, int]) -> Dict[str, int]:
+        """Cap every weight at c, the largest integer with 3c <= sum(min(w, c)): afterwards no validator holds more than 1/3
+        of the total, so a lock (> 2/3) always needs at least three validators. Integers only (Rust `cap_lock_weights`)."""
+        vals = sorted(ws.values(), reverse=True)
+        if not vals or 3 * vals[0] <= sum(vals):
+            return dict(ws)
+        cap = 0
+        for k in (1, 2):                        # k = how many of the largest weights get capped
+            c = sum(vals[k:]) // (3 - k)
+            if vals[k - 1] > c and (k >= len(vals) or vals[k] <= c):
+                cap = c
+                break
+        return {a: min(w, cap) for a, w in ws.items()}
+
+    @staticmethod
+    def _locked_in(blocks: list, ws: Dict[str, int], floor: int) -> Optional[Block]:
+        """Highest block of the contiguous run `blocks` (oldest first, ending at that branch's tip) that is locked: at least
+        CHAINLOCK_DEPTH blocks below the tip and attested, by attestations INCLUDED in the next ATTEST_WINDOW blocks of the
+        same run, by validators holding more than 2/3 of the (capped) weight `ws`. Only blocks above `floor` count."""
+        total = sum(ws.values())
+        if not blocks or total <= 0:
+            return None
+        top = blocks[-1].index - C.CHAINLOCK_DEPTH
+        best = None
+        for i, b in enumerate(blocks):
+            if b.index > top:
+                break
+            if b.index <= floor or b.index < 1:
+                continue
+            signers = {tx.sender for nb in blocks[i + 1:i + 1 + C.ATTEST_WINDOW] for tx in nb.transactions
+                       if tx.tx_type == ATTEST_TYPE and tx.nonce == b.index and tx.memo == b.hash}
+            if 3 * sum(ws.get(a, 0) for a in signers) > 2 * total:
+                best = b
+        return best
 
     def _update_locks(self) -> None:
-        """Move locked_height up to the highest recent block whose attesters hold >= 2/3 of the lock weight."""
+        """Move locked_height up to the highest block of our chain that `_locked_in` finds locked."""
         ws = self.lock_weights()
         if not ws:
             return
-        total = sum(ws.values())
-        for b in self.chain[-(C.ATTEST_WINDOW + 2):]:          # (by block index: a pruned chain does not start at 0)
-            if b.index <= self.locked_height or b.index < 1:
-                continue
-            got = sum(ws.get(a, 0) for a in self._lock_signers(b.index))
-            if 3 * got >= 2 * total:
-                self.__dict__["_locked_height"] = b.index
-                self.__dict__["_locked_hash"] = b.hash
+        b = self._locked_in(self.chain[-(C.CHAINLOCK_DEPTH + C.ATTEST_WINDOW + 4):], ws, self.locked_height)
+        if b is not None:
+            self.__dict__["_locked_height"] = b.index
+            self.__dict__["_locked_hash"] = b.hash
 
     def chainlock_status(self) -> dict:
         ws = self.lock_weights()
@@ -254,7 +282,8 @@ class Blockchain:
         return {"enabled": bool(ws), "locked_height": lh,
                 "locked_hash": self.__dict__.get("_locked_hash") if lh else None,
                 "validators": len(ws), "min_validators": C.CHAINLOCK_MIN_VALIDATORS,
-                "total_weight": sum(ws.values()), "quorum": "2/3 of the lock weight",
+                "total_weight": sum(ws.values()), "quorum": "more than 2/3 of the lock weight, no validator above 1/3",
+                "depth": C.CHAINLOCK_DEPTH,
                 "tip": self.height}
 
     def calc_fee(self, size_bytes=250) -> int:
@@ -660,7 +689,6 @@ class Blockchain:
         if known is not None and known.signature == tx.signature:
             return True, ATTEST_KNOWN              # already in the pool: do NOT relay it again (no gossip loops)
         self.attestation_pool[key] = tx
-        self._update_locks()
         return True, ATTEST_NEW
 
     def attest_todo(self, address: str) -> List[dict]:
@@ -1877,9 +1905,17 @@ class Blockchain:
         hard = max(self.checkpoints.HARDCODED, default=0)
         if fork_at < hard:
             return False, "fork before a hardcoded checkpoint"
-        if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]):
+        if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]) and not self._branch_lock(branch, fork_at):
             return False, "less work"
         return self._adopt_chain(self.chain[:fork_at] + branch, fork_at)
+
+    def _branch_lock(self, branch: list, fork_at: int) -> Optional[Block]:
+        """A competing branch that carries a ChainLock (validators with > 2/3 of the weight attested one of its blocks, deep
+        enough) wins even with less work: a lock means those validators settled the race, and following it is how two halves
+        of a split network re-join. Our own lock was checked first (fork_at > locked_height), and two conflicting locks need
+        validators with > 1/3 of the weight to sign two blocks at one height, which is slashable."""
+        ws = self.lock_weights()
+        return self._locked_in(list(branch), ws, fork_at - 1) if ws else None
 
     def try_replace_chain(self, candidate_data: list, force_deep: bool = False) -> Tuple[bool, str]:
         with self._lock:
@@ -1895,14 +1931,15 @@ class Blockchain:
             return False, f"Candidate chain format invalid: {e}"
         if not candidate or candidate[0].hash != self.chain[0].hash:
             return False, "Candidate chain has a different genesis (different network)"
-        if self._work(candidate) <= self._work(self.chain):
-            return False, (f"Candidate chain shorter/equal length: "
-                           f"{len(candidate)} <= {len(self.chain)} (not more work)")
         fork_at = len(self.chain)
         for i in range(min(len(self.chain), len(candidate))):
             if self.chain[i].hash != candidate[i].hash:
                 fork_at = i
                 break
+        if self._work(candidate) <= self._work(self.chain) and not (
+                fork_at > self.locked_height and fork_at < len(candidate) and self._branch_lock(candidate[fork_at:], fork_at)):
+            return False, (f"Candidate chain shorter/equal length: "
+                           f"{len(candidate)} <= {len(self.chain)} (not more work)")
         if fork_at < len(self.chain) - C.MAX_REORG_DEPTH and not force_deep:
             # M2: after a network partition longer than the finality depth the two sides never re-merge by themselves. The
             # operator of the node on the losing side can then accept the heavier chain explicitly (POST /node/sync
@@ -1986,6 +2023,11 @@ class Blockchain:
         old_anchors = [a for a in self.__dict__.get("_anchors", []) if a[0] < fork_at]
         self._take_state(shadow)
         self.__dict__["_anchors"] = old_anchors + [a for a in shadow.__dict__.get("_anchors", []) if a[0] >= fork_at]
+        ws = self.lock_weights()                               # a lock the adopted branch carries (Rust `adopt_chain`)
+        lk = self._locked_in(self.chain[fork_at:], ws, self.locked_height) if ws else None
+        if lk is not None:
+            self.__dict__["_locked_height"] = lk.index
+            self.__dict__["_locked_hash"] = lk.hash
         # Blocks that are main-chain now are no longer side blocks / orphans;
         # blocks that just LEFT the main chain become side blocks, so a later
         # re-reorganisation back onto that branch is possible.

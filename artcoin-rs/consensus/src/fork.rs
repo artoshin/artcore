@@ -265,16 +265,24 @@ impl ForkChain {
         if fork_at as u64 <= self.locked_height {
             return None; // a ChainLocked block is never replaced
         }
-        if work_sum(branch.iter()) <= work_sum(self.blocks[fork_at..].iter()) {
-            return None; // less (or equal) work: the incumbent stays
+        if work_sum(branch.iter()) <= work_sum(self.blocks[fork_at..].iter()) && !self.branch_locked(&branch, fork_at) {
+            return None; // less (or equal) work and no ChainLock on the branch: the incumbent stays
         }
         let mut candidate: Vec<Block> = self.blocks[..fork_at].to_vec();
         candidate.extend(branch);
         self.adopt_chain(candidate, fork_at, now)
     }
 
-    /// v4 `Blockchain.lock_weights`: {validator: (100 + nft_boost) x bonded stake} of the validators active at the tip; empty
-    /// (no locks) before the validator phase or with fewer than `chainlock_min_validators`.
+    /// `Blockchain._branch_lock`: a competing branch that carries a ChainLock wins even with less work (our own lock was checked
+    /// first; two conflicting locks need validators with > 1/3 of the weight to double-sign, which is slashable).
+    fn branch_locked(&self, branch: &[Block], fork_at: usize) -> bool {
+        let ws = self.lock_weights();
+        !ws.is_empty() && locked_in(branch, &ws, fork_at as i128 - 1, &self.p).is_some()
+    }
+
+    /// v4 `Blockchain.lock_weights`: {validator: (100 + nft_boost) x bonded stake} of the validators active at the tip, capped by
+    /// `cap_lock_weights` (no validator above 1/3); empty (no locks) before the validator phase or with fewer than
+    /// `chainlock_min_validators`.
     pub fn lock_weights(&self) -> BTreeMap<String, u128> {
         let h = self.chain.height() as i128;
         if h < self.p.validator_phase_start as i128 {
@@ -288,34 +296,21 @@ impl ForkChain {
             .filter(|v| v.slash_count == 0 && v.stake > 0)
             .map(|v| (v.address.clone(), (100 + v.nft_boost as u128) * v.stake as u128))
             .collect();
-        if w.len() >= self.p.chainlock_min_validators { w } else { BTreeMap::new() }
+        if w.len() >= self.p.chainlock_min_validators { cap_lock_weights(&w) } else { BTreeMap::new() }
     }
 
-    /// v4 `Blockchain._update_locks`: `pooled` = (height, validator) of the attestations waiting in the pool (all valid for this
-    /// chain); together with the on-chain `attest_book` they move `locked_height` up.
-    pub fn update_locks(&mut self, pooled: &[(i128, String)]) {
+    /// `Blockchain._update_locks`: move `locked_height` up to the highest block of the main chain that `locked_in` finds locked.
+    /// Only attestations INCLUDED in blocks count; `_pooled` (attestations waiting in the pool) is accepted for API compatibility
+    /// and ignored, because a lock taken before proof of work settles a race split the testnet of 6 Dec 2026.
+    pub fn update_locks(&mut self, _pooled: &[(i128, String)]) {
         let ws = self.lock_weights();
         if ws.is_empty() {
             return;
         }
-        let total: u128 = ws.values().sum();
         let n = self.blocks.len();
-        let lo = n.saturating_sub(self.p.attest_window as usize + 2);
-        for i in lo..n {
-            let h = self.blocks[i].index;
-            if h < 1 || h as u64 <= self.locked_height {
-                continue;
-            }
-            let mut signers: BTreeSet<&String> = self.chain.state.attest_book.get(&h).map(|s| s.iter().collect()).unwrap_or_default();
-            for (ph, who) in pooled {
-                if *ph == h {
-                    signers.insert(who);
-                }
-            }
-            let got: u128 = signers.iter().map(|a| ws.get(*a).copied().unwrap_or(0)).sum();
-            if 3 * got >= 2 * total {
-                self.locked_height = h as u64;
-            }
+        let lo = n.saturating_sub((self.p.chainlock_depth + self.p.attest_window + 4) as usize);
+        if let Some(h) = locked_in(&self.blocks[lo..], &ws, self.locked_height as i128, &self.p) {
+            self.locked_height = h as u64;
         }
     }
 
@@ -380,6 +375,13 @@ impl ForkChain {
         self.chain = shadow;
         self.blocks = candidate;
         self.prune_anchors();
+        // a lock the adopted branch carries (`Blockchain._adopt_chain`)
+        let ws = self.lock_weights();
+        if !ws.is_empty() {
+            if let Some(h) = locked_in(&self.blocks[fork_at..], &ws, self.locked_height as i128, &self.p) {
+                self.locked_height = h as u64;
+            }
+        }
         let depth = self.p.max_reorg_depth;
         self.side.retain(|b| !(new_hashes.contains(&b.hash) || b.index < fork_at as i128 - depth));
         self.orphans.retain(|b| !new_hashes.contains(&b.hash));
@@ -390,4 +392,60 @@ impl ForkChain {
         }
         Some(Outcome::Reorg { fork_at, new_height: self.chain.height() })
     }
+}
+
+/// `Blockchain.cap_lock_weights`: cap every weight at c, the largest integer with 3c <= sum(min(w, c)), so no validator holds
+/// more than 1/3 of the total and a lock (> 2/3) needs at least three validators.
+pub fn cap_lock_weights(ws: &BTreeMap<String, u128>) -> BTreeMap<String, u128> {
+    let mut vals: Vec<u128> = ws.values().copied().collect();
+    vals.sort_unstable_by(|a, b| b.cmp(a));
+    let total: u128 = vals.iter().sum();
+    if vals.is_empty() || 3 * vals[0] <= total {
+        return ws.clone();
+    }
+    let mut cap: u128 = 0;
+    for k in 1..=2usize {
+        let rest: u128 = vals.iter().skip(k).sum();
+        let c = rest / (3 - k as u128);
+        if vals[k - 1] > c && (k >= vals.len() || vals[k] <= c) {
+            cap = c;
+            break;
+        }
+    }
+    ws.iter().map(|(a, w)| (a.clone(), (*w).min(cap))).collect()
+}
+
+/// `Blockchain._locked_in`: index of the highest block of the contiguous run `blocks` (oldest first, ending at that branch's
+/// tip) that is at least `chainlock_depth` below the tip and attested, by attestations included in the next `attest_window`
+/// blocks of the same run, by validators holding more than 2/3 of `ws`. Only blocks above `floor` count.
+pub fn locked_in(blocks: &[Block], ws: &BTreeMap<String, u128>, floor: i128, p: &Params) -> Option<i128> {
+    let total: u128 = ws.values().sum();
+    let last = blocks.last()?;
+    if total == 0 {
+        return None;
+    }
+    let top = last.index - p.chainlock_depth as i128;
+    let w = p.attest_window as usize;
+    let mut best = None;
+    for (i, b) in blocks.iter().enumerate() {
+        if b.index > top {
+            break;
+        }
+        if b.index <= floor || b.index < 1 {
+            continue;
+        }
+        let mut signers: BTreeSet<&String> = BTreeSet::new();
+        for nb in blocks.iter().skip(i + 1).take(w) {
+            for tx in &nb.transactions {
+                if tx.tx_type == "attestation" && tx.nonce == b.index && tx.memo == b.hash {
+                    signers.insert(&tx.sender);
+                }
+            }
+        }
+        let got: u128 = signers.iter().map(|a| ws.get(*a).copied().unwrap_or(0)).sum();
+        if 3 * got > 2 * total {
+            best = Some(b.index);
+        }
+    }
+    best
 }

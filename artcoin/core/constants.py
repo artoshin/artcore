@@ -24,10 +24,9 @@ STALL_STEP          = 1_800       # ...by 1 bit (2x) per 30 min after that
 # No block may carry a timestamp earlier than this (consensus). ASERT is anchored on block 1's timestamp: without a floor a
 # miner could stamp block 1 with ts=1 and the difficulty would fall from 26 bits to 1 bit for millions of blocks (audit #1).
 # MUST be set to the real launch time (UTC seconds) BEFORE mainnet starts; 0 disables the rule (regtest / testnet profiles).
-# the 2027-01-02 launch is POSTPONED (go/no-go after the v4 public testnet and the external audit). Until a new date is
-# decided this is a sentinel far in the future (2100-01-01 UTC): no mainnet block 1 can exist, and tools/release_check.py refuses
-# to build a mainnet release with it. Set the real launch time here (and in artcoin-rs params.rs) at the go decision.
-LAUNCH_TIMESTAMP    = 4_102_444_800   # NOT SCHEDULED (sentinel); block 1 may not be stamped earlier
+# Mainnet launch: 2027-01-03 18:15:05 UTC, the same calendar day and time of day as Bitcoin's genesis block (2009-01-03 18:15:05 UTC).
+# Block 1 can be found from that second on. Keep artcoin-rs params.rs in step (tools/release_check.py checks it).
+LAUNCH_TIMESTAMP    = 1_799_000_105   # 2027-01-03 18:15:05 UTC; block 1 may not be stamped earlier
 # The local mining pool is bookkeeping only and cannot verify share proof-of-work (audit #12): off unless an operator
 # explicitly turns it on (ARTCOIN_UNSAFE_POOL=1).
 MINING_POOL_ENABLED = __import__("os").environ.get("ARTCOIN_UNSAFE_POOL") == "1"
@@ -91,11 +90,15 @@ VALIDATOR_UNBONDING   = 10                   # unstake waiting period (blocks)
 ATTEST_WINDOW         = 3
 
 # -- ChainLocks (v4, docs/27-chainlocks.md) ---------------------------------------------
-# A block is LOCKED when validators holding at least 2/3 of the lock weight have attested it; a node never reorganises below its
-# highest locked block, so a miner with more hash power than everyone else cannot rewrite a locked block. Lock weight of a validator
-# = (100 + nft_boost) x bonded stake (own + delegated, artoshi). Locks only exist while at least CHAINLOCK_MIN_VALIDATORS validators are
-# active: with fewer, the chain is plain proof of work (a lone or tiny validator set must not be able to steer the chain).
+# A block is LOCKED when validators holding MORE than 2/3 of the lock weight have attested it in blocks of the chain and it is at
+# least CHAINLOCK_DEPTH blocks deep; a node never reorganises below its highest locked block, so a miner with more hash power than
+# everyone else cannot rewrite a locked block, and a node that sees a valid branch carrying a lock follows it even if that branch
+# has less work. Lock weight of a validator = (100 + nft_boost) x bonded stake (own + delegated, artoshi), capped so that no single
+# validator counts for more than 1/3 of the total. Locks only exist while at least CHAINLOCK_MIN_VALIDATORS validators are active:
+# with fewer, the chain is plain proof of work (a lone or tiny validator set must not be able to steer the chain).
 CHAINLOCK_MIN_VALIDATORS = 7
+# The depth lets proof of work settle an ordinary race (two miners finding a block at the same time) before anything is locked.
+CHAINLOCK_DEPTH          = 6
 # A validator that signs two different blocks at the same height (provable from the two signed attestations) is slashed by a
 # `validator_slash` transaction: SLASH_BPS of its own stake is locked for ever (burned), the rest of its stake and its delegators' stake
 # unbond as on an exit, its 10 locked NFTs are burned, its unclaimed rewards go to whoever submitted the evidence, and the address can

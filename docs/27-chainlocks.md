@@ -2,16 +2,15 @@
 
 Status: implemented  (`RULES_VERSION` 4), Python reference and Rust core, same verdicts on every golden vector
 (`docs/golden_chain_attest.json` contains a slashing and four refused pieces of evidence; `consensus/tests/forks.rs` and
-`test_chainlock.py` cover the lock rule). Not externally audited yet: the lock rule, the slashing evidence and the ring
-signature are the scope of the planned audit.
+`test_chainlock.py` cover the lock rule). v1.01 revised the lock rule (sections 2 to 4) after a testnet split, see section 9.
 
 ## 1. Why
 
 Before v4 validators did not take part in consensus: an attestation only decided who was paid. Security therefore rested on
 proof of work alone, and the PoW (single SHA-256 of a JSON header) runs on CPUs and GPUs that can be rented. Someone renting
 more hash power than the network could rewrite any block younger than the finality depth (144 blocks, about a day) and
-double-spend. ChainLocks make the validators' attestations binding: once validators holding at least two thirds of the lock
-weight have attested a block, no node replaces it, however much work the other branch carries. A rented-hash attacker then
+double-spend. ChainLocks make the validators' attestations binding: once validators holding more than two thirds of the lock
+weight have attested a block and it is buried a few blocks deep, no node replaces it, however much work the other branch carries. A rented-hash attacker then
 needs the validators too.
 
 ## 2. Lock set and weight
@@ -20,31 +19,43 @@ needs the validators too.
   not exited, past `MIN_ACTIVE_BLOCKS`), not slashed, with a bonded stake > 0.
 * Lock weight of a validator = `(100 + nft_boost) × bonded stake in artoshi` (own + delegated; `nft_boost` is the sum of the
   boosts of its 10 locked NFTs). Integers only; Python `Blockchain.lock_weights()`, Rust `ForkChain::lock_weights()`.
+* **Cap:** no validator counts for more than 1/3 of the total. Every weight is capped at `c`, the largest integer with
+  `3c ≤ Σ min(w, c)` (Python `Blockchain.cap_lock_weights`, Rust `fork::cap_lock_weights`). Since a lock needs more than 2/3,
+  it always takes at least three validators; one validator with a large stake cannot lock a block on its own.
 * **Minimum size:** with fewer than `CHAINLOCK_MIN_VALIDATORS` validators in the set (mainnet 7, testnet 3) there are no
   locks at all and the chain is plain proof of work. A tiny or single-owner validator set must not be able to steer the chain.
   Locks also do not exist before `VALIDATOR_PHASE_START`.
 
 ## 3. When a block is locked
 
-A block B at height h of the node's main chain is locked when
+A block B at height h of a chain is locked when both hold:
 
-    3 × Σ weight(v) ≥ 2 × total weight,   v ∈ validators whose attestation of (h, B.hash) the node holds
+    3 × Σ capped weight(v) > 2 × total capped weight,   v ∈ validators whose attestation of (h, B.hash) is INCLUDED in
+                                                         one of the next ATTEST_WINDOW blocks of that same chain
+    h ≤ tip − CHAINLOCK_DEPTH
 
-"Holds" = the attestation is included in a block of the main chain (`attest_book[h]`) or waits, validated, in the attestation
-pool (gossiped over P2P as before). Every attestation is fully checked when it enters the pool or a block (signature, active
-validator, block hash = the main-chain block at that height, inside the attestation window).
+Attestations waiting in the pool do not count: a lock is taken only once proof of work has settled any race at that height
+(two miners finding block h at the same moment is normal; locking one of them within seconds split the testnet, section 9).
+Every included attestation was fully checked when its block was accepted (signature, active validator, block hash = the block
+at that height of that chain, inside the attestation window). Python `Blockchain._locked_in`, Rust `fork::locked_in`; both
+read the attestations from the blocks themselves, so the rule works the same for the main chain and for a competing branch.
 
-The node keeps `locked_height` = the highest locked block. It only ever moves up. It is node-local fork-choice state, not part
-of the consensus state hash (like the set of side blocks), and it is saved in the node's snapshot so a restart keeps it.
-Locks are re-evaluated whenever an attestation is accepted and whenever a block is appended (the last `ATTEST_WINDOW + 2`
-blocks are examined). Endpoint: `GET /chainlock` → `{enabled, locked_height, locked_hash, validators, min_validators, total_weight}`.
+The node keeps `locked_height` = the highest locked block of its main chain. It only ever moves up. It is node-local
+fork-choice state, not part of the consensus state hash (like the set of side blocks), and it is saved in the node's snapshot
+so a restart keeps it. Locks are re-evaluated whenever a block is appended and after a reorganisation. Endpoint:
+`GET /chainlock` → `{enabled, locked_height, locked_hash, validators, min_validators, total_weight, depth}`.
 
 ## 4. Fork choice with locks
 
-Unchanged: the branch with more cumulative work wins, never deeper than `MAX_REORG_DEPTH`, never across a hardcoded checkpoint.
-New: **a branch whose fork point is at or below `locked_height` is never adopted** (`fork_at <= locked_height` → refused),
-both for side branches arriving block by block (`_consider_side_branch` / `consider_side_branch`) and for whole chains
-(`try_replace_chain`, also with the operator's `force_deep`).
+1. The branch with more cumulative work wins, never deeper than `MAX_REORG_DEPTH`, never across a hardcoded checkpoint.
+2. **A branch whose fork point is at or below `locked_height` is never adopted** (`fork_at <= locked_height` → refused),
+   both for side branches arriving block by block (`_consider_side_branch` / `consider_side_branch`) and for whole chains
+   (`try_replace_chain`, also with the operator's `force_deep`).
+3. **A valid competing branch that carries a lock is adopted even if it has less work** (Python `_branch_lock`, Rust
+   `branch_locked`): the lock is evaluated on the branch's own blocks with the weights of the node's tip. This is how the two
+   halves of a split network re-join: the half that holds the validators keeps its lock, the other half follows it. Two
+   conflicting locks would need validators with more than 1/3 of the weight to sign two blocks at one height (section 6).
+   The branch is still replayed and fully validated before it is adopted.
 
 Liveness: if validators are offline nothing is locked and the chain continues as proof of work. Locks may skip heights.
 
@@ -87,10 +98,11 @@ exactly as before.
 | Constant | Mainnet | Testnet | Regtest |
 |---|---|---|---|
 | `CHAINLOCK_MIN_VALIDATORS` | 7 | 3 | 7 |
+| `CHAINLOCK_DEPTH` | 6 | 6 | 6 |
 | `SLASH_BPS` | 1000 (10 %) | 1000 | 1000 |
 | `RULES_VERSION` | 4 | 4 | 4 |
 
-## 8. Known limits (for the audit)
+## 8. Known limits
 
 * The lock set is evaluated on the node's current tip. Two nodes a block apart may disagree on whether a lock already exists;
   that only delays a lock, it cannot create conflicting locks unless validators with more than 1/3 of the weight double-sign,
@@ -98,8 +110,21 @@ exactly as before.
 * A node that never saw a lock (offline, or syncing from scratch) learns locks only from attestations included in blocks. A
   new node fed a heavier chain by an attacker before it sees the honest one can still be misled, as with plain PoW: use
   several seeds (M1 hardening) and compare with a trusted explorer.
-* Validators holding ≥ 2/3 of the weight can lock a branch of their choice; holding > 1/3 they can prevent locks (the chain
-  then falls back to proof of work). This is why locks start only at `CHAINLOCK_MIN_VALIDATORS`.
+* Validators holding more than 2/3 of the (capped) weight can lock a branch of their choice; holding 1/3 or more they can
+  prevent locks (the chain then falls back to proof of work). This is why locks start only at `CHAINLOCK_MIN_VALIDATORS`.
+  The 1/3 cap stops one large validator, not one owner who splits a large stake over several validator addresses.
+* The last `CHAINLOCK_DEPTH` blocks are protected by proof of work only, as in Bitcoin.
 * InstantLock (locking single transactions before they are mined) is designed (`(sender, nonce) → tx_hash`, a block that
   contradicts a locked transaction is invalid) but not implemented; it is planned for a later fork after ChainLocks have run
   for several months.
+
+## 9. Change in v1.01: the testnet split of 6 December 2026
+
+Two miners found block 10,047 at the same time. One validator held 99.3 % of the lock weight (5,030 ART stake with a 395 %
+NFT boost against 40 and 20 ART). It attested the block its own node had, the attestation in the pool brought that block over
+2/3, and the node locked it within seconds. The rest of the network built on the other block; the locked node refused that
+heavier chain for good and stayed on its own branch, while the rest of the network formed no lock at all (that validator's
+attestations matched no block there). Three changes, each enough to prevent this, are now in place: the 1/3 weight cap, locks
+only from included attestations at `CHAINLOCK_DEPTH`, and following a locked branch. Regression tests:
+`test_chainlock.py::test_a_dominant_validator_cannot_lock_alone_so_an_ordinary_race_settles_by_work`,
+`test_a_node_follows_a_lighter_branch_that_carries_a_lock`, Rust `forks.rs::a_lighter_branch_that_carries_a_lock_is_followed`.

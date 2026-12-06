@@ -1,11 +1,22 @@
 """artcoin.network: bitcoin.org-style static site. python3 build.py -> public/"""
-import os, shutil, hashlib, colorsys, html
+import os, sys, shutil, hashlib, colorsys, html
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from legal_items import ITEMS as LEGAL_ITEMS
 OUT = "public"
 GITHUB = "https://github.com/artoshin/artcore"
+# the release this site links to: the repo's VERSION file (v1.0, v1.01, ...)
+_here = os.path.dirname(os.path.abspath(__file__))
+_vf = next((f for f in (os.path.join(_here, "VERSION"), os.path.join(_here, "..", "..", "VERSION")) if os.path.exists(f)), None)
+VER = open(_vf).read().strip() if _vf else "v1.0"
 RELEASES = GITHUB + "/releases/latest"
-EXPLORER = "https://testnet.artcoin.network"
-WALLET_WEB = "https://testnet.artcoin.network/wallet"
-DOCS = "https://docs.artcoin.network"
+REL = f"{GITHUB}/releases/download/{VER}"
+DL = {"node": f"{REL}/artcoin-node-{VER}.zip", "miner": f"{REL}/artcoin-miner-{VER}.zip",
+      "extension": f"{REL}/artcoin-wallet-extension-{VER}.zip", "sums": f"{REL}/SHA256SUMS", "paper": f"{REL}/artcoin.pdf"}
+EXPLORER = "https://artcoinexplorer.vercel.app"            # later: https://testnet.artcoin.network
+WALLET_WEB = EXPLORER + "/wallet"
+NETWORK = EXPLORER + "/network"
+DOCS = GITHUB + "#readme"                                  # later: https://docs.artcoin.network
+SEED = "149.28.21.138"                                     # later: seed1.artcoin.network
 
 LOGO = '<svg viewBox="0 0 860 860" aria-hidden="true"><circle cx="430" cy="430" r="429" fill="#FFB400"/><circle cx="430" cy="430" r="387.5" fill="#fff"/><circle cx="430" cy="430" r="351" fill="#FFB400"/><path fill="#fff" fill-rule="evenodd" d="M391.5,179.5L470.5,178.5L576.5,373.5L668.5,374.5L668.5,421.5L604.5,421.5L623.5,457.5L710.5,457.5L710.5,503.5L647.5,505.5L702.5,610.5L609.5,609.5L549.5,503.5L315.5,503.5L255.5,610.5L162.5,610.5L216.5,505.5L151.5,503.5L149.5,458.5L242.5,456.5L261.5,422.5L191.5,421.5L191.5,374.5L285.5,374.5ZM356.5,420.5L508.5,420.5L527.5,457.5L337.5,457.5ZM431.5,274.5L484.5,372.5L379.5,372.5Z"/></svg>'
 
@@ -55,9 +66,9 @@ NAV = [
 ]
 FOOT = [
  ("Introduction", [("Individuals", "individuals.html"), ("Miners", "miners.html"), ("Developers", "developers.html"), ("Getting started", "getting-started.html"), ("How it works", "how-it-works.html"), ("White paper", "/artcoin.pdf")]),
- ("Resources", [("Resources", "resources.html"), ("Vocabulary", "vocabulary.html"), ("Explorer", EXPLORER), ("Documentation", DOCS), ("Download", "download.html")]),
+ ("Resources", [("Resources", "resources.html"), ("Vocabulary", "vocabulary.html"), ("Explorer", EXPLORER), ("Network map", NETWORK), ("Documentation", DOCS), ("Download", "download.html")]),
  ("Participate", [("Choose your wallet", "choose-your-wallet.html"), ("Mine ArtCoin", "mining.html"), ("Running a full node", "full-node.html"), ("Become a validator", "validators.html"), ("Governance", "governance.html"), ("Development", "development.html")]),
- ("Other", [("FAQ", "faq.html"), ("You need to know", "you-need-to-know.html"), ("Avoid scams", "you-need-to-know.html#scams"), ("GitHub", GITHUB), ("Network status", EXPLORER)]),
+ ("Other", [("FAQ", "faq.html"), ("You need to know", "you-need-to-know.html"), ("Avoid scams", "you-need-to-know.html#scams"), ("GitHub", GITHUB), ("Network status", EXPLORER), ("Legal and risks", "/legal")]),
 ]
 
 def nav_html(cur):
@@ -96,6 +107,7 @@ def page(fname, title, body, desc=""):
 </main>
 <footer class="ftr"><div class="wrap">
   <div class="fcols">{foot}</div>
+  <p class="flegal">ArtCoin is under active development. Not investment advice. Check your local laws before mining or using ArtCoin. <a href="/legal">Legal and risks</a></p>
   <div class="fbot"><a class="logo small" href="/">{LOGO}<span>ArtCoin</span></a><span>© ArtCoin Project · Released under the MIT license · Testnet coins have no value</span></div>
 </div></footer>
 <script src="/site.js"></script>
@@ -109,6 +121,13 @@ def head(title, sub=""):
 def cards(items, cols=3):
     return f'<div class="cards c{cols}">' + "".join(
         f'<div class="card">{icon(ic)}<h3>{t}</h3><p>{p}</p>{f"<a class=more href={l}>Learn more</a>" if l else ""}</div>' for ic, t, p, l in items) + '</div>'
+
+RISK_KEYS = ("Legal and regulatory risk.", "Self-custody.", "Testnet.")
+def riskbox():
+    d = dict(LEGAL_ITEMS)
+    return ('<div class="riskbox"><h3>Before you download</h3><ul>' +
+            "".join(f'<li><b>{k}</b> {d[k]}</li>' for k in RISK_KEYS) +
+            '</ul><p>Read the full <a href="/legal">legal notice and risk factors</a>.</p></div>')
 
 def prose(*blocks): return '<section class="prose"><div class="wrap narrow">' + "".join(blocks) + '</div></section>'
 
@@ -193,37 +212,37 @@ page("you-need-to-know.html", "Some things you need to know - ArtCoin", head("So
  '<div class="step warn" id="scams">' + icon("shield",30) + '<div><h2>Avoid scams</h2><p>ArtCoin has no company, no support desk and no official token sale. Nobody from the project will contact you first, ask for your recovery phrase, or promise returns. Download software only from the links on this site and verify the checksums.</p></div></div></div></section>')
 
 # ---------------- wallets ----------------
-wal = [("wallet","Browser extension","For Chrome, Brave and Edge. Create or import a wallet, send and receive ART and ArtNFTs. Keys never leave your browser.",RELEASES,"Download"),
+wal = [("wallet","Browser extension","For Chrome, Brave and Edge. Create or import a wallet, send and receive ART and ArtNFTs. Keys never leave your browser.",DL["extension"],"Download"),
        ("globe","Web wallet","Nothing to install. The full wallet with staking, assets and privacy features, running in your browser.",WALLET_WEB,"Open web wallet"),
-       ("code","Command line","The wallet in the node package, for servers and scripts. Create wallets, send ART and NFTs, rotate keys.","download.html","Download")]
+       ("code","Command line","The wallet in the node package, for servers and scripts. Create wallets, send ART and NFTs, rotate keys.",DL["node"],"Download the node")]
 page("choose-your-wallet.html", "Choose your wallet - ArtCoin", head("Choose your ArtCoin wallet", "Your wallet is your interface to the ArtCoin network, like your online bank account.") +
  '<section><div class="wrap"><div class="cards c3">' + "".join(f'<div class="card">{icon(ic)}<h3>{t}</h3><p>{p}</p><a class="btn sm" href="{l}">{b}</a></div>' for ic, t, p, l, b in wal) + '</div>'
  '<p class="note">Every ArtCoin wallet uses the same recovery phrase format, so you can move between them at any time.</p></div></section>')
 
 # ---------------- mining ----------------
 page("mining.html", "Mine ArtCoin - ArtCoin", head("Mine ArtCoin", "Find blocks, earn ART, collect the art your blocks paint.") + prose(
- '<h2>1. Install</h2><p>You need Python 3.10 or newer. Download the miner package and install its three dependencies:</p>'
- '<pre>unzip artcoin-miner.zip &amp;&amp; cd artcoin-miner\npython3 -m venv .venv &amp;&amp; source .venv/bin/activate\npip install -r requirements.txt</pre>',
- '<h2>2. Create a wallet and start</h2><pre>python miner.py --new --wallet my_wallet.json --node http://seed1.artcoin.network\npython miner.py --wallet my_wallet.json --node http://seed1.artcoin.network --workers 4</pre>'
+ '<h2>1. Install</h2><p>You need Python 3.10 or newer. Download the miner package, unzip it and install its three dependencies:</p>'
+ f'<pre>unzip artcoin-miner-{VER}.zip &amp;&amp; cd artcoin-miner-{VER}\npython3 -m venv .venv &amp;&amp; source .venv/bin/activate\npip install -r requirements.txt</pre>',
+ f'<h2>2. Create a wallet and start</h2><pre>python miner.py --new --wallet my_wallet.json --node http://{SEED}\npython miner.py --wallet my_wallet.json --node http://{SEED} --workers 4</pre>'
  '<p>The first command prints your address and a 12-word recovery phrase: write it down. <code>--workers</code> is the number of CPU cores to use.</p>',
  '<h2>3. Watch your blocks</h2><p>Each block you find appears in the miner output and on the <a href="'+EXPLORER+'">explorer</a> under your address, together with its ArtNFT.</p>',
  '<h2>Run your own node</h2><p>Mining against your own <a href="full-node.html">full node</a> means you check every block yourself and do not depend on anyone else\'s server.</p>',
- f'<div class="center"><a class="btn" href="{RELEASES}">Download the miner</a></div>'))
+ riskbox(), f'<div class="center"><a class="btn" href="{DL["miner"]}">Download the miner</a></div>'))
 
 # ---------------- full node / validators / governance / development ----------------
 page("full-node.html", "Running a full node - ArtCoin", head("Running a full node", "Support the network and verify every block yourself.") + prose(
  '<h2>What is a full node?</h2><p>A full node downloads every block and checks it against all consensus rules. It relays blocks and transactions to other nodes and serves the REST API used by wallets and explorers. Running one makes the network stronger and gives you full independence.</p>',
  '<h2>Minimum requirements</h2><ul><li>1 CPU core, 1 GB RAM (2 GB recommended), a few GB of disk.</li><li>Python 3.10+, Linux, macOS or Windows.</li><li>An always-on internet connection. Open TCP port 6001 for incoming peers (testnet).</li></ul>',
- '<h2>Start</h2><pre>unzip artcoin-node.zip &amp;&amp; cd artcoin-node\npython3 -m venv .venv &amp;&amp; source .venv/bin/activate\npip install -r requirements.txt\npython cli.py node --testnet --peer seed1.artcoin.network:5001</pre>'
+ f'<h2>Start</h2><pre>unzip artcoin-node-{VER}.zip &amp;&amp; cd artcoin-node-{VER}\npython3 -m venv .venv &amp;&amp; source .venv/bin/activate\npip install -r requirements.txt\npython cli.py node --testnet --peer {SEED}:5001</pre>'
  '<p>Add <code>--payout &lt;your address&gt;</code> to mine with the node, or <code>--no-mine</code> to only relay and verify.</p>',
- f'<div class="center"><a class="btn" href="{RELEASES}">Download the node</a> <a class="btn ghost" href="{DOCS}">Node documentation</a></div>'))
+ f'<div class="center"><a class="btn" href="{DL["node"]}">Download the node</a> <a class="btn ghost" href="{GITHUB}/blob/main/artcoin/README.md">Node documentation</a></div>'))
 page("validators.html", "Become a validator - ArtCoin", head("Become a validator", "Sign blocks, seal ChainLocks, and share half of every block reward.") + prose(
  '<h2>Requirements</h2><ul><li>A running full node.</li><li>20 ArtNFTs: 10 are burned at registration and 10 are locked while you validate.</li><li>The stake for the current era (1,024 ART in era 0 on mainnet; 10 ART on the testnet) and a 10 ART registration burn.</li></ul>',
- '<h2>Register and attest</h2><pre>python -m artcoin.validator.standalone register --wallet wallet.json --node http://localhost:5001 --name mynode\npython -m artcoin.validator.standalone attest --wallet wallet.json --node http://localhost:5001</pre>'
+ '<h2>Register and attest</h2><p>The validator tools are part of the node package. In the node\'s folder:</p><pre>python -m artcoin.validator.standalone register --wallet wallet.json --node http://localhost:5001 --name mynode\npython -m artcoin.validator.standalone attest --wallet wallet.json --node http://localhost:5001</pre>'
  '<p>A new validator becomes active 100 blocks after registering. The attester keeps a guard file next to your wallet that prevents it from ever signing two blocks at the same height. Never delete it.</p>',
  '<h2>Rewards and weight</h2><p>Validators share half of each block reward. Your weight grows with your stake, your uptime (at least 80% of each 144-block epoch) and the rarity of your locked ArtNFTs. People who stake with you receive part of your rewards.</p>',
  '<h2>Penalties</h2><p>Signing two different blocks at the same height is provable. It costs 10% of your own stake and the locked ArtNFTs.</p>',
- f'<div class="center"><a class="btn" href="{RELEASES}">Download the validator tools</a></div>'))
+ f'<div class="center"><a class="btn" href="{DL["node"]}">Download the node</a> <a class="btn ghost" href="{GITHUB}/blob/main/artcoin/validator/README.md">Validator guide</a></div>'))
 page("governance.html", "Governance - ArtCoin", head("Governance", "ArtCoin has no owner. Changes are decided by the people who run it.") + prose(
  '<h2>Who decides</h2><p>Holders vote with their staked ART, through their validator or on their own; a holder\'s own vote overrides their validator\'s. Miners then confirm a passed proposal by signalling for it in their blocks.</p>',
  '<h2>The process</h2><ol><li><b>Propose</b>: anyone with a 100 ART deposit. The deposit is returned unless the proposal misses quorum or is vetoed.</li><li><b>Vote</b>: about four weeks; yes, no or veto. Passing needs a 40% quorum and two thirds of the votes; one third of veto votes stops it.</li><li><b>Signal</b>: miners must signal in 75% of the blocks of a window.</li><li><b>Enact</b>: the change takes effect about a month after voting ends.</li></ol>',
@@ -235,11 +254,12 @@ page("development.html", "Development - ArtCoin", head("Development", "ArtCoin i
 
 # ---------------- resources / vocabulary / download / faq ----------------
 res = [("globe","Explorer","Browse blocks, transactions, addresses, ArtNFTs, validators and assets.",EXPLORER),
-       ("book","Documentation","Protocol specifications, node and validator guides, and the REST API.",DOCS),
+       ("book","Documentation","Node, miner and validator guides, specifications and the REST API.",DOCS),
+       ("globe","Network map","Live nodes, miners and validators around the world, block by block.",NETWORK),
        ("code","Source code","Every component of ArtCoin, open source under the MIT license.",GITHUB),
        ("dl","Downloads","Wallet extension, node, miner and validator packages.","download.html"),
        ("art","White paper","The complete design of ArtCoin.","/artcoin.pdf"),
-       ("people","Community","Talk with other users, miners and developers.",GITHUB + "/discussions")]
+       ("people","Community","Questions, ideas and bug reports on GitHub.",GITHUB + "/issues")]
 page("resources.html", "Resources - ArtCoin", head("Resources", "Useful links for users, miners and developers.") +
  '<section><div class="wrap"><div class="cards c3">' + "".join(f'<a class="card link" href="{l}">{icon(ic)}<h3>{t}</h3><p>{p}</p></a>' for ic, t, p, l in res) + '</div></div></section>')
 vocab = [("Address","A string beginning with ART1 that people use to send you ART and ArtNFTs. It ends with a checksum that catches typing mistakes."),
@@ -258,14 +278,18 @@ vocab = [("Address","A string beginning with ART1 that people use to send you AR
  ("Testnet","A separate network for testing, whose coins have no value."),
  ("Validator","A node that stakes ART, locks ArtNFTs and signs blocks, earning half of each block reward.")]
 page("vocabulary.html", "Vocabulary - ArtCoin", head("Vocabulary") + '<section class="prose"><div class="wrap narrow"><dl class="vocab">' + "".join(f'<dt>{t}</dt><dd>{d}</dd>' for t, d in vocab) + '</dl></div></section>')
-dls = [("wallet","Wallet extension","artcoin-wallet-extension.zip","Chrome · Brave · Edge"),
-       ("server","Full node","artcoin-node.zip","Linux · macOS · Windows"),
-       ("pick","Miner","artcoin-miner.zip","Python 3.10+"),
-       ("shield","Validator tools","artcoin-validator.zip","Python 3.10+")]
-page("download.html", "Download - ArtCoin", head("Download ArtCoin", "Latest release, built from the public repository.") +
- '<section><div class="wrap"><div class="cards c4">' + "".join(f'<div class="card">{icon(ic)}<h3>{t}</h3><p class="mono small">{f}</p><p>{o}</p><a class="btn sm" href="{RELEASES}">Download</a></div>' for ic, t, f, o in dls) + '</div>'
- '<div class="prose"><div class="wrap narrow"><h2>Verify your download</h2><p>Every release includes a <code>SHA256SUMS</code> file. After downloading, check that the files match:</p><pre>sha256sum -c SHA256SUMS --ignore-missing</pre><p>On macOS use <code>shasum -a 256 -c SHA256SUMS</code>. If a file does not match, do not use it.</p>'
- f'<h2>Build from source</h2><p>Clone the <a href="{GITHUB}">repository</a> and follow <code>TESTING.md</code>. The release archives are produced with <code>git archive</code> from tagged commits.</p></div></div></div></section>')
+dls = [("server","Full node",f"artcoin-node-{VER}.zip","Linux · macOS · Windows · Python 3.10+","Validates and stores the chain, mines, serves the explorer and the web wallet, and includes the validator tools.",DL["node"]),
+       ("pick","Miner",f"artcoin-miner-{VER}.zip","Any computer · Python 3.10+","One file. Mines against any node, yours or a public one.",DL["miner"]),
+       ("wallet","Wallet extension",f"artcoin-wallet-extension-{VER}.zip","Chrome · Brave · Edge","Create or import a wallet, send and receive ART and ArtNFTs.",DL["extension"])]
+page("download.html", "Download - ArtCoin", head("Download ArtCoin", f"Latest version: {VER}. Built from the public repository.") +
+ '<section><div class="wrap">' + riskbox() + '<div class="cards c3">' + "".join(f'<div class="card">{icon(ic)}<h3>{t}</h3><p class="mono small">{f}</p><p class="small">{o}</p><p>{d}</p><a class="btn sm" href="{u}">Download</a></div>' for ic, t, f, o, d, u in dls) + '</div>'
+ f'<p class="note"><a href="{DL["paper"]}">White paper (PDF)</a> · <a href="{DL["sums"]}">SHA256SUMS</a> · <a href="{RELEASES}">All release files</a> · <a href="{GITHUB}">Source code</a></p>'
+ '<div class="prose"><div class="wrap narrow">'
+ '<h2>Install the wallet extension</h2><ol><li>Download and unzip <code>' + f"artcoin-wallet-extension-{VER}.zip" + '</code>.</li><li>Open <code>chrome://extensions</code> and switch on <b>Developer mode</b>.</li><li>Click <b>Load unpacked</b> and choose the unzipped folder.</li><li>Pin ArtCoin Wallet from the puzzle-piece menu.</li></ol>'
+ '<h2>Verify your download</h2><p>Download <code>SHA256SUMS</code> into the same folder as the files, then check that they match:</p><pre>sha256sum -c SHA256SUMS --ignore-missing</pre><p>On macOS use <code>shasum -a 256 -c SHA256SUMS</code>. If a file does not match, do not use it.</p>'
+ f'<h2>Build from source</h2><p>Clone the <a href="{GITHUB}">repository</a> and follow <code>TESTING.md</code>. The packages are built with <code>python3 tools/build_packages.py</code>; every release is produced from a tagged commit.</p>'
+ f'<h2>Older versions</h2><p>All releases are listed on <a href="{GITHUB}/releases">GitHub</a>, with their changes in <code>CHANGELOG.md</code>.</p></div></div></div></section>')
+
 faq = [("General", [("What is ArtCoin?","ArtCoin is a digital currency and payment network in which every block also creates a unique artwork. It is run by its users, with no company or central server."),
                     ("Who created ArtCoin?","ArtCoin is an open-source project. It has no owner: nobody can change its rules alone, and protocol changes go through on-chain governance."),
                     ("Who controls the ArtCoin network?","Nobody. Just as nobody owns the technology behind email, the network is maintained by the people who run nodes, mine and validate.")]),
@@ -281,5 +305,12 @@ page("faq.html", "FAQ - ArtCoin", head("Frequently Asked Questions") + '<section
  f'<h2>{sec}</h2>' + "".join(f'<details><summary>{q}</summary><p>{a}</p></details>' for q, a in qs) for sec, qs in faq) + '</div></section>')
 
 # 404
+page("legal.html", "Legal notice and risk factors - ArtCoin", head("Legal notice and risk factors", "Please read this before you download, mine or use ArtCoin.") + prose(
+ '<p>The ArtCoin website, white paper and software are provided for information only. They are not investment, financial, legal or tax advice, and nothing on this site is an offer to sell, or a solicitation to buy, ART or any other asset.</p>',
+ '<ol class="legal">' + "".join(f'<li><b>{t}</b> {d}</li>' for t, d in LEGAL_ITEMS if t not in ("Network risk.", "Concentration risk.", "Privacy risk.")) + '</ol>',
+ '<h2>Protocol risks</h2><p>Risks specific to the protocol, such as network, concentration and privacy risks, are described in section 22 of the <a href="/artcoin.pdf">white paper</a>.</p>',
+ '<h2>License</h2><p>The software is released under the MIT license. It is provided as is, without warranty of any kind, express or implied. In no event shall the authors or copyright holders be liable for any claim, damages or other liability arising from the software or its use.</p>',
+ '<p>By downloading, running or using the software you accept these risks.</p>'), "Legal notice and risk factors for ArtCoin.")
+
 page("404.html", "Page not found - ArtCoin", head("Page not found", "The page you are looking for does not exist.") + '<section><div class="wrap center"><a class="btn" href="/">Go to the home page</a></div></section>')
 print(sorted(os.listdir(OUT)))

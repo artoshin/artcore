@@ -167,17 +167,43 @@ fn ch_tip_ts(blocks: &[Block], branch: &[Block], fork_h: usize) -> i128 {
     branch.last().map_or(blocks[fork_h - 1].timestamp, |b| b.timestamp)
 }
 
-// ── v4 ChainLocks: a block attested by >= 2/3 of the lock weight is never reorganised, however heavy the rival branch ──────
+// ── ChainLocks: a block attested (in blocks) by > 2/3 of the capped lock weight and chainlock_depth deep is never reorganised,
+// however heavy the rival branch, and a lighter branch that carries a lock is followed ─────────────────────────────────────
 
-#[test]
-fn a_chainlocked_block_is_never_replaced_by_a_heavier_branch() {
-    use artcoin_consensus::chain::{Chain, Mempool, PoolConfig};
-    use artcoin_consensus::codec::{block_from_json, block_to_json};
+fn golden_a() -> (Params, Vec<Block>) {
+    use artcoin_consensus::codec::block_from_json;
     let path = format!("{}/../vectors/golden_chain_a.json", env!("CARGO_MANIFEST_DIR"));
     let g: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let mut p = Params::from_lookup(&|k| g["params"].get(k).map(i)).unwrap();
-    p.chainlock_min_validators = 1; // the golden chain has a handful of validators
+    p.chainlock_min_validators = 1; // the golden chain has three validators
     let blocks: Vec<Block> = g["blocks"].as_array().unwrap().iter().map(|e| block_from_json(&e["block"].to_string()).unwrap()).collect();
+    (p, blocks)
+}
+
+/// a rival branch of `len` blocks on top of `blocks[..fork_h]`, without attestations
+fn rival_branch(p: &Params, blocks: &[Block], fork_h: usize, len: usize, now: i128) -> Vec<Block> {
+    use artcoin_consensus::chain::{Chain, Mempool, PoolConfig};
+    use artcoin_consensus::codec::block_to_json;
+    let mut ch = Chain::new(p.clone(), true);
+    for b in &blocks[..fork_h] {
+        ch.submit_block(b, block_to_json(b).len(), now).unwrap();
+    }
+    let mut pool = Mempool::new(PoolConfig::default());
+    let mut branch: Vec<Block> = Vec::new();
+    for _ in 0..len {
+        let rival = blocks[1].miner.clone();
+        let mut t = ch.build_template(&mut pool, &rival, ch_tip_ts(blocks, &branch, fork_h) + 1);
+        assert!(artcoin_consensus::mining::mine(&mut t, 5_000_000, 1));
+        ch.submit_block(&t, block_to_json(&t).len(), now).unwrap();
+        branch.push(t);
+    }
+    branch
+}
+
+#[test]
+fn a_chainlocked_block_is_never_replaced_by_a_heavier_branch() {
+    use artcoin_consensus::codec::block_to_json;
+    let (p, blocks) = golden_a();
     let n = blocks.len();
     let now = blocks.last().unwrap().timestamp + 1000;
     let mut p_free = p.clone();
@@ -190,27 +216,16 @@ fn a_chainlocked_block_is_never_replaced_by_a_heavier_branch() {
     }
     let ws = locked.lock_weights();
     assert!(!ws.is_empty(), "the golden chain ends with active validators");
-    // the attestations INCLUDED in the golden blocks already lock the block below the tip (on-chain attest_book)
-    assert!(locked.locked_height as usize >= n - 3, "on-chain attestations lock recent blocks: {}", locked.locked_height);
+    // the attestations INCLUDED in the golden blocks lock the highest fully attested block chainlock_depth below the tip
+    assert_eq!(locked.locked_height, n as u64 - p.chainlock_depth, "lock = tip - depth");
     assert_eq!(free.locked_height, 0);
+    // attestations waiting in the pool never lock
     let all: Vec<(i128, String)> = ws.keys().map(|a| (n as i128, a.clone())).collect();
     locked.update_locks(&all);
-    assert_eq!(locked.locked_height, n as u64, "every validator attested the tip");
-    // a rival branch from 3 blocks below the tip, 5 blocks long: more work
-    let fork_h = n - 3;
-    let mut ch = Chain::new(p.clone(), true);
-    for b in &blocks[..fork_h] {
-        ch.submit_block(b, block_to_json(b).len(), now).unwrap();
-    }
-    let mut pool = Mempool::new(PoolConfig::default());
-    let mut branch: Vec<Block> = Vec::new();
-    for _ in 0..5 {
-        let rival = blocks[1].miner.clone();
-        let mut t = ch.build_template(&mut pool, &rival, ch_tip_ts(&blocks, &branch, fork_h) + 1);
-        assert!(artcoin_consensus::mining::mine(&mut t, 5_000_000, 1));
-        ch.submit_block(&t, block_to_json(&t).len(), now).unwrap();
-        branch.push(t);
-    }
+    assert_eq!(locked.locked_height, n as u64 - p.chainlock_depth);
+    // a heavier rival branch forking below the lock
+    let fork_h = n - p.chainlock_depth as usize - 2;
+    let branch = rival_branch(&p, &blocks, fork_h, p.chainlock_depth as usize + 6, now);
     let mut free_reorged = false;
     for b in &branch {
         let size = block_to_json(b).len();
@@ -219,4 +234,47 @@ fn a_chainlocked_block_is_never_replaced_by_a_heavier_branch() {
     }
     assert!(free_reorged, "without the lock the heavier branch wins");
     assert_eq!(locked.tip_hash(), blocks.last().unwrap().hash);
+}
+
+#[test]
+fn a_lighter_branch_that_carries_a_lock_is_followed() {
+    use artcoin_consensus::codec::block_to_json;
+    let (p, blocks) = golden_a();
+    let n = blocks.len();
+    let now = blocks.last().unwrap().timestamp + 1000;
+    let fork_h = n - p.chainlock_depth as usize - 2; // the golden tail from here carries the lock at tip - depth
+    let branch = rival_branch(&p, &blocks, fork_h, p.chainlock_depth as usize + 6, now);
+    let mut p_free = p.clone();
+    p_free.chainlock_min_validators = 1_000;
+    for (params, follows) in [(p.clone(), true), (p_free, false)] {
+        let mut fc = ForkChain::new(params, true);
+        for b in blocks[..fork_h].iter().chain(branch.iter()) {
+            fc.submit_block(b, block_to_json(b).len(), now).unwrap();
+        }
+        assert_eq!(fc.tip_hash(), branch.last().unwrap().hash);
+        for b in &blocks[fork_h..] {
+            let _ = fc.submit_block(b, block_to_json(b).len(), now);
+        }
+        if follows {
+            assert_eq!(fc.tip_hash(), blocks.last().unwrap().hash, "the locked branch is followed although it is lighter");
+            assert_eq!(fc.locked_height, n as u64 - p.chainlock_depth);
+        } else {
+            assert_eq!(fc.tip_hash(), branch.last().unwrap().hash, "without locks the heavier rival stays");
+        }
+    }
+}
+
+#[test]
+fn lock_weights_are_capped_at_a_third() {
+    use artcoin_consensus::fork::cap_lock_weights;
+    let m = |v: &[(&str, u128)]| v.iter().map(|(a, w)| (a.to_string(), *w)).collect::<std::collections::BTreeMap<String, u128>>();
+    // the testnet of 6 Dec 2026: one validator held 99.3 % of the weight (same numbers as test_chainlock.py)
+    assert_eq!(cap_lock_weights(&m(&[("v1", 495 * 5030), ("v2", 305 * 40), ("v3", 290 * 20)])), m(&[("v1", 5800), ("v2", 5800), ("v3", 5800)]));
+    assert_eq!(cap_lock_weights(&m(&[("a", 5), ("b", 5), ("c", 5)])), m(&[("a", 5), ("b", 5), ("c", 5)]));
+    assert_eq!(cap_lock_weights(&m(&[("a", 100), ("b", 150), ("c", 200), ("d", 100)])), m(&[("a", 100), ("b", 150), ("c", 175), ("d", 100)]));
+    for v in [m(&[("a", 7)]), m(&[("a", 7), ("b", 1)]), m(&[("a", 9), ("b", 3), ("c", 2), ("d", 1), ("e", 1)])] {
+        let w = cap_lock_weights(&v);
+        let t: u128 = w.values().sum();
+        assert!(w.values().all(|x| 3 * x <= t));
+    }
 }

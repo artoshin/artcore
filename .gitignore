@@ -1,9 +1,9 @@
-__pycache__/
+*.egg-info/
 *.pyc
-.pytest_cache/
+.DS_Store
 .hypothesis/
+.pytest_cache/
+__pycache__/
 dist/
 run/
-*.egg-info/
 target/
-.DS_Store

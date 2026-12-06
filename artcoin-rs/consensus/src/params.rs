@@ -66,6 +66,8 @@ pub struct Params {
     pub spool_cap_bps: u64,
     /// ChainLocks exist only while at least this many validators are active (`C.CHAINLOCK_MIN_VALIDATORS`)
     pub chainlock_min_validators: usize,
+    /// a block is locked only once it is at least this many blocks below the tip (`C.CHAINLOCK_DEPTH`)
+    pub chainlock_depth: u64,
     /// share of its own stake a slashed validator loses for ever, basis points (`C.SLASH_BPS`)
     pub slash_bps: u64,
     /// no block timestamp may be earlier than this (`C.LAUNCH_TIMESTAMP`, audit #1); 0 = off
@@ -134,8 +136,9 @@ impl Params {
             shield_cap_bps: 500,
             spool_cap_bps: 500,
             chainlock_min_validators: 7,
+            chainlock_depth: 6,
             slash_bps: 1_000,
-            launch_timestamp: 4_102_444_800, // NOT SCHEDULED sentinel (2100-01-01 UTC) until the go decision (`C.LAUNCH_TIMESTAMP`)
+            launch_timestamp: 1_799_000_105, // 2027-01-03 18:15:05 UTC (`C.LAUNCH_TIMESTAMP`)
             launch_window: 21_600,
             coinbase_maturity: 100,
             unshield_delay: 10,
@@ -246,6 +249,7 @@ impl Params {
             shield_cap_bps: get("SHIELD_CAP_BPS").map_or(0, |v| v as u64),
             spool_cap_bps: get("SPOOL_CAP_BPS").map_or(0, |v| v as u64),
             chainlock_min_validators: get("CHAINLOCK_MIN_VALIDATORS").map_or(7, |v| v as usize),
+            chainlock_depth: get("CHAINLOCK_DEPTH").map_or(6, |v| v as u64),
             slash_bps: get("SLASH_BPS").map_or(1_000, |v| v as u64),
             // optional: older parameter files have no floor
             launch_timestamp: get("LAUNCH_TIMESTAMP").map_or(0, |v| v as u64),
