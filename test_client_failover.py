@@ -125,7 +125,7 @@ def test_validator_api_and_attestations_fail_over(two_nodes):
     va = _load("artcoin/validator/standalone.py", "va_fo")
     a, b = two_nodes
     nodes = f"{a.url},{b.url}"
-    w = {"address": "ART1" + "0" * 40}
+    w = {"address": "ART1" + "0" * 72}
     # attest_once needs a signing wallet: use a real project wallet in the tool's JSON shape
     from artcoin.wallet.wallet import Wallet
     from artcoin.core.regtest import RegtestConfig

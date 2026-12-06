@@ -69,7 +69,7 @@ def test_transfer_recipient_must_be_a_valid_address():
     good = Wallet("bob").address
     assert is_valid_address(good)
     bad = [ "hello-world", good[:-1] + ("0" if good[-1] != "0" else "1"),   # wrong checksum
-            "ART1" + "0" * 40, good.upper(), good + "0", ""]
+            "ART1" + "0" * 72, good.upper(), good + "0", ""]
     for r in bad:
         tx = w.create_tx(bc, good, 1.0, fee=0.01)
         tx.recipient = r

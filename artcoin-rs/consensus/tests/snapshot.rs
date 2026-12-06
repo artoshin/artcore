@@ -1,7 +1,7 @@
 //! A snapshot (the canonical state text) must restore the state EXACTLY: same hash, same text, and the restored chain
 //! must keep accepting the very same blocks with the very same results as the chain that never stopped.
 
-const MINER: &str = "ART1413b78d24f1ecee447144908990cfe5da40f564e"; // miners must be valid addresses (audit #4)
+const MINER: &str = "ART1357d0a47030525200e827b947e4ba2f102a72b0c483e12e5d179e129d22999a4e1a14786"; // miners must be valid addresses (audit #4)
 use artcoin_consensus::chain::Chain;
 use artcoin_consensus::codec::block_from_json;
 use artcoin_consensus::models::Block;

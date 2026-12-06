@@ -22,7 +22,7 @@ def test_derive_address_format():
     w = Wallet("x")
     addr = derive_address(w.public_key_hex)
     assert addr.startswith("ART1")
-    assert len(addr) == 44
+    assert len(addr) == 76
 
 def test_derive_address_different_keys_different_addresses():
     w1, w2 = Wallet("a"), Wallet("b")

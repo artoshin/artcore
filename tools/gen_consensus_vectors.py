@@ -104,8 +104,21 @@ def build():
 
     out["address_cases"] = []
     for _ in range(100):
-        pk = rnd.randbytes(64).hex()
+        pk = rnd.randbytes(96).hex()               # a spend key: ECDSA public key + rescue commitment
         out["address_cases"].append({"pubkey": pk, "address": S.derive_address(pk)})
+
+    # the rescue key (core/rescue.py): commitment from (entropy, account), and LM-OTS signatures with a fixed randomizer
+    from artcoin.core import rescue as R
+    out["rescue_cases"] = []
+    for i in range(12):
+        ent = rnd.randbytes(16 if i % 3 else 32)
+        acct = [0, 1, 7, 2 ** 32 - 1][i % 4]
+        m = R.master_secret(ent, acct)
+        pub = R.public_key(m)
+        msg = rnd.randbytes(rnd.randint(0, 80))
+        sig = R.sign(m, msg, randomizer=rnd.randbytes(32))
+        out["rescue_cases"].append({"entropy": ent.hex(), "account": acct, "public_key": pub.hex(),
+                                    "commitment": R.commitment(ent, acct).hex(), "message": msg.hex(), "signature": sig.hex()})
 
     out["signature_cases"] = []
     for _ in range(40):
@@ -125,7 +138,7 @@ def build():
         out["signature_cases"].append({"pub": spaced, "sig": d.hex(), "msg": msg, "ok": ok, "why": why})
 
     # UTXO replay: random blocks -> expected unspent set after every block
-    owners = ["alice", "bob", "carol", "ART1" + "0" * 40]
+    owners = ["alice", "bob", "carol", "ART1" + "0" * 72]
     from artcoin.core import constants as _C
     _C.COINBASE_MATURITY = 4          # minted outputs are locked for 4 blocks: the random spends below exercise the rule hard
     out["maturity"] = 4

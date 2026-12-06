@@ -25,6 +25,7 @@ from coincurve import PublicKey
 
 from ..core import ringsig
 from ..core.security import derive_address
+from ..core.rescue import NO_RESCUE_HEX
 
 MEMO_PREFIX = "stealth1:"
 META_PREFIX = "artstealth1"
@@ -40,7 +41,8 @@ def _scalar_from(*parts: bytes) -> int:
 
 
 def _address_of(point: PublicKey) -> str:
-    return derive_address(point.format(compressed=False)[1:].hex())     # raw X||Y, the wallet's own convention
+    # raw X||Y, the wallet's own convention, + NO_RESCUE: a one-time stealth key has no seed, so it has no rescue key
+    return derive_address(point.format(compressed=False)[1:].hex() + NO_RESCUE_HEX)
 
 
 class StealthKeys:

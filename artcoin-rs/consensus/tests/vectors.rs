@@ -153,6 +153,27 @@ fn addresses_and_signatures() {
 }
 
 #[test]
+fn rescue_keys_match_python() {
+    use artcoin_crypto::rescue;
+    let c = load("consensus_vectors.json");
+    let cases = c["rescue_cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let ent = hex::decode(s(&case["entropy"])).unwrap();
+        let acct = i(&case["account"]) as u32;
+        let pk = rescue::public_key(&rescue::master_secret(&ent, acct).unwrap());
+        assert_eq!(hex::encode(&pk), s(&case["public_key"]));
+        assert_eq!(hex::encode(rescue::commitment(&ent, acct).unwrap()), s(&case["commitment"]));
+        let msg = hex::decode(s(&case["message"])).unwrap();
+        let sig = hex::decode(s(&case["signature"])).unwrap();
+        assert!(rescue::verify(&pk, &msg, &sig));
+        let mut other = msg.clone();
+        other.push(1);
+        assert!(!rescue::verify(&pk, &other, &sig));
+    }
+}
+
+#[test]
 fn utxo_replay_matches_python() {
     let c = load("consensus_vectors.json");
     let mut u = UtxoSet::new();

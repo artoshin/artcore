@@ -8,6 +8,7 @@ pub mod address;
 pub mod hash;
 pub mod p2p;
 pub mod pyhex;
+pub mod rescue;
 pub mod ring;
 pub mod scheme;
 pub mod sig;

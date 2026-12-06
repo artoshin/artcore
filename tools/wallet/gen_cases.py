@@ -18,7 +18,7 @@ for i in range(20):      # 24-word seeds (256-bit entropy)
     ent=os.urandom(32); w=Wallet("w",_entropy=ent)
     cases["wallets"].append({"entropy":ent.hex(),"seed":w.seed_phrase,"priv":w.private_key_hex,"pub":w.public_key_hex,"addr":w.address})
 g=Wallet("g").address
-bad=[g[:-1]+("0" if g[-1]!="0" else "1"),"hello","ART1"+"0"*40,"0"*64,g.upper(),g+"0",g[:-2]]
+bad=[g[:-1]+("0" if g[-1]!="0" else "1"),"hello","ART1"+"0"*72,"0"*64,g.upper(),g+"0",g[:-2]]
 for a in [g]+bad: cases["addr"].append({"a":a,"valid":is_valid_address(a)})
 from artcoin.core.poaw import hash_to_grid
 import hashlib

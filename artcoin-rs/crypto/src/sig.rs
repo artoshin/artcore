@@ -49,8 +49,11 @@ pub fn verify_signature(
     signature_hex: &str,
     message: &str,
 ) -> Result<(), SigError> {
-    let pub_bytes = pyhex::from_hex(public_key_hex).ok_or(SigError::NotHex)?;
+    let mut pub_bytes = pyhex::from_hex(public_key_hex).ok_or(SigError::NotHex)?;
     let sig_bytes = pyhex::from_hex(signature_hex).ok_or(SigError::NotHex)?;
+    if pub_bytes.len() == crate::address::SPEND_KEY_BYTES {
+        pub_bytes.truncate(64); // a spend key: the ECDSA key is its first 64 bytes (security.verify_signature)
+    }
     if pub_bytes.len() != 64 {
         return Err(SigError::BadKeyLength);
     }

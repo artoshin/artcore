@@ -19,7 +19,7 @@ import hashlib
 def test_wallet_creates_valid_address():
     w = Wallet("test")
     assert w.address.startswith("ART1")
-    assert len(w.address) == 44  # ART1 + 32 + 8
+    assert len(w.address) == 76  # ART1 + 64 + 8
 
 def test_wallet_address_unique():
     addrs = {Wallet(f"w{i}").address for i in range(10)}
@@ -37,8 +37,11 @@ def test_wallet_from_seed_phrase():
 
 def test_wallet_from_private_key():
     w1 = Wallet("orig")
-    w2 = Wallet.from_private_key("copy", w1.private_key_hex)
+    w2 = Wallet.from_private_key("copy", w1.private_key_hex, w1.rescue_commitment_hex)
     assert w1.address == w2.address
+    # without the rescue commitment a private key alone gives the no-rescue address, never the seed wallet's address
+    bare = Wallet.from_private_key("bare", w1.private_key_hex)
+    assert bare.address != w1.address and not bare.has_rescue_key and w1.has_rescue_key
 
 def test_wallet_save_load(tmp_path):
     w1 = Wallet("save_test")

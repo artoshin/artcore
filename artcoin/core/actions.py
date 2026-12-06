@@ -39,7 +39,7 @@ from .models import ASSET_ACTION_TYPES, SHIELD_ACTION_TYPES, SPOOL_ACTION_TYPES
 from .units import art_to_artoshi, artoshi_to_art
 
 ZERO_ADDR = "0" * 64
-ADDR_RE = re.compile(r"ART1[0-9a-f]{40}")
+ADDR_RE = re.compile(r"ART1[0-9a-f]{72}")
 # gov_propose's deposit is burned by the transaction itself (checked in
 # required_amount); the proposal registry must not check the balance a second time.
 _DEPOSIT_ALREADY_BURNED = float(C.MAX_SUPPLY)

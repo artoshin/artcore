@@ -122,7 +122,7 @@ def test_standalone_generated_address_matches_core_derive_address():
     w = standalone.generate_wallet("test")
     assert w["address"] == derive_address(w["public_key"])
     assert w["address"].startswith("ART1")
-    assert len(w["address"]) == 44
+    assert len(w["address"]) == 76
 
 
 def test_standalone_wallet_can_send_a_real_signed_transaction():
@@ -133,7 +133,7 @@ def test_standalone_wallet_can_send_a_real_signed_transaction():
 
     sa_wallet = standalone.generate_wallet("sender")
     # Restore a core Wallet from standalone's private key to do real sign/verify
-    core_w = CoreWallet.from_private_key("restored", sa_wallet["private_key"])
+    core_w = CoreWallet.from_private_key("restored", sa_wallet["private_key"], sa_wallet["public_key"][128:])
     assert core_w.address == sa_wallet["address"]
 
     bc = Blockchain(testnet=True)
@@ -154,7 +154,7 @@ def test_miner_wallet_seed_phrase_restores_in_the_project_wallet():
         w = sa.generate_wallet("m")
         assert is_valid_address(w["address"])
         assert Wallet.from_seed_phrase("x", w["seed_phrase"]).address == w["address"]      # cli.py / web wallet
-        assert Wallet.from_private_key("x", w["private_key"]).address == w["address"]
+        assert Wallet.from_private_key("x", w["private_key"], w["public_key"][128:]).address == w["address"]
         assert sa.restore_wallet(w["seed_phrase"])["address"] == w["address"]               # --restore round trip
 
 
@@ -182,6 +182,7 @@ def test_phrases_from_old_miner_versions_still_restore_with_legacy_flag():
     old_seed = mn.to_seed(phrase)[:32]
     from ecdsa import SigningKey, SECP256k1
     old_pub = SigningKey.from_string(old_seed, curve=SECP256k1).get_verifying_key().to_string().hex()
+    old_pub += sa.rescue_commitment(bytes(mn.to_entropy(phrase))).hex()          # the spend key: + the phrase's rescue commitment
     assert sa.restore_wallet(phrase, legacy=True)["address"] == sa.pub_to_address(old_pub)
     assert sa.restore_wallet(phrase)["address"] != sa.pub_to_address(old_pub)    # the new default is the project's scheme
 

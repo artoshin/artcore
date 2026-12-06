@@ -35,7 +35,7 @@ def test_two_wallets_have_different_seed_phrases():
 
 def test_private_key_restore_recovers_same_address():
     w1 = Wallet("original")
-    w2 = Wallet.from_private_key("restored", w1.private_key_hex)
+    w2 = Wallet.from_private_key("restored", w1.private_key_hex, w1.rescue_commitment_hex)
     assert w2.address == w1.address
     assert w2.public_key_hex == w1.public_key_hex
 

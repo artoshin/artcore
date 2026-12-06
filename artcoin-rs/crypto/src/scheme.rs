@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn reserved_and_unknown_prefixes() {
-        let pk = "11".repeat(64);
+        let pk = "11".repeat(96);
         let a1 = derive_address(&pk).unwrap();
         assert_eq!(scheme_of(&a1), Some(1));
         assert_eq!(scheme_of("ART2abc"), None);

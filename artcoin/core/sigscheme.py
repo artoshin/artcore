@@ -2,7 +2,7 @@
 
 Every address names the signature scheme that may spend from it, by its 4-character prefix:
 
-    ART1  scheme 1  ECDSA / secp256k1, address = RIPEMD160(SHA256(pubkey))[:16] + 4-byte checksum   (ACTIVE)
+    ART1  scheme 1  ECDSA / secp256k1, address = SHA256("artcoin-addr-v1" || ecdsa_pk || rescue) + checksum  (ACTIVE)
     ART2  scheme 2  reserved for a post-quantum scheme (see docs/25-post-quantum.md)                      (NOT ACTIVE)
 
 Why the scheme is read from the ADDRESS and not from a new transaction field: `sender` is already inside the signed

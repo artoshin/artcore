@@ -117,7 +117,7 @@ def test_yuma_boost_uses_integer_half_up_per_mille():
     from artcoin.validator.registry import ValidatorRegistry, ValidatorInfo
     for total_q, expect_pm in ((6420, 1000 + 64), (6425, 1000 + 64), (6450, 1000 + 65), (6449, 1000 + 64)):
         r = ValidatorRegistry()
-        v = ValidatorInfo(address="ART1" + "0" * 40, stake=1000.0, ema_bond=0.0, registered_at=0)
+        v = ValidatorInfo(address="ART1" + "0" * 72, stake=1000.0, ema_bond=0.0, registered_at=0)
         r.validators[v.address] = v
         r.yuma_check("h", total_q / S, 10**6)
         ema_sat = round(v.ema_bond * 1e8)

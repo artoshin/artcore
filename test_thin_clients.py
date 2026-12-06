@@ -42,7 +42,7 @@ def _loop(monkeypatch, candidates, submits):
     monkeypatch.setattr(M, "submit_block", lambda n, b: nxt(subm))
     monkeypatch.setattr(M, "get_balance", lambda n, a: {"balance": 0})
     monkeypatch.setattr(M.time, "sleep", lambda s: sleeps.append(s))
-    M.standalone_mine("http://x", {"address": "ART1" + "0" * 40})
+    M.standalone_mine("http://x", {"address": "ART1" + "0" * 72})
     return sleeps
 
 

@@ -14,24 +14,35 @@ from .constants import BLOCK_TIME
 # the other the full un-truncated ripemd160) and made every signed
 # transaction fail address-binding validation. One shared function now.
 
-def derive_address(pubkey_hex: str) -> str:
-    """Public key hex -> ART1... address (ART1 + 32 hex + 8 hex checksum = 44)"""
-    h1 = hashlib.sha256(bytes.fromhex(pubkey_hex)).digest()
-    h2 = hashlib.new("ripemd160", h1).digest()[:16]
-    cs = hashlib.sha256(hashlib.sha256(h2).digest()).digest()[:4]
-    return "ART1" + (h2 + cs).hex()
+ADDRESS_TAG = b"artcoin-addr-v1"
+SPEND_KEY_BYTES = 96          # 64-byte ECDSA public key X||Y + 32-byte rescue commitment (core/rescue.py)
+ADDRESS_LEN = 4 + 64 + 8      # "ART1" + 32-byte hash + 4-byte checksum, lowercase hex
+
+
+def derive_address(spend_key_hex: str) -> str:
+    """Spend key hex -> ART1 address (docs/29-address-v1.md).
+
+    The spend key is the 64-byte ECDSA public key followed by the 32-byte rescue commitment; it is the `public_key` of
+    every transaction. address = "ART1" + hex(SHA-256("artcoin-addr-v1" || spend key)) + hex(double-SHA-256(hash)[:4]).
+    Raises ValueError for anything that is not 96 bytes of hex."""
+    key = bytes.fromhex(spend_key_hex)
+    if len(key) != SPEND_KEY_BYTES:
+        raise ValueError("a spend key has 96 bytes (ECDSA public key + rescue commitment)")
+    h = hashlib.sha256(ADDRESS_TAG + key).digest()
+    cs = hashlib.sha256(hashlib.sha256(h).digest()).digest()[:4]
+    return "ART1" + (h + cs).hex()
 
 
 def is_valid_address(addr) -> bool:
-    """ART1 + 32 hex payload + 8 hex checksum (double-SHA256[:4] of the payload).
+    """ART1 + 64 hex payload + 8 hex checksum (double-SHA256[:4] of the payload).
     Consensus rule: money can only be sent to a well-formed address (or burned to
     the all-zero address)."""
     import re
-    if not isinstance(addr, str) or not re.fullmatch(r"ART1[0-9a-f]{40}", addr):
+    if not isinstance(addr, str) or not re.fullmatch(r"ART1[0-9a-f]{72}", addr):
         return False
-    payload = bytes.fromhex(addr[4:36])
+    payload = bytes.fromhex(addr[4:68])
     cs = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4].hex()
-    return addr[36:] == cs
+    return addr[68:] == cs
 
 
 def _sha256_digest(m: bytes) -> bytes:
@@ -55,6 +66,8 @@ def verify_signature(public_key_hex: str, signature_hex: str,
         pub_bytes = bytes.fromhex(public_key_hex)
         sig_bytes = bytes.fromhex(signature_hex)
         msg_bytes = message.encode()
+        if len(pub_bytes) == SPEND_KEY_BYTES:          # a spend key: the ECDSA key is its first 64 bytes
+            pub_bytes = pub_bytes[:64]
         if len(pub_bytes) != 64:
             return False, "Invalid public key format (must be 64 bytes)"
     except Exception:

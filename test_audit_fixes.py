@@ -101,7 +101,7 @@ def test_audit5_utxo_supply_counter_and_pruned_owner_lists():
 
 def test_audit13_restored_wallet_has_no_made_up_seed_phrase():
     w = Wallet("a")
-    r = Wallet.from_private_key("a", w.private_key_hex)
+    r = Wallet.from_private_key("a", w.private_key_hex, w.rescue_commitment_hex)
     assert r.address == w.address and r.seed_phrase == ""
     assert Wallet.from_seed_phrase("a", w.seed_phrase).address == w.address
 

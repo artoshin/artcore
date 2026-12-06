@@ -66,7 +66,7 @@ def test_fromhex_matches_cpython(s):
 
 
 @SETTINGS
-@given(st.binary(min_size=64, max_size=64), st.booleans())
+@given(st.binary(min_size=96, max_size=96), st.booleans())
 def test_derive_address(pk, spaced):
     h = pk.hex()
     if spaced:
@@ -75,14 +75,14 @@ def test_derive_address(pk, spaced):
 
 
 def test_derive_address_rejects_what_python_rejects():
-    for bad in ("zz", "abc", "a bcd"):
+    for bad in ("zz", "abc", "a bcd", "11" * 64, "11" * 95, "11" * 97):      # not hex, or not a 96-byte spend key
         with pytest.raises(ValueError):
             S.derive_address(bad)
         assert rc.derive_address(bad) is None
 
 
 @SETTINGS
-@given(st.binary(min_size=64, max_size=64), st.integers(0, 43), st.sampled_from(HEX + "XG"))
+@given(st.binary(min_size=96, max_size=96), st.integers(0, 75), st.sampled_from(HEX + "XG"))
 def test_is_valid_address(pk, pos, ch):
     a = S.derive_address(pk.hex())
     assert rc.is_valid_address(a) is S.is_valid_address(a) is True
@@ -397,7 +397,7 @@ def test_epoch_need(heights):
 @settings(max_examples=120, deadline=None)
 @given(st.data())
 def test_utxo_random_blocks_match(data):
-    owners = ["alice", "bob", "carol", "ART1" + "0" * 40]
+    owners = ["alice", "bob", "carol", "ART1" + "0" * 72]
     py, rs = UTXOSet(), rc.UtxoSet()
     nonce = 0
     for height in range(1, data.draw(st.integers(1, 12))):
@@ -817,14 +817,28 @@ def test_verify_sender_agrees_with_python():
     rnd = random.Random(11)
     for _ in range(40):
         sk = PrivateKey(rnd.randbytes(32))
-        pub = sk.public_key.format(compressed=False)[1:].hex()
+        pub = sk.public_key.format(compressed=False)[1:].hex() + rnd.randbytes(32).hex()      # spend key
         addr = S.derive_address(pub)
         msg = hashlib.sha256(rnd.randbytes(8)).hexdigest()
         der = sk.sign(msg.encode()).hex()
-        other = PrivateKey(rnd.randbytes(32)).public_key.format(compressed=False)[1:].hex()
+        other = PrivateKey(rnd.randbytes(32)).public_key.format(compressed=False)[1:].hex() + pub[128:]
         for sender, pk, sig, m in [
             (addr, pub, der, msg), (addr, pub, der, msg + "x"), (addr, other, der, msg), (addr, "zz", der, msg),
             (addr, pub, "", msg), (addr, pub, der[:-2], msg), ("ART2" + addr[4:], pub, der, msg), ("ART2", pub, der, msg),
             ("bob", pub, der, msg), ("bob", "zz", der, msg), ("", pub, der, msg), ("art1" + addr[4:], pub, der, msg),
         ]:
             assert rc.verify_sender(sender, pk, sig, m) == SS.verify_sender(sender, pk, sig, m), (sender[:8], pk[:8], sig[:8])
+
+
+def test_rescue_commitment_and_lmots_agree():
+    from artcoin.core import rescue as R
+    rnd = random.Random(29)
+    for i in range(6):
+        ent = rnd.randbytes(16 if i % 2 else 32)
+        acct = rnd.choice([0, 1, 2 ** 32 - 1])
+        m = R.master_secret(ent, acct)
+        assert bytes(rc.rescue_commitment(ent, acct)) == R.commitment(ent, acct)
+        msg = rnd.randbytes(40)
+        sig = R.sign(m, msg)
+        assert rc.rescue_verify(R.public_key(m), msg, sig) is R.verify(R.public_key(m), msg, sig) is True
+        assert rc.rescue_verify(R.public_key(m), msg + b"x", sig) is R.verify(R.public_key(m), msg + b"x", sig) is False

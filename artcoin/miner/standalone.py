@@ -115,36 +115,43 @@ except ImportError:
 
 ADDRESS_PREFIX = "ART1"
 
-def pub_to_address(pub_hex):
-    """
-    now EXACTLY MATCHES core/security.py's derive_address() (16-byte
-    truncated ripemd160 + double-sha256 checksum, lowercase hex) -- it used
-    to use full (20-byte) ripemd160, a single sha256 checksum, uppercase,
-    so a wallet created by this tool could NEVER send a signed transaction
-    (validate_tx()'s address-binding check would always fail) -- only
-    receiving mining rewards worked (since coinbase doesn't require a
-    signature), but the ADDRESS ITSELF MUST BE CORRECT.
-    """
-    h1 = hashlib.sha256(bytes.fromhex(pub_hex)).digest()
-    try:
-        rmd = hashlib.new("ripemd160"); rmd.update(h1); h2 = rmd.digest()[:16]
-    except Exception:
-        h2 = hashlib.sha256(h1).digest()[:16]
-    cs = hashlib.sha256(hashlib.sha256(h2).digest()).digest()[:4]
-    return ADDRESS_PREFIX + (h2 + cs).hex()
+def pub_to_address(spend_key_hex):
+    """Matches core/security.py derive_address() exactly: the spend key is the 64-byte ECDSA public key followed by the
+    32-byte rescue commitment, address = "ART1" + hex(SHA-256("artcoin-addr-v1" || spend key)) + 4-byte checksum."""
+    key = bytes.fromhex(spend_key_hex)
+    if len(key) != 96:
+        raise ValueError("a spend key has 96 bytes")
+    h = hashlib.sha256(b"artcoin-addr-v1" + key).digest()
+    cs = hashlib.sha256(hashlib.sha256(h).digest()).digest()[:4]
+    return ADDRESS_PREFIX + (h + cs).hex()
+
+
+def rescue_commitment(entropy, account=0):
+    """Self-contained copy of core/rescue.py commitment(): SHA-256 of the LM-OTS (RFC 8554, SHA256_N32_W4) public key of the
+    rescue key that the seed phrase derives. Kept here so this one file can still create a complete wallet."""
+    H = lambda *p: hashlib.sha256(b"".join(p)).digest()
+    m = H(entropy, b"ARTCOIN-V2-RESCUE", account.to_bytes(4, "big"))
+    I, q, sd = H(m, b"I")[:16], (0).to_bytes(4, "big"), H(m, b"SEED")
+    ys = []
+    for i in range(67):
+        t = H(I, q, i.to_bytes(2, "big"), b"\xff", sd)
+        for j in range(15):
+            t = H(I, q, i.to_bytes(2, "big"), bytes([j]), t)
+        ys.append(t)
+    return H((3).to_bytes(4, "big") + I + q + H(I, q, b"\x80\x80", *ys))
 
 SEED_TAG = b"ARTCOIN-V2-SEED"
 
 
-def _wallet_from_seed(name, phrase, seed):
+def _wallet_from_seed(name, phrase, seed, entropy):
     """Build the wallet dict from a 32-byte private key. Besides the original keys it carries the
     field names cli.py / the web wallet use (label, private_key_hex, public_key_hex), so the SAME
     file can be loaded by `cli.py` or imported into the web wallet."""
     if ECDSA_OK:
         sk=SigningKey.from_string(seed,curve=SECP256k1); vk=sk.get_verifying_key()
-        priv=sk.to_string().hex(); pub=vk.to_string().hex()
+        priv=sk.to_string().hex(); pub=vk.to_string().hex() + rescue_commitment(entropy).hex()
     else:
-        priv=seed.hex(); pub=hashlib.sha256(seed).hexdigest()
+        raise SystemExit("The 'ecdsa' package is missing: pip install -r requirements.txt   (no wallet was created)")
     return {"name":name,"label":name,"seed_phrase":phrase,
             "private_key":priv,"public_key":pub,
             "private_key_hex":priv,"public_key_hex":pub,
@@ -163,7 +170,7 @@ def generate_wallet(name="miner"):
     entropy=os.urandom(16)
     phrase=Mnemonic("english").to_mnemonic(entropy)
     seed=hashlib.sha256(entropy+SEED_TAG).digest()
-    return _wallet_from_seed(name, phrase, seed)
+    return _wallet_from_seed(name, phrase, seed, entropy)
 
 
 def restore_wallet(phrase, name="miner", legacy=False):
@@ -174,7 +181,7 @@ def restore_wallet(phrase, name="miner", legacy=False):
         seed=mn.to_seed(phrase)[:32]
     else:
         seed=hashlib.sha256(bytes(mn.to_entropy(phrase))+SEED_TAG).digest()
-    return _wallet_from_seed(name, phrase, seed)
+    return _wallet_from_seed(name, phrase, seed, bytes(mn.to_entropy(phrase)))
 
 def save_wallet(w, path):
     with open(path,"w") as f:

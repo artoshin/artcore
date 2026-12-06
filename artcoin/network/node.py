@@ -86,7 +86,7 @@ def _local_only(fn):
     return wrapper
 
 
-_ADDR_RE   = re.compile(r"ART1[0-9a-f]{40}")
+_ADDR_RE   = re.compile(r"ART1[0-9a-f]{72}")
 _SEEN_SIGS = {}                       # signature -> time first seen (replay guard)
 _SIG_LOCK  = threading.Lock()
 # (C) _SEEN_SIGS lives in memory, so a restart used to re-open the

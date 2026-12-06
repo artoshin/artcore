@@ -7,6 +7,14 @@ from ..core.models import Transaction
 from ..core.constants import MIN_TX_FEE, FEE_PER_BYTE
 from ..core.units import art_to_artoshi, artoshi_to_str
 from ..core.security import derive_address
+from ..core import rescue as _rescue
+
+
+def _rescue_for(privkey, given_entropy, entropy, account, given_rescue) -> bytes:
+    """The rescue commitment of a new Wallet object (see Wallet._set_rescue)."""
+    if privkey is not None and given_entropy is None:
+        return given_rescue if given_rescue is not None else _rescue.NO_RESCUE
+    return _rescue.commitment(entropy, account)
 
 
 class Wallet:
@@ -22,12 +30,14 @@ class Wallet:
     WORDS_TO_BYTES = {12: 16, 24: 32}
 
     def __init__(self, label: str = "", _entropy: Optional[bytes] = None,
-                 _privkey: Optional[bytes] = None, words: int = 12, account: int = 0):
+                 _privkey: Optional[bytes] = None, words: int = 12, account: int = 0,
+                 _rescue: Optional[bytes] = None):
         self.label = label
-        self._generate(_entropy=_entropy, _privkey=_privkey, words=words, account=account)
+        self._generate(_entropy=_entropy, _privkey=_privkey, words=words, account=account, _rescue=_rescue)
 
     def _generate(self, _entropy: Optional[bytes] = None,
-                  _privkey: Optional[bytes] = None, words: int = 12, account: int = 0):
+                  _privkey: Optional[bytes] = None, words: int = 12, account: int = 0,
+                  _rescue: Optional[bytes] = None):
         """
         the private key is now deterministically derived from a
         16-byte entropy value (HKDF-style expansion via SHA-256) instead of
@@ -61,6 +71,9 @@ class Wallet:
         self._load_keys(priv_bytes)
 
         self._entropy    = entropy
+        # the rescue commitment (core/rescue.py): derived from the seed's entropy, so a wallet restored from a bare private key
+        # cannot compute it -- it is then given by the caller (taken from the wallet file) or NO_RESCUE
+        self._set_rescue(_rescue_for(_privkey, _entropy, entropy, account, _rescue))
         self.address     = self._derive_address(self.public_key_hex)
         # audit #13: a wallet restored from a bare private key has no seed phrase -- showing one that derives ANOTHER
         # address would mislead the owner into backing up the wrong thing
@@ -81,7 +94,8 @@ class Wallet:
             from coincurve import PrivateKey
             sk = PrivateKey(priv_bytes)
             pub_uncompressed = sk.public_key.format(compressed=False)  # 0x04 + X + Y
-            self.public_key_hex = pub_uncompressed[1:].hex()
+            self.ecdsa_public_key_hex = pub_uncompressed[1:].hex()
+            self.public_key_hex = self.ecdsa_public_key_hex + getattr(self, "rescue_commitment_hex", _rescue.NO_RESCUE_HEX)
             self._sk, self._vk, self._backend = sk, None, "coincurve"
             return
         except ImportError:
@@ -91,7 +105,8 @@ class Wallet:
             from ecdsa import SigningKey, SECP256k1
             sk = SigningKey.from_string(priv_bytes, curve=SECP256k1)
             self._sk, self._vk = sk, sk.get_verifying_key()
-            self.public_key_hex = self._vk.to_string().hex()
+            self.ecdsa_public_key_hex = self._vk.to_string().hex()
+            self.public_key_hex = self.ecdsa_public_key_hex + getattr(self, "rescue_commitment_hex", _rescue.NO_RESCUE_HEX)
             self._backend = "ecdsa"
             return
         except ImportError:
@@ -100,8 +115,20 @@ class Wallet:
         # audit #13: NEVER fall back to a fake key -- funds sent to an address nobody can sign for are lost
         raise RuntimeError("no secp256k1 library: install coincurve (pip install coincurve) before creating a wallet")
 
+    def _set_rescue(self, commitment: bytes):
+        """public_key_hex is the SPEND KEY that goes into every transaction: the 64-byte ECDSA key + the 32-byte rescue
+        commitment (docs/29-address-v1.md). ecdsa_public_key_hex is the ECDSA key alone."""
+        if len(commitment) != 32:
+            raise ValueError("a rescue commitment has 32 bytes")
+        self.rescue_commitment_hex = commitment.hex()
+        self.public_key_hex = self.ecdsa_public_key_hex + self.rescue_commitment_hex
+
+    @property
+    def has_rescue_key(self) -> bool:
+        return getattr(self, "rescue_commitment_hex", _rescue.NO_RESCUE_HEX) != _rescue.NO_RESCUE_HEX
+
     def _derive_address(self, pubkey_hex: str) -> str:
-        """Public key -> ART1... address (matches core.security.derive_address)"""
+        """Spend key -> ART1... address (matches core.security.derive_address)"""
         return derive_address(pubkey_hex)
 
     def _generate_mnemonic(self, entropy: bytes) -> str:
@@ -134,9 +161,12 @@ class Wallet:
         return Wallet.from_seed_phrase(self.label, self.seed_phrase, account=index)
 
     @classmethod
-    def from_private_key(cls, label: str, private_key_hex: str) -> "Wallet":
-        """Restore a wallet from a private key hex"""
-        return cls(label=label, _privkey=bytes.fromhex(private_key_hex))
+    def from_private_key(cls, label: str, private_key_hex: str, rescue_commitment_hex: str = "") -> "Wallet":
+        """Restore a wallet from a private key hex. A private key alone does not hold the rescue commitment: pass it (it is
+        the last 32 bytes of the wallet's public key) to get the wallet's real address; without it the wallet gets
+        NO_RESCUE, which is a DIFFERENT address unless the key never had a rescue key (a stealth one-time key)."""
+        rc = bytes.fromhex(rescue_commitment_hex) if rescue_commitment_hex else None
+        return cls(label=label, _privkey=bytes.fromhex(private_key_hex), _rescue=rc)
 
     def sign(self, message: str) -> str:
         """
@@ -603,6 +633,18 @@ class Wallet:
             w.seed_phrase     = data.get("seed_phrase", "")
 
         w._load_keys(bytes.fromhex(w.private_key_hex))
+        stored = data.get("public_key_hex", "")
+        if w.seed_phrase:
+            from mnemonic import Mnemonic
+            entropy = bytes(Mnemonic("english").to_entropy(w.seed_phrase))
+            w._set_rescue(_rescue.commitment(entropy, w.account))
+        elif len(stored) == 2 * 96:
+            w._set_rescue(bytes.fromhex(stored[128:]))
+        else:
+            w._set_rescue(_rescue.NO_RESCUE)
+        if derive_address(w.public_key_hex) != w.address:
+            raise ValueError("this wallet file does not match its address: it was made with an earlier ArtCoin address "
+                             "format (before v1.01) -- create a new wallet, or restore the seed phrase with this version")
         return w
 
     def __repr__(self):

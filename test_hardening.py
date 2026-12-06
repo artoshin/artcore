@@ -239,7 +239,7 @@ def test_repeated_failing_actions_get_throttled():
     seen = []
     for i in range(C2.ACTION_FAIL_LIMIT + 3):
         tx = w.create_action(bc, "stake", recipient="0" * 64, amount=0,
-                             memo=json.dumps({"validator": "ART1" + "0" * 40, "amount": 1}))
+                             memo=json.dumps({"validator": "ART1" + "0" * 72, "amount": 1}))
         seen.append(bc.add_transaction(tx)[1])
     assert any("Too many rejected actions" in m for m in seen[C2.ACTION_FAIL_LIMIT:])
     assert not any("Too many rejected actions" in m for m in seen[:C2.ACTION_FAIL_LIMIT])

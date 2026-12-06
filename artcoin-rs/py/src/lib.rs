@@ -46,6 +46,18 @@ fn is_valid_address(addr: &str) -> bool {
     crypto::is_valid_address(addr)
 }
 
+/// `rescue.commitment(entropy, account)`; None where Python raises.
+#[pyfunction]
+fn rescue_commitment(entropy: &[u8], account: u32) -> Option<Vec<u8>> {
+    crypto::rescue::commitment(entropy, account).map(|c| c.to_vec())
+}
+
+/// `rescue.verify(public_key, message, signature)`.
+#[pyfunction]
+fn rescue_verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    crypto::rescue::verify(public_key, message, signature)
+}
+
 /// (ok, message) exactly like security.verify_signature.
 #[pyfunction]
 fn verify_signature(public_key_hex: &str, signature_hex: &str, message: &str) -> (bool, String) {
@@ -611,6 +623,8 @@ fn artcoin_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sha256_hex, m)?)?;
     m.add_function(wrap_pyfunction!(py_fromhex, m)?)?;
     m.add_function(wrap_pyfunction!(derive_address, m)?)?;
+    m.add_function(wrap_pyfunction!(rescue_commitment, m)?)?;
+    m.add_function(wrap_pyfunction!(rescue_verify, m)?)?;
     m.add_function(wrap_pyfunction!(is_valid_address, m)?)?;
     m.add_function(wrap_pyfunction!(verify_signature, m)?)?;
     m.add_function(wrap_pyfunction!(verify_sender, m)?)?;
