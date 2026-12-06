@@ -1,9 +1,0 @@
-{
-  "cleanUrls": true,
-  "rewrites": [
-    { "source": "/((?!api/).*)", "destination": "/api/proxy?p=$1" }
-  ],
-  "headers": [
-    { "source": "/wallet", "headers": [ { "key": "X-Frame-Options", "value": "DENY" }, { "key": "Referrer-Policy", "value": "no-referrer" } ] }
-  ]
-}
