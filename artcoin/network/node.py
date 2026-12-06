@@ -583,7 +583,7 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         if not miner_addr:
             return jsonify({"error": "?miner=<address> parameter required"}), 400
         if not _ADDR_RE.fullmatch(miner_addr):
-            return jsonify({"error": "?miner= must be a valid ART address (ART1 + 40 hex)"}), 400
+            return jsonify({"error": "?miner= must be a valid ART address (ART1 + 72 hex)"}), 400
         sig = request.args.get("signal")                 # governance ids this miner signals for (else the node's ARTCOIN_SIGNAL)
         if sig is not None and (len(sig) > 1100 or not all(c in "0123456789abcdefABCDEF," for c in sig)):
             return jsonify({"error": "?signal= must be comma separated hex proposal ids"}), 400

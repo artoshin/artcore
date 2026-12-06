@@ -31,4 +31,3 @@ def test_explorer_serves_only_the_whitelisted_brand_files():
     assert r.status_code == 200 and r.mimetype == "image/svg+xml"
     assert c.get("/brand/favicon.ico").status_code == 200
     assert c.get("/brand/../branding.py").status_code == 404 and c.get("/brand/secret.txt").status_code == 404
-    assert b'aria-label="ArtCoin"' in c.get("/").data     # the logo is inlined in the page

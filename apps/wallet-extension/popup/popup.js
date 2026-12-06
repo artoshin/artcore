@@ -54,6 +54,9 @@ async function doUnlock() {
   const b = $('u-go'); busy(b, true, 'Unlocking…');
   try {
     const rec = getWalletRec(unlockAddr);
+    if (!/^[0-9a-f]{192}$/.test(rec.publicKeyHex || '') || !isValidAddress(unlockAddr)) {
+      busy(b, false); return err('u-err', 'This wallet uses an earlier ArtCoin address format: import it again from its seed phrase');
+    }
     const sec = parseSecret(await decryptSecret($('u-pass').value, rec));
     if ((rec.iter || KDF_ITER_LEGACY) < KDF_ITER) { try { saveWalletRec({ ...rec, ...(await encryptSecret($('u-pass').value, packSecret(sec.priv, sec.seed))) }); } catch (_) {} }
     S = { address: unlockAddr, label: rec.label, privHex: sec.priv, pubHex: rec.publicKeyHex };
@@ -74,7 +77,7 @@ async function doCreate() {
   const p1 = $('c-p1').value, p2 = $('c-p2').value; err('c-err');
   if (!checkPw(p1, p2, 'c-err')) return;
   const b = $('c-go'); busy(b, true, 'Creating…');
-  const ent = randomHex(16), seed = entropyToMnemonic(ent), priv = privFromEntropy(ent), pub = pubKeyFromPriv(priv), address = deriveAddress(pub);
+  const ent = randomHex(16), seed = entropyToMnemonic(ent), priv = privFromEntropy(ent), pub = pubKeyFromPriv(priv) + rescueCommitment(ent, 0), address = deriveAddress(pub);
   const label = $('c-name').value.trim() || 'Account ' + (getIndex().length + 1);
   saveWalletRec({ address, label, publicKeyHex: pub, backedUp: false, ...(await encryptSecret(p1, packSecret(priv, seed))) });
   newWallet = { address, label, privHex: priv, pubHex: pub };
@@ -91,14 +94,16 @@ async function seedDone() {
 }
 async function doImport() {
   const raw = $('i-secret').value.trim().toLowerCase().replace(/\s+/g, ' '), p1 = $('i-p1').value, p2 = $('i-p2').value; err('i-err');
-  let priv, seed = '';
+  let priv, seed = '', rescue = NO_RESCUE_HEX;
   try {
-    if (/^[0-9a-f]{64}$/.test(raw)) priv = raw;
-    else { seed = raw; priv = privFromEntropy(mnemonicToEntropy(seed)); }
+    // a private key alone gets the no-rescue address; "<private key> <rescue commitment>" restores a seed wallet's address
+    const pk = raw.match(/^([0-9a-f]{64})(?: ([0-9a-f]{64}))?$/);
+    if (pk) { priv = pk[1]; if (pk[2]) rescue = pk[2]; }
+    else { seed = raw; const ent = mnemonicToEntropy(seed); priv = privFromEntropy(ent); rescue = rescueCommitment(ent, 0); }
   } catch (e) { return err('i-err', e.message); }
   if (!checkPw(p1, p2, 'i-err')) return;
   const b = $('i-go'); busy(b, true, 'Importing…');
-  const pub = pubKeyFromPriv(priv), address = deriveAddress(pub);
+  const pub = pubKeyFromPriv(priv) + rescue, address = deriveAddress(pub);
   const label = $('i-name').value.trim() || (getWalletRec(address) || {}).label || 'Account ' + (getIndex().length + 1);
   saveWalletRec({ address, label, publicKeyHex: pub, backedUp: true, ...(await encryptSecret(p1, packSecret(priv, seed))) });
   ['i-secret', 'i-name', 'i-p1', 'i-p2'].forEach(i => $(i).value = '');

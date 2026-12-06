@@ -16,7 +16,7 @@ from artcoin.core.constants import MIN_TX_FEE, FEE_PER_BYTE
 
 NODE        = "http://localhost:5001"
 WALLET_PATH = "testnet_data/miner_wallet.json"
-TO_ADDR     = "ART11b6bd4018f437c5733e85d51db660a19c43a0f1a"
+TO_ADDR     = "ART176f0d8071f0f95ca75f473b2b7fe0987342e6e3fa36fc43d49ce3db58383f858b8a4183b"
 AMOUNT      = 0.1
 COUNT       = 2000
 INTERVAL    = 5

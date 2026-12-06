@@ -17,6 +17,11 @@ for i in range(40):
 for i in range(20):      # 24-word seeds (256-bit entropy)
     ent=os.urandom(32); w=Wallet("w",_entropy=ent)
     cases["wallets"].append({"entropy":ent.hex(),"seed":w.seed_phrase,"priv":w.private_key_hex,"pub":w.public_key_hex,"addr":w.address})
+from artcoin.core import rescue
+cases["rescue"]=[]
+for i in range(12):      # rescue commitments for further accounts of a seed
+    ent=os.urandom(16 if i%2 else 32); acct=rnd.choice([0,1,2,7,1000,2**31-1])
+    cases["rescue"].append({"entropy":ent.hex(),"account":acct,"commitment":rescue.commitment(ent,acct).hex()})
 g=Wallet("g").address
 bad=[g[:-1]+("0" if g[-1]!="0" else "1"),"hello","ART1"+"0"*72,"0"*64,g.upper(),g+"0",g[:-2]]
 for a in [g]+bad: cases["addr"].append({"a":a,"valid":is_valid_address(a)})

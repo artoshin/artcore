@@ -20,7 +20,7 @@ Ready-to-use packages are attached to every [release](https://github.com/artoshi
 
 | Package | For | Contents |
 |---|---|---|
-| `artcoin-node-<ver>.zip` | running a full node, mining with it, validating | the node, REST API, block explorer, web wallet, validator tools, attester |
+| `artcoin-node-<ver>.zip` | running a full node, mining with it, validating | the node, REST API, web wallet, validator tools, attester |
 | `artcoin-miner-<ver>.zip` | mining against any node | one file: `miner.py` |
 | `artcoin-wallet-extension-<ver>.zip` | Chrome / Brave / Edge | the browser extension (load unpacked) |
 | `SHA256SUMS` | verifying downloads | `sha256sum -c SHA256SUMS` |
@@ -37,7 +37,7 @@ python cli.py wallet my_wallet.json                    # create a wallet (encryp
 python cli.py node --testnet --peer seed1.artcoin.network:5001 --payout <your ART1... address>
 ```
 
-Open http://localhost:5001 for the explorer and http://localhost:5001/wallet for the wallet. See
+The REST API is at http://localhost:5001 and the web wallet at http://localhost:5001/wallet. See
 [`artcoin/README.md`](artcoin/README.md) for every command, [`artcoin/miner/README.md`](artcoin/miner/README.md) for
 mining and [`artcoin/validator/README.md`](artcoin/validator/README.md) for validators (in the node package:
 `python -m artcoin.validator.standalone ...`).
@@ -45,14 +45,11 @@ mining and [`artcoin/validator/README.md`](artcoin/validator/README.md) for vali
 ## Repository layout
 
 ```
-artcoin/            the node: consensus, chain, P2P, REST API, explorer, wallet, miner, validator (Python)
+artcoin/            the node: consensus, chain, P2P, REST API, wallet, miner, validator (Python)
 artcoin-rs/         a second implementation of the consensus rules and a node in Rust, checked against the same vectors
 wallet/             the web wallet (one self-contained HTML file)
-explorer_static/    the static block explorer
 apps/
   wallet-extension/ the Chrome extension (built from the web wallet)
-  explorer-web/     the explorer + wallet + network map site, ready for Vercel
-  website/          the project website (artcoin.network)
 deploy/             systemd units, Caddy configs, server setup and backup scripts
 docs/               specifications, golden test vectors, white paper
 tools/              vector generators, release packaging and signing, audits

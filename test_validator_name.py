@@ -33,7 +33,8 @@ def test_valid_names(raw, expected):
     "ab", "x" * 33, "", "   ",                         # length
     "-Acme", "Acme-", ".Acme",                         # must start/end alphanumeric
     "<b>Acme</b>", "Acme\x00Corp", "Acme\tCorp\n\x07", "a;b'c\"d<",   # markup/control chars
-    "ART1c302f0add13c74a438c992b1c699c3b300266aad",    # looks like an address
+    "ART1c302f0add13c74a438c992b1c699c3b300266aad",    # looks like an (earlier-format) address
+    "ART176f0d8071f0f95ca75f473b2b7fe0987342e6e3fa36fc43d49ce3db58383f858b8a4183b",  # a real address
     "art1fake",
     "G\u043e\u043egle",                                # Latin G + Cyrillic o-o: homoglyph attack
     "ArtCoin", "ARTCOIN Foundation", "Official", "admin", "Genesis", "team",   # reserved

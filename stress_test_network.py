@@ -17,7 +17,7 @@ from artcoin.core.constants import MIN_TX_FEE, FEE_PER_BYTE
 # ── Config ────────────────────────────────────────────
 NODE           = "http://localhost:5001"
 GENESIS_WALLET = "testnet_data/miner_wallet.json"   # or a wallet holding 74000+ ART
-RECIPIENT      = "ART11b6bd4018f437c5733e85d51db660a19c43a0f1a"
+RECIPIENT      = "ART176f0d8071f0f95ca75f473b2b7fe0987342e6e3fa36fc43d49ce3db58383f858b8a4183b"
 N_WALLETS      = 20          # verify with a small number first
 FUND_PER_WALLET = 5.0        # ART given to each wallet (0.01 * enough for many tx)
 TX_AMOUNT      = 0.01

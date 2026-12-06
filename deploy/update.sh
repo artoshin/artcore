@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
 # Upgrade the code on the server without touching the chain.
-#   sudo /opt/artcoin/deploy/update.sh /path/to/artcoin_project_full.zip [--with-explorer]
-# Takes a backup, stops the node, replaces the code (the chain data, the virtualenv
-# and -- unless --with-explorer -- YOUR explorer page are kept), updates the
-# dependencies and starts the node again. Works for testnet and mainnet.
-#
-# The explorer page (artcoin/explorer/templates/index.html) is skipped on purpose:
-# if you run your own customised explorer, an update must not replace it with the
-# one shipped in the zip.
+#   sudo /opt/artcoin/deploy/update.sh /path/to/artcore.zip
+# Takes a backup, stops the node, replaces the code (the chain data and the virtualenv
+# are kept), updates the dependencies and starts the node again. Works for testnet and mainnet.
 set -euo pipefail
-ZIP="${1:?usage: update.sh <project zip> [--with-explorer]}"
-WITH_EXPLORER="${2:-}"
+ZIP="${1:?usage: update.sh <project zip>}"
 APP=/opt/artcoin
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 
@@ -43,7 +37,6 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 unzip -q "$ZIP" -d "$TMP"
 SRC="$TMP/project"; [ -d "$SRC" ] || SRC="$TMP"
 EXCL=(--exclude /testnet_data --exclude /data --exclude /venv)
-[ "$WITH_EXPLORER" = "--with-explorer" ] || EXCL+=(--exclude /artcoin/explorer/templates/index.html)
 rsync -a "${EXCL[@]}" "$SRC"/ "$APP"/
 chown -R artcoin:artcoin "$APP" --no-dereference
 # (M5) exact, hash-checked versions (requirements.lock), never the open ranges of requirements.txt

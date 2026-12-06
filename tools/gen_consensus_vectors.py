@@ -38,8 +38,8 @@ def parse(d):
 
 def rtx(rnd, **kw):
     words = ["", "a", "memo", "é", "😀", 'q"uote', "back\\slash", "tab\t", "nl\n", "\u2028", "\x7f", "x" * 20]
-    d = dict(sender="ART1" + "".join(rnd.choice(HEX) for _ in range(40)),
-             recipient="ART1" + "".join(rnd.choice(HEX) for _ in range(40)),
+    d = dict(sender="ART1" + "".join(rnd.choice(HEX) for _ in range(72)),
+             recipient="ART1" + "".join(rnd.choice(HEX) for _ in range(72)),
              amount=rnd.randrange(0, 10**12), fee=rnd.randrange(0, 10**6), nonce=rnd.randrange(1, 10**6),
              timestamp=rnd.randrange(1_600_000_000, 1_900_000_000), tx_type=rnd.choice(["transfer", "stake", "claim", "nft_merge"]),
              memo=rnd.choice(words) + rnd.choice(words), chain_id=rnd.choice(["", "1ca3d6ff2f35main", "é-chain"]))

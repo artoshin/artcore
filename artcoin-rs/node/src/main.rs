@@ -134,6 +134,11 @@ fn main() {
         eprintln!("parameter file has no RULES_VERSION: regenerate it with tools/export_params.py");
         std::process::exit(2);
     }
+    if ints.get("ADDRESS_VERSION").copied() != Some(artcoin_consensus::params::ADDRESS_VERSION) {
+        eprintln!("parameter file is for another address format (ADDRESS_VERSION {:?}, this binary implements {}): use a matching release",
+                  ints.get("ADDRESS_VERSION"), artcoin_consensus::params::ADDRESS_VERSION);
+        std::process::exit(2);
+    }
     let mut p = Params::from_lookup(&|k| ints.get(k).copied()).expect("params");
     p.params_hash = Params::consensus_hash(&digits);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i128;

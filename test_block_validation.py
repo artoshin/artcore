@@ -313,7 +313,7 @@ def test_reorg_to_chain_with_unbacked_claim_is_refused():
 # -- B2: tx_hash is unambiguous -----------------------------------------------
 
 def _tx(**kw):
-    base = dict(sender="ART1" + "a" * 40, recipient="ART1" + "b" * 40, amount=1,
+    base = dict(sender="ART1" + "a" * 72, recipient="ART1" + "b" * 72, amount=1,
                 fee=1, nonce=1, timestamp=1_700_000_000, tx_type="transfer",
                 memo="", chain_id="cid")
     base.update(kw)

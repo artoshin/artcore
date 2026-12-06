@@ -15,7 +15,7 @@ from artcoin.wallet.wallet import Wallet
 
 REMOTE = {"REMOTE_ADDR": "203.0.113.9"}          # not localhost
 
-PUBLIC_READ = {"/", "/network/map", "/wallet", "/artstats", "/brand/<name>", "/address/<addr>", "/attest/todo/<addr>", "/block/<int:idx>", "/chain", "/fee", "/governance", "/governance/proposals", "/holders",
+PUBLIC_READ = {"/", "/network/map", "/wallet", "/brand/<name>", "/address/<addr>", "/attest/todo/<addr>", "/block/<int:idx>", "/chain", "/fee", "/governance", "/governance/proposals", "/holders",
                "/mempool", "/mine/candidate", "/nft/<nft_id>", "/nft/license/<addr>", "/nft/merge/options/<addr>", "/nfts", "/pool/info",
                "/search", "/staker/<addr>", "/stats", "/tx/<tx_hash>", "/validator/<addr>", "/validator/requirements", "/validators", "/chainlock",
                # native assets: read-only (explorer/assets_api.py)

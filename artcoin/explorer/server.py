@@ -1,7 +1,7 @@
 """ArtCoin — Web Explorer (Flask)"""
 
 import os
-from flask import Flask, jsonify, request, render_template_string, g
+from flask import Flask, jsonify, request, g
 from flask_cors import CORS
 
 
@@ -44,23 +44,6 @@ def install_chain_lock(app: Flask, chain_ref: list) -> None:
             lk.release()
 
 
-# ── HTML template ─────────────────────────────────────────────────
-# this used to be a ~8KB HTML string EMBEDDED directly here
-# (older/simpler design -- no NFT gallery, no validators tab, no search,
-# no canvas pixel-art rendering). Meanwhile explorer/templates/index.html
-# held a much richer, actively-maintained version of the explorer that
-# was NEVER referenced anywhere in the codebase -- every fix made to that
-# file (the PoAW grid/hash-drift fix, the Governance card, the esc()
-# XSS-escaping helper) was silently applied to a file nothing ever
-# served. Load the real template from disk so there is exactly one copy.
-_TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "templates", "index.html")
-
-def _load_html() -> str:
-    with open(_TEMPLATE_PATH, encoding="utf-8") as f:
-        return f.read()
-
-
 # ── REST endpoints ────────────────────────────────────────────────
 
 def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
@@ -70,7 +53,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
     """
     app = Flask(__name__)
     app.config["JSON_SORT_KEYS"] = False
-    # CORS: lets the explorer HTML call the API from a different origin
+    # CORS: lets explorers and wallets on other origins read the API
     CORS(app, resources={r"/api/*": {"origins": "*"},
                          r"/stats": {"origins": "*"},
                          r"/chain": {"origins": "*"},
@@ -104,7 +87,9 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
 
     @app.route("/")
     def index():
-        return render_template_string(_load_html())
+        """A short description of this node's API. The block explorer and the website are not part of this repository."""
+        return jsonify({"name": "ArtCoin node", "testnet": bool(chain_ref[0].testnet), "height": len(chain_ref[0].chain) - 1,
+                        "wallet": "/wallet", "stats": "/stats", "chain": "/chain", "fee": "/fee"})
 
     _BRAND_FILES = {"logo.svg": "image/svg+xml", "logo.png": "image/png", "logo-128.png": "image/png", "logo-256.png": "image/png",
                     "favicon.png": "image/png", "favicon.ico": "image/x-icon"}
@@ -127,21 +112,6 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         return Response(body, mimetype="text/html", headers={
             "Content-Security-Policy": WALLET_CSP, "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"})
-
-    # ArtStats: the analytics explorer (templates/artstats.html). Served by the node it reads from, so the default API is this very origin
-    # (connect-src 'self'); opened from a file or another host it uses `?api=http://HOST:PORT` and its own page rules.
-    ARTSTATS_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; "
-                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-
-    @app.route("/artstats")
-    def artstats():
-        import os
-        from flask import Response
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "artstats.html")
-        with open(path, "rb") as f:
-            body = f.read()
-        return Response(body, mimetype="text/html", headers={"Content-Security-Policy": ARTSTATS_CSP, "X-Frame-Options": "DENY",
-                                                             "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})
 
     @app.route("/brand/<name>")
     def brand_asset(name):

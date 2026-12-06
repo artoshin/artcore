@@ -17,7 +17,7 @@ def pk(tmp_path_factory):
     B.build(str(out))
     ver = B.version()
     dirs = {}
-    for kind in ("miner", "validator", "node", "wallet", "explorer"):
+    for kind in ("miner", "validator", "node", "wallet"):
         z = out / f"artcoin-{kind}-{ver}.zip"
         assert z.exists(), kind
         zipfile.ZipFile(z).extractall(out / "x")
@@ -58,14 +58,14 @@ def test_node_package_has_the_node_and_the_attester_but_nothing_else(pk):
     assert r.returncode == 0 and "create" in r.stdout, r.stderr
 
 
-def test_wallet_and_explorer_are_static_files(pk):
+def test_wallet_is_a_static_file(pk):
     assert names(pk["wallet"]) == ["LICENSE", "README.md", "wallet.html"]
-    assert "index.html" in names(pk["explorer"]) and "artcoin-explorer-live.html" in names(pk["explorer"])
+    assert not list(pk["out"].glob("artcoin-explorer-*.zip"))
 
 
 def test_checksums_cover_every_zip(pk):
     sums = open(os.path.join(pk["out"], "SHA256SUMS")).read().split("\n")
-    assert len([x for x in sums if x]) == 7     # 6 packages + the full source
+    assert len([x for x in sums if x]) == 6     # 5 packages + the full source
 
 
 def test_extension_and_full_source_are_built(pk):

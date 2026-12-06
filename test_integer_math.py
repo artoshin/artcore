@@ -12,7 +12,7 @@ H = 100_000      # a height at which every validator below is active
 
 
 def _a(i):                       # a syntactic address is enough for the registry
-    return f"ART1{i:040x}"
+    return f"ART1{i:072x}"
 
 
 def _reg(specs, seed=None):

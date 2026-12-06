@@ -4,8 +4,18 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
-Consensus parameters change (new `CHAINLOCK_DEPTH`, so the parameter hash changes): upgrade every node, seeds included, at the
-same time. Block validity, the state hash and both chain ids are unchanged, so existing chains continue without a restart.
+Consensus changes: a new address format and new consensus parameters (`ADDRESS_VERSION`, `CHAINLOCK_DEPTH`), so the parameter
+hash changes. Every address and wallet made with v1.0 is invalid, and a testnet made with v1.0 must be restarted with new
+wallets. Both chain ids are unchanged. Upgrade every node, seeds included, at the same time.
+
+- **Address v1 (256-bit, with a rescue key).** An address is now `ART1` + SHA-256 of the 64-byte ECDSA public key and a
+  32-byte commitment to a hash-based one-time rescue key (LM-OTS, RFC 8554), plus a 4-byte checksum: 76 characters instead
+  of 48. The rescue key comes from the seed phrase; if ECDSA is ever broken, a later fork can let each owner move the balance
+  once with it. Transactions carry the 96-byte spend key in `public_key`. Python, Rust, the web wallet and the browser
+  extension agree on shared vectors. Details: `docs/29-address-v1.md`.
+  - Restore wallets from the seed phrase or the wallet file. A bare private key gets an address without a rescue key unless
+    its rescue commitment is given too.
+  - Wallets refuse to open a stored record in the v1.0 format; import it again from the seed phrase.
 
 - **ChainLocks (fork choice).** Fixes a permanent split seen on the public testnet: a validator holding 99 % of the lock weight
   locked its own node's block during an ordinary mining race, and that node refused the heavier chain from then on.
@@ -13,6 +23,8 @@ same time. Block validity, the state hash and both chain ids are unchanged, so e
   - Only attestations included in blocks count, and only for blocks at least 6 blocks below the tip (`CHAINLOCK_DEPTH`).
   - A valid competing branch that carries a lock is followed even if it has less work, so split halves re-join.
   - `GET /chainlock` also reports `depth`. Details: `docs/27-chainlocks.md` section 9.
+- **Repository:** the block explorer pages, ArtStats and the website are no longer part of this repository. The node's `/`
+  returns a short JSON description of its API; the REST API and the web wallet at `/wallet` are unchanged.
 - **Mainnet launch time** set to 2027-01-03 18:15:05 UTC (`LAUNCH_TIMESTAMP`); the genesis memo is still to be finalised.
 - **Miner:** refuses to create a wallet when the `mnemonic` package is missing (it used to write a wallet without a 12-word
   recovery phrase and then crash).

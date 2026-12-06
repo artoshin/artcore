@@ -9,8 +9,10 @@ n=0; for(const w of cases.wallets){
   if(m.entropyToMnemonic(w.entropy)!==w.seed) bad('entropyToMnemonic',w.seed);
   if(m.mnemonicToEntropy(w.seed)!==w.entropy) bad('mnemonicToEntropy',w.seed);
   const priv=m.privFromEntropy(w.entropy); if(priv!==w.priv) bad('priv',w.seed);
-  const pub=m.pubKeyFromPriv(priv); if(pub!==w.pub) bad('pub',w.seed);
-  if(m.deriveAddress(pub)!==w.addr) bad('addr',w.seed);
+  const pub=m.pubKeyFromPriv(priv); if(pub!==w.pub.slice(0,128)) bad('pub',w.seed);
+  const rc=m.rescueCommitment(w.entropy,0); if(rc!==w.pub.slice(128)) bad('rescueCommitment',w.seed);
+  if(m.deriveAddress(pub+rc)!==w.addr) bad('addr',w.seed);
+  let short=false; try{ m.deriveAddress(pub); }catch(e){ short=true; } if(!short) bad('64-byte key accepted',w.seed);
   const msg=m.txHash({sender:w.addr,recipient:'0'.repeat(64),amount:1,fee:3400,nonce:1,timestamp:1,tx_type:'transfer',memo:'',chain_id:'cid'});
   out.sigs.push({pub,msg,sig:m.signMessage(priv,msg)}); n++; }
 out.ok.wallets=n;
@@ -23,6 +25,9 @@ let flipped=0, detected=0;                     // checksum detects a changed wor
 for(const w of cases.wallets){ const ws=w.seed.split(' '); const alt=ws.slice(); alt[3]=(alt[3]==='abandon')?'zoo':'abandon';
   flipped++; try{ m.mnemonicToEntropy(alt.join(' ')); }catch(e){ detected++; } }
 out.ok.seed_typo_detected=detected+'/'+flipped+' (BIP39 checksum is 4 bits: ~15/16 expected)';
+n=0; for(const c of cases.rescue){ if(m.rescueCommitment(c.entropy,c.account)!==c.commitment) bad('rescueCommitment',c.account); n++; }
+out.ok.rescue=n;
+if(m.deriveAddress(m.pubKeyFromPriv('11'.repeat(32))+m.NO_RESCUE_HEX).length!==76) bad('address length','76');
 n=0; for(const c of cases.addr){ if(m.isValidAddress(c.a)!==c.valid) bad('isValidAddress',c.a.slice(0,30)+' want '+c.valid); n++; }
 out.ok.addr=n;
 n=0; for(const c of cases.grids){ if(JSON.stringify(m.hashToGrid(c.h))!==JSON.stringify(c.grid)) bad('hashToGrid',c.h.slice(0,16)); n++; }

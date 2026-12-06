@@ -176,6 +176,8 @@ impl Params {
 
 /// The consensus rules this binary implements. A parameter file written for another rule set (`C.RULES_VERSION`) is refused.
 pub const RULES_VERSION: i128 = 5;
+/// address format this binary implements (`C.ADDRESS_VERSION`, docs/29-address-v1.md)
+pub const ADDRESS_VERSION: i128 = 1;
 
 /// Node-local policy keys: not part of the consensus hash (Python `consensus_params.LOCAL_ONLY`).
 const LOCAL_ONLY: [&str; 13] = [

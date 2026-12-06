@@ -22,7 +22,7 @@ jobs:
         run: |
           python tools/build_packages.py --out dist
           cd dist
-          rm -f artcoin-explorer-*.zip artcoin-validator-*.zip artcoin-wallet-v*.zip artcore-*.zip
+          rm -f artcoin-validator-*.zip artcoin-wallet-v*.zip artcore-*.zip
           cp ../docs/whitepaper/artcoin.pdf .
           sha256sum artcoin-node-*.zip artcoin-miner-*.zip artcoin-wallet-extension-*.zip > SHA256SUMS
       - uses: actions/upload-artifact@v4

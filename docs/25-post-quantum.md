@@ -9,7 +9,7 @@ be ready later. Dates and qubit estimates change; re-check them before relying o
 | Component | Primitive | Quantum attack | Exposure |
 |---|---|---|---|
 | Transaction signatures | ECDSA / secp256k1 | Shor: private key from public key | Public key is revealed by the first spend (`tx.public_key`) |
-| Address (ART1) | RIPEMD160(SHA256(pk))[:16] + 4-byte checksum | Grover on a 128-bit hash | Low (see §3.2) |
+| Address (ART1) | SHA-256(tag ‖ ecdsa_pk ‖ rescue commitment) + 4-byte checksum | Grover on a 256-bit hash | Low (see §3.2, docs/29-address-v1.md) |
 | Shield pool (`shield_deposit`/`withdraw`) | secp256k1 notes, LSAG ring signatures | Shor | **High.** Note keys are public on chain from the deposit; unspent notes can be stolen, past withdrawals de-anonymised |
 | Stealth addresses | secp256k1 ECDH | Shor | **High.** The meta-address (A, B) is public by design; every payment to it can be found and spent |
 | P2P authentication | secp256k1 | Shor | Low: handshake impersonation only, traffic is not encrypted so nothing secret leaks |
@@ -52,14 +52,14 @@ Adding a scheme later is: a new entry in `_SCHEMES` (Python) and `scheme.rs` (Ru
 `is_valid_address` accepting it from the activation height. That is a hard fork with a fixed activation height; the payload
 format does not change.
 
-### 3.2 Address hash length — ART1 stays at 128 bits; ART2 uses a full 256-bit hash
-* ART1 has no scripts and no multi-party addresses. Attacking a given address needs a second preimage: 2^128 classical,
-  about 2^64 Grover iterations that cannot be parallelised well. A *collision* (2^64 classical) only helps an attacker when
-  two parties build one address together, which ART1 does not support.
-* Changing ART1 now would change every address, golden chain, wallet and explorer, and the chain id, for a risk that the
-  migration to ART2 removes anyway. **Decision: keep ART1; define ART2 as `"ART2" + hex(SHA-256("artcoin-addr-v2" || scheme_id || pk))` (32 bytes) + 4-byte checksum.**
-  Revisit only if a feature with multi-party addresses (multisig, escrow scripts) is ever added to ART1.
-  This is a policy decision: if you prefer to widen ART1 before genesis, do it now, together with regenerating all vectors.
+### 3.2 Address hash length and rescue key — CHANGED in v1.01 (address v1)
+ART1 is now `"ART1" + hex(SHA-256("artcoin-addr-v1" || ecdsa_pk || rescue_commitment))` + 4-byte checksum, 76 characters.
+The earlier draft kept a 128-bit ART1 hash and left the wider hash to ART2; that was reversed before mainnet:
+* the hash is 256 bits, so a second-preimage attack on an address needs about 2^128 Grover iterations;
+* every seed-derived address also commits to a hash-based one-time rescue key (LM-OTS, RFC 8554). If ECDSA is broken, a later
+  fork can switch ECDSA off and let each owner move the balance once with the rescue key, without anyone having had to move
+  coins to a new address type first.
+Full specification: `docs/29-address-v1.md`. `ART2` stays reserved for a future signature scheme (§3.1).
 
 ### 3.3 Private-custody caps — CHANGED  (consensus rules v4)
 

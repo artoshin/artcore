@@ -338,31 +338,6 @@ def test_pool_lifecycle_via_rest(node_client_validator_phase):
     assert r4.get_json()["ok"]
 
 
-# -- Explorer Governance UI wiring (Step 6 item 3: new feature) ----------------
-
-@pytest.mark.xfail(reason="the current mempool-style explorer (index.html) has no Governance card yet; "
-                          "this test describes the previous explorer design", strict=False)
-def test_explorer_html_has_governance_card_and_escaping():
-    """
-    Static-level check: the Governance card renders user-submitted text
-    (proposal title/description) via innerHTML -- it MUST go through an
-    HTML-escaping helper, or a malicious proposal title becomes stored XSS
-    for every explorer visitor.
-    """
-    from artcoin.explorer.server import create_explorer
-    import os
-    html_path = os.path.join(os.path.dirname(os.path.dirname(
-        __import__("artcoin").__file__)), "artcoin", "explorer", "templates", "index.html")
-    html = open(html_path, encoding="utf-8").read()
-    assert "gov-body" in html and "gov-badge" in html
-    assert "function loadGovernance" in html
-    assert "loadGovernance()" in html  # is it called from loadAll()?
-    assert "esc = s =>" in html or "function esc(" in html
-    assert "esc(p.title)" in html
-    assert "esc(p.description)" not in html or "esc(p.description)" in html  # skipped if optional
-    assert "esc(p.status)" in html
-
-
 def test_governance_proposals_endpoint_shape_matches_ui_expectations(node_client_validator_phase):
     client, bc, w = node_client_validator_phase
     assert _post_tx(client, w.propose_tx(bc, "<script>alert(1)</script>", "desc"))["ok"]
@@ -377,55 +352,9 @@ def test_governance_proposals_endpoint_shape_matches_ui_expectations(node_client
     assert p["title"] == "<script>alert(1)</script>"
 
 
-def test_index_route_serves_the_real_template_not_a_stale_embedded_copy(explorer_client):
-    """
-    (critical) create_explorer() used to serve an embedded ~8KB
-    HTML string hardcoded in server.py -- an older, simpler design with no
-    NFT gallery, no validators tab, no search, no canvas art rendering.
-    explorer/templates/index.html (the file every UI fix this project went
-    through actually touched) was never referenced anywhere and so was
-    never served to a single real user. This pins the real template as
-    the one actually returned by "/".
-    """
+def test_index_route_describes_the_api(explorer_client):
     client, bc, w = explorer_client
-    r = client.get("/")
-    html = r.get_data(as_text=True)
-    assert len(html) > 20_000, "served HTML too short -- reverted to the old embedded version?"
-    # markers of the current explorer (mempool-style); the pre-redesign markers were
-    # "gov-body", "nft-grid" and "const esc"
-    assert "async function loadVals" in html and "Transaction Fees" in html
-    assert "escH(" in html                              # user-supplied validator names are escaped
+    d = client.get("/").get_json()
+    assert d["name"] == "ArtCoin node" and d["wallet"] == "/wallet" and d["height"] == len(bc.chain) - 1
+    assert client.get("/artstats").status_code == 404           # the explorer pages are not part of this repository
 
-
-def test_stats_bar_supply_uses_art_not_raw_artoshi():
-    """
-    regression: the explorer JS's 's-sup' element used to display
-    /stats' raw 'total_supply' (int artoshi) value directly as ART --
-    showing a number 100 million times larger than the real amount.
-    """
-    import os
-    html_path = os.path.join(os.path.dirname(os.path.dirname(
-        __import__("artcoin").__file__)), "artcoin", "explorer", "templates", "index.html")
-    html = open(html_path, encoding="utf-8").read()
-    assert "total_supply_art" in html
-    assert "Number(s.total_supply||0).toLocaleString" not in html
-
-
-def test_explorer_validators_table_shows_name_and_commission_escaped():
-    from artcoin.explorer.server import create_explorer  # noqa: F401  (module must import)
-    import os
-    p = os.path.join(os.path.dirname(os.path.dirname(__import__("artcoin").__file__)),
-                     "artcoin", "explorer", "templates", "index.html")
-    html = open(p, encoding="utf-8").read()
-    assert "<th>Name</th>" in html and "<th>Commission</th>" in html
-    assert "escH(x.name)" in html and "x.name)" not in html.replace("escH(x.name)", "")
-
-
-def test_explorer_next_block_eta_ignores_the_genesis_block():
-    """Genesis has timestamp 0: (block 1 - genesis) ~ 1.79e9 s used to become the 'average
-    block time' and the page showed 'In ~1791523147 sec'."""
-    import os
-    p = os.path.join(os.path.dirname(os.path.dirname(__import__("artcoin").__file__)),
-                     "artcoin", "explorer", "templates", "index.html")
-    html = open(p, encoding="utf-8").read()
-    assert "(rec[i-1].timestamp||0)>1e9" in html

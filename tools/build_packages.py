@@ -7,10 +7,9 @@ Each package is self-contained: someone who only mines downloads the miner and n
 
   artcoin-miner-<ver>.zip      one file (miner.py): mines against any node over its REST API.   pip: requests ecdsa mnemonic
   artcoin-validator-<ver>.zip  one file (validator.py): register / stake / unstake / claim / rewards over REST.
-  artcoin-node-<ver>.zip       the full node: validates and stores the chain, P2P, REST API, explorer, and the attester
+  artcoin-node-<ver>.zip       the full node: validates and stores the chain, P2P, REST API, web wallet and the attester
                                (run it with --attest-wallet to attest blocks as a validator node). Also token_deploy.
   artcoin-wallet-<ver>.zip     wallet.html: the browser wallet (signs locally, talks to a node).
-  artcoin-explorer-<ver>.zip   the static explorer pages (point them at any node).
   artcoin-wallet-extension-<ver>.zip  the Chrome extension (built from the web wallet; load unpacked).
   artcore-<ver>.zip            the complete source tree (git archive of HEAD).
   SHA256SUMS                   checksums of the files above.
@@ -87,7 +86,6 @@ def build(out):
     add("node", node)
 
     add("wallet", [("wallet/artcoin-wallet.html", "wallet.html"), ("wallet/README.md", "README.md")] + lic)
-    add("explorer", [(p, os.path.relpath(p, "explorer_static")) for p in tree("explorer_static")] + lic)
 
     # the browser extension, built from the web wallet by apps/wallet-extension/make.sh
     import subprocess, shutil

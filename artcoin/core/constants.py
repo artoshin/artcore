@@ -37,6 +37,8 @@ LAUNCH_WINDOW       = 6 * 3600
 # Integer that names the consensus RULES the code implements. Bump it whenever a change to the code (not to a constant) changes what
 # is valid. It is part of the parameter hash (core/consensus_params.py), so nodes on different rule sets refuse each other instead
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
+ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
+                                 #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
 RULES_VERSION       = 5          # feature-switch governance (docs/28-governance.md): shield / private staking switched on by vote,
                                  #     earliest block 210,000; native assets at block 105,000. v4: ChainLocks + equivocation slashing, separate shield / staking custody caps counting rewards,
                                  #     shield + private staking from SHIELD/SPOOL_ACTIVATION_HEIGHT (docs/27-chainlocks.md); ring = min(16, notes)
