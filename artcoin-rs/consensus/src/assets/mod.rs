@@ -24,6 +24,7 @@ macro_rules! bad {
 pub mod amm;
 pub mod cap;
 pub mod market;
+pub mod names;
 pub mod orderbook;
 pub mod shield;
 pub mod spool;
@@ -66,9 +67,17 @@ pub const MAX_BATCH_ITEMS: usize = 100;
 pub const MAX_BATCH_MEMO: usize = 32_768;
 /// most items one public_mint may take (`C.MAX_MINT_PER_TX`)
 pub const MAX_MINT_PER_TX: i128 = 20;
+pub const ARTNAME_MIN_LEN: usize = 3;
+pub const ARTNAME_MAX_LEN: usize = 32;
+pub const ARTNAME_YEAR_BLOCKS: i128 = 52_560;
+pub const ARTNAME_GRACE_BLOCKS: i128 = 12_960;
+pub const ARTNAME_MAX_YEARS: i128 = 10;
+pub const ARTNAME_PRICE_3: i128 = 100 * ARTOSHI;
+pub const ARTNAME_PRICE_4: i128 = 25 * ARTOSHI;
+pub const ARTNAME_PRICE_5: i128 = 5 * ARTOSHI;
 
 /// Every asset action type (`models.ASSET_ACTION_TYPES`).
-pub const ASSET_TYPES: [&str; 31] = [
+pub const ASSET_TYPES: [&str; 35] = [
     "shield_deposit", "shield_withdraw",
     "spool_deposit", "spool_withdraw", "spool_transfer",
     "token_create", "token_transfer", "token_mint", "token_burn",
@@ -78,6 +87,7 @@ pub const ASSET_TYPES: [&str; 31] = [
     "order_place", "order_cancel",
     "pool_create", "pool_add", "pool_remove", "pool_swap",
     "collection_sale", "public_mint", "item_mint_batch", "item_transfer_batch", "token_multisend",
+    "name_register", "name_renew", "name_transfer", "name_set_primary",
 ];
 
 /// The batch actions (`models.BATCH_ACTION_TYPES`): they may carry a memo of up to `MAX_BATCH_MEMO` characters.
@@ -190,6 +200,16 @@ pub struct Listing {
     pub qty: i128,
     /// the ArtNFT for sale (kind "artnft"); "" for items and token lots
     pub nft: String,
+    /// the ArtName for sale (kind "name"); "" otherwise
+    pub name: String,
+}
+
+/// An ArtName (rules v8): `names[name]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    pub owner: String,
+    pub expires: i128,
+    pub created: i128,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +217,8 @@ pub struct Auction {
     pub seller: String,
     /// the ArtNFT auctioned ("" for a collection item: then collection + token name it)
     pub nft: String,
+    /// the ArtName auctioned ("" otherwise)
+    pub name: String,
     pub collection: String,
     pub token: i128,
     pub reserve: i128,
@@ -248,6 +270,10 @@ pub struct AssetState {
     pub spool: BTreeMap<String, shield::Val>,
     /// "collection:holder" -> items that address took through public_mint; left out of `view()` while empty
     pub pmints: BTreeMap<String, i128>,
+    /// ArtNames (rules v8); left out of `view()` while empty
+    pub names: BTreeMap<String, Name>,
+    /// address -> its primary ArtName; left out of `view()` while empty
+    pub primary: BTreeMap<String, String>,
     /// ART held by auctions (bids), buy orders (locks) and pools (ART side); not part of the UTXO set
     pub custody_art: i128,
 }
@@ -327,11 +353,13 @@ impl AssetState {
         let listings = self.listings.iter().map(|(k, l)| {
             let mut m: BTreeMap<String, Json> = BTreeMap::new();
             m.insert("seller".into(), s(&l.seller));
-            m.insert("kind".into(), s(if !l.nft.is_empty() { "artnft" } else if l.is_item { "item" } else { "token" }));
+            m.insert("kind".into(), s(if !l.name.is_empty() { "name" } else if !l.nft.is_empty() { "artnft" } else if l.is_item { "item" } else { "token" }));
             m.insert("price".into(), Json::Int(l.price));
             m.insert("expires".into(), Json::Int(l.expires));
             m.insert("created".into(), Json::Int(l.created));
-            if !l.nft.is_empty() {
+            if !l.name.is_empty() {
+                m.insert("name".into(), s(&l.name));
+            } else if !l.nft.is_empty() {
                 m.insert("nft".into(), s(&l.nft));
             } else if l.is_item {
                 m.insert("collection".into(), s(&l.collection));
@@ -349,7 +377,9 @@ impl AssetState {
                 ("bidder", s(&a.bidder)), ("bid", Json::Int(a.bid)), ("created", Json::Int(a.created)),
             ]);
             if let Json::Obj(m) = &mut o {
-                if a.nft.is_empty() {
+                if !a.name.is_empty() {
+                    m.insert("name".into(), s(&a.name));
+                } else if a.nft.is_empty() {
                     m.insert("collection".into(), s(&a.collection));
                     m.insert("token".into(), Json::Int(a.token));
                 } else {
@@ -385,6 +415,18 @@ impl AssetState {
         if !self.pmints.is_empty() {
             if let Json::Obj(m) = &mut v {
                 m.insert("pmints".into(), Json::Obj(self.pmints.iter().map(|(k, x)| (k.clone(), Json::Int(*x))).collect()));
+            }
+        }
+        if !self.names.is_empty() {
+            if let Json::Obj(m) = &mut v {
+                m.insert("names".into(), Json::Obj(self.names.iter().map(|(k, x)| (k.clone(), Json::obj([
+                    ("owner", s(&x.owner)), ("expires", Json::Int(x.expires)), ("created", Json::Int(x.created)),
+                ]))).collect()));
+            }
+        }
+        if !self.primary.is_empty() {
+            if let Json::Obj(m) = &mut v {
+                m.insert("primary".into(), Json::Obj(self.primary.iter().map(|(k, x)| (k.clone(), s(x))).collect()));
             }
         }
         for (name, table) in [("shield", &self.shield), ("spool", &self.spool)] {
@@ -461,13 +503,14 @@ impl AssetState {
         }
         for (k, v) in obj(m, "listings")? {
             let r = rec(v)?;
-            let (is_item, is_nft) = match st(r, "kind")?.as_str() {
-                "item" => (true, false),
-                "token" => (false, false),
-                "artnft" => (false, true),
+            let (is_item, is_nft, is_name) = match st(r, "kind")?.as_str() {
+                "item" => (true, false, false),
+                "token" => (false, false, false),
+                "artnft" => (false, true, false),
+                "name" => (false, false, true),
                 _ => return Err("snapshot: assets listing kind".into()),
             };
-            let lot = !is_item && !is_nft;
+            let lot = !is_item && !is_nft && !is_name;
             a.listings.insert(k.clone(), Listing {
                 seller: st(r, "seller")?, is_item, price: n(r, "price")?, expires: n(r, "expires")?,
                 created: n(r, "created")?,
@@ -476,16 +519,20 @@ impl AssetState {
                 asset: if lot { st(r, "asset")? } else { String::new() },
                 qty: if lot { n(r, "qty")? } else { 0 },
                 nft: if is_nft { st(r, "nft")? } else { String::new() },
+                name: if is_name { st(r, "name")? } else { String::new() },
             });
         }
         for (k, v) in obj(m, "auctions")? {
             let r = rec(v)?;
             let is_nft = r.contains_key("nft");
+            let is_name = r.contains_key("name");
+            let other = is_nft || is_name;
             a.auctions.insert(k.clone(), Auction {
                 seller: st(r, "seller")?,
                 nft: if is_nft { st(r, "nft")? } else { String::new() },
-                collection: if is_nft { String::new() } else { st(r, "collection")? },
-                token: if is_nft { 0 } else { n(r, "token")? },
+                name: if is_name { st(r, "name")? } else { String::new() },
+                collection: if other { String::new() } else { st(r, "collection")? },
+                token: if other { 0 } else { n(r, "token")? },
                 reserve: n(r, "reserve")?, end: n(r, "end")?, inc: n(r, "inc")?, bidder: st(r, "bidder")?,
                 bid: n(r, "bid")?, created: n(r, "created")?,
             });
@@ -522,6 +569,17 @@ impl AssetState {
                 }
             }
         }
+        if let Some(nv) = m.get("names") {
+            for (k, v) in nv.as_obj().ok_or("snapshot: assets names is not an object")? {
+                let r = rec(v)?;
+                a.names.insert(k.clone(), Name { owner: st(r, "owner")?, expires: n(r, "expires")?, created: n(r, "created")? });
+            }
+        }
+        if let Some(pv) = m.get("primary") {
+            for (k, v) in pv.as_obj().ok_or("snapshot: assets primary is not an object")? {
+                a.primary.insert(k.clone(), v.as_str().ok_or("snapshot: assets primary value is not text")?.to_string());
+            }
+        }
         if let Some(pv) = m.get("pmints") {
             for (k, v) in pv.as_obj().ok_or("snapshot: assets pmints is not an object")? {
                 a.pmints.insert(k.clone(), v.as_int().ok_or("snapshot: assets pmints value is not an integer")?);
@@ -556,6 +614,14 @@ impl AssetState {
         spool::check_invariants(self, &mut errs);
         if art != self.custody_art {
             errs.push(format!("custody_art {} != recomputed {art}", self.custody_art));
+        }
+        for (n, rec) in &self.names {
+            if let Some(rid) = rec.owner.strip_prefix(CUSTODY_PREFIX) {
+                let held = self.listings.get(rid).map_or(false, |l| &l.name == n) || self.auctions.get(rid).map_or(false, |a| &a.name == n);
+                if !held {
+                    errs.push(format!("name {n}: custody record {rid} does not hold it"));
+                }
+            }
         }
         errs
     }
@@ -1292,6 +1358,7 @@ pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>
         "collection_create" => COLLECTION_CREATE_FEE,
         "item_mint" | "item_mint_batch" => ITEM_MINT_FEE,
         "public_mint" => return public_mint_amount(st, d),
+        "name_register" | "name_renew" => return names::name_amount(d),
         "shield_deposit" => return shield::deposit_amount(d),
         "spool_deposit" => return spool::deposit_amount(st, d),
         "listing_buy" => return market::buy_amount(st, d),
@@ -1338,6 +1405,10 @@ pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
         "item_mint_batch" => item_mint_batch(st, tx, d),
         "item_transfer_batch" => item_transfer_batch(st, tx, d),
         "token_multisend" => token_multisend(st, tx, d),
+        "name_register" => names::name_register(st, tx, d, out),
+        "name_renew" => names::name_renew(st, tx, d, out),
+        "name_transfer" => names::name_transfer(st, tx, d),
+        "name_set_primary" => names::name_set_primary(st, tx, d),
         _ => bad!(format!("Unknown action {t:?}")),
     }
 }

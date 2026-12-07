@@ -327,6 +327,13 @@ def cmd_send(wallet_path, passphrase, to_addr, amount, fee, memo, testnet=False,
         print(f"{RD}Cannot read the node at {base} ({info.get('error', st)}). "
               f"Is the node running? Use --node http://host:port{RS}"); return
 
+    if to_addr.strip().lower().endswith(".art"):          # an ArtName (rules v8): pay the address it points to now
+        name = to_addr.strip().lower()
+        st, r = _http_json("GET", f"{base}/name/resolve/{name[:-4]}")
+        if st != 200 or not r.get("address"):
+            print(f"{RD}{name} does not point to an address (free, expired or for sale){RS}"); return
+        print(f"  Name    : {name}")
+        to_addr = r["address"]
     print(f"  From    : {w.address}")
     print(f"  To      : {to_addr}")
     print(f"  Current balance: {artoshi_to_str(info.get('balance', 0))} ART\n")

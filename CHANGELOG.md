@@ -4,6 +4,19 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Consensus changes (rules version 8): ArtNames.
+
+- **ArtNames (`name_register`, `name_renew`, `name_transfer`, `name_set_primary`).** Names such as `madman.art`
+  (3–32 characters a-z 0-9 -) rented for 1–10 years; the yearly price is 100 / 25 / 5 ART for 3 / 4 / 5+ characters and
+  goes to the validator pool. Anybody may renew; after expiry the owner has a 90-day grace period, then the name is free.
+  An owner may choose a primary name for its address. Names are sold through native listings (`kind` "name") and
+  auctions (`name`), held in custody while for sale. New consensus constants `ARTNAME_*`; the parameter hash changes.
+- REST: `GET /name/<name>`, `/name/resolve/<name>`, `/names?owner=`, `/name/primary/<addr>`; `GET /address/<addr>`
+  reports `primary_name`. The web wallet and `cli.py send` pay to `name.art`; the asset command line has `name`, `names`,
+  `name-register`, `name-renew`, `name-transfer`, `name-primary`, `list-name`, `auction-name`, and token / item transfers
+  accept a name. Buying and managing names is left to a separate name app; the wallet and explorer have no name shop.
+- Python and Rust agree on the extended golden chain (59 blocks, 67 invalid variants).
+
 Consensus changes (rules version 7): ArtNFTs from mining can be sold through native fixed-price listings and auctions.
 
 - **ArtNFT listings and auctions.** `listing_create` takes `kind` "artnft" with `nft` and `price` (optional `expires`);

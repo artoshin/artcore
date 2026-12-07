@@ -18,9 +18,10 @@ Batch files (mint-batch, transfer-batch, multisend): one entry per line, fields 
 Up to 100 entries go into one transaction; a longer file is sent as several transactions in a row.
 
 Read commands (no wallet needed): info, tokens, token, balance, collections, collection, items, listings, auctions,
-book, pools, pool, quote.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
+book, pools, pool, quote, name, names.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
 item-mint, item-transfer, item-burn, list-item, list-token, listing-cancel, buy, auction-create, bid, settle,
-auction-cancel, list-nft, auction-nft, order, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
+auction-cancel, list-nft, auction-nft, name-register, name-renew, name-transfer, name-primary, list-name, auction-name,
+order, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
 mint-batch, transfer-batch, multisend.
 """
 import argparse
@@ -150,6 +151,21 @@ def _order_lock(c: Client, asset, side, price, qty) -> int:
     return -(-(qty * price) // 10 ** dec) + int(c.params["MAX_FILLS_PER_ORDER"])
 
 
+def _nm(s: str) -> str:
+    """An ArtName as the chain stores it: lower case, without ".art"."""
+    s = s.strip().lower()
+    return s[:-4] if s.endswith(".art") else s
+
+
+def resolve_to(c, to: str) -> str:
+    """An address, or an ArtName ("madman.art") resolved to the address it points to now."""
+    if to.lower().endswith(".art"):
+        addr = c.get(f"/name/resolve/{_nm(to)}")["address"]
+        print(f"{to} -> {addr}")
+        return addr
+    return to
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="assets_cli", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--node", default=os.environ.get("ARTCOIN_NODE", "http://localhost:5001"))
@@ -217,6 +233,19 @@ def build_parser():
     ln.add_argument("--expires", type=int, default=0)
     an = cmd("auction-nft", "nft", "reserve", "duration")
     an.add_argument("--increment-bps", type=int, default=500)
+    # ArtNames (rules v8): NAME with or without ".art"
+    cmd("name", "name")
+    cmd("names", owner={"default": ""}, limit={"type": int, "default": 50})
+    cmd("name-register", "name", "years")
+    cmd("name-renew", "name", "years")
+    cmd("name-transfer", "name", "to")
+    np_ = sub.add_parser("name-primary")
+    np_.add_argument("name", nargs="?", default="")
+    np_.add_argument("--clear", action="store_true", help="remove the primary name")
+    lnm = cmd("list-name", "name", "price")
+    lnm.add_argument("--expires", type=int, required=True, help="block height; must be before the name expires")
+    anm = cmd("auction-name", "name", "reserve", "duration")
+    anm.add_argument("--increment-bps", type=int, default=500)
     cmd("bid", "auction", "amount")
     cmd("settle", "auction")
     cmd("auction-cancel", "auction")
@@ -290,6 +319,14 @@ def run(a) -> int:
             print(f"{t['id']}  {t['symbol']:<8} {t['name']:<24} supply {fmt_units(t['supply'], t['decimals'])}  dec {t['decimals']}")
     elif n == "token":
         print(json.dumps(c.token(a.asset), indent=2))
+    elif n == "name":
+        print(json.dumps(c.get(f"/name/{_nm(a.name)}"), indent=2))
+    elif n == "names":
+        r = c.get(f"/names?limit={a.limit}" + (f"&owner={a.owner}" if a.owner else ""))
+        for x in r["names"]:
+            print(f"{x['display']:<36} {x['status']:<9} expires {x['expires']:<9} {x['owner']}")
+        if a.owner:
+            print(f"primary: {r.get('primary') or '-'}")
     elif n == "balance":
         r = c.get(f"/assets/address/{a.address}")
         for t in r["tokens"]:
@@ -349,7 +386,7 @@ def run(a) -> int:
         return c.tx("token_create", p, c.params["TOKEN_CREATE_FEE"])
     elif n in ("token-transfer", "token-mint"):
         key = n.replace("-", "_")
-        return c.tx(key, {"asset": a.asset, "to": a.to, "amount": _units(c, a)})
+        return c.tx(key, {"asset": a.asset, "to": resolve_to(c, a.to), "amount": _units(c, a)})
     elif n == "token-burn":
         return c.tx("token_burn", {"asset": a.asset, "amount": _units(c, a)})
     elif n == "collection-create":
@@ -371,7 +408,7 @@ def run(a) -> int:
             p["sha256"] = a.sha256
         return c.tx("item_mint", p, c.params["ITEM_MINT_FEE"])
     elif n == "item-transfer":
-        return c.tx("item_transfer", {"collection": a.collection, "token": int(a.token), "to": a.to})
+        return c.tx("item_transfer", {"collection": a.collection, "token": int(a.token), "to": resolve_to(c, a.to)})
     elif n == "item-burn":
         return c.tx("item_burn", {"collection": a.collection, "token": int(a.token)})
     elif n == "list-item":
@@ -400,6 +437,19 @@ def run(a) -> int:
         return c.tx("listing_create", p)
     elif n == "auction-nft":
         return c.tx("auction_create", {"nft": a.nft, "reserve": parse_art(a.reserve), "duration": int(a.duration),
+                                       "min_increment_bps": a.increment_bps})
+    elif n in ("name-register", "name-renew"):
+        info = c.get(f"/name/{_nm(a.name)}")
+        years = int(a.years)
+        return c.tx(n.replace("-", "_"), {"name": _nm(a.name), "years": years}, info["yearly_price"] * years)
+    elif n == "name-transfer":
+        return c.tx("name_transfer", {"name": _nm(a.name), "to": resolve_to(c, a.to)})
+    elif n == "name-primary":
+        return c.tx("name_set_primary", {"name": "" if a.clear else _nm(a.name)})
+    elif n == "list-name":
+        return c.tx("listing_create", {"kind": "name", "name": _nm(a.name), "price": parse_art(a.price), "expires": a.expires})
+    elif n == "auction-name":
+        return c.tx("auction_create", {"name": _nm(a.name), "reserve": parse_art(a.reserve), "duration": int(a.duration),
                                        "min_increment_bps": a.increment_bps})
     elif n == "bid":
         amt = parse_art(a.amount)

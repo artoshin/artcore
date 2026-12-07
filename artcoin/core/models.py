@@ -26,6 +26,7 @@ ASSET_ACTION_TYPES = SHIELD_ACTION_TYPES + SPOOL_ACTION_TYPES + (
     "order_place", "order_cancel",
     "pool_create", "pool_add", "pool_remove", "pool_swap",
     "collection_sale", "public_mint", "item_mint_batch", "item_transfer_batch", "token_multisend",
+    "name_register", "name_renew", "name_transfer", "name_set_primary",
 )
 # batch actions may carry a longer memo (C.MAX_BATCH_MEMO instead of actions.MAX_ACTION_MEMO)
 BATCH_ACTION_TYPES = ("item_mint_batch", "item_transfer_batch", "token_multisend")

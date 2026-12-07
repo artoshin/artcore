@@ -16,6 +16,19 @@ fn release_item(st: &mut AssetState, collection: &str, token: i128, to: &str) {
     st.items.get_mut(&key).expect("custody item exists").owner = to.to_string();
 }
 
+fn release_name(st: &mut AssetState, name: &str, to: &str) {
+    st.names.get_mut(name).expect("custody name exists").owner = to.to_string();
+}
+
+/// The sender must own the active name in the memo and it must stay active until height `until` (`market._name_problem`).
+fn name_ok(st: &AssetState, tx: &Tx, d: &M, until: i128) -> R {
+    let expires = names::owned_active(st, text(d, "name"), tx.sender, tx.block_index)?;
+    if until > expires {
+        bad!("The sale must end before the name expires");
+    }
+    Ok(())
+}
+
 fn release_lot(st: &mut AssetState, rid: &str, asset: &str, qty: i128, to: &str) {
     st.add_bal(asset, &custody_holder(rid), -qty);
     st.add_bal(asset, to, qty);
@@ -64,6 +77,11 @@ pub fn listing_create(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
                 bad!("Invalid listing_create payload");
             }
         }
+        Some("name") => {
+            if !check_keys(d, &["kind", "name", "price", "expires"], &[]) {
+                bad!("Invalid listing_create payload");
+            }
+        }
         _ => bad!("Invalid listing kind"),
     }
     let price = match int(d, "price") {
@@ -71,7 +89,7 @@ pub fn listing_create(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
         _ => bad!("Invalid price"),
     };
     let expires = if d.contains_key("expires") { int(d, "expires") } else { Some(0) };
-    if !expiry_ok(tx.block_index, expires) {
+    if !expiry_ok(tx.block_index, expires) || (kind == Some("name") && expires == Some(0)) {
         bad!("Invalid expiry height");
     }
     let expires = expires.unwrap();
@@ -84,9 +102,13 @@ pub fn listing_create(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     }
     let mut rec = Listing {
         seller: tx.sender.to_string(), is_item: kind == Some("item"), price, expires, created: tx.block_index,
-        collection: String::new(), token: 0, asset: String::new(), qty: 0, nft: String::new(),
+        collection: String::new(), token: 0, asset: String::new(), qty: 0, nft: String::new(), name: String::new(),
     };
-    if kind == Some("artnft") {
+    if kind == Some("name") {
+        name_ok(st, tx, d, expires)?;
+        rec.name = text(d, "name").unwrap().to_string();
+        release_name(st, &rec.name, &custody_holder(&lid));
+    } else if kind == Some("artnft") {
         artnft_ok(tx)?;
         rec.nft = text(d, "nft").unwrap().to_string();
         out.nft_moves.push((rec.nft.clone(), custody_holder(&lid)));
@@ -131,7 +153,9 @@ pub fn listing_cancel(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     if rec.seller != tx.sender {
         bad!("Not your listing");
     }
-    if !rec.nft.is_empty() {
+    if !rec.name.is_empty() {
+        release_name(st, &rec.name, &rec.seller);
+    } else if !rec.nft.is_empty() {
         out.nft_moves.push((rec.nft.clone(), rec.seller.clone()));
     } else if rec.is_item {
         release_item(st, &rec.collection, rec.token, &rec.seller);
@@ -158,7 +182,10 @@ pub fn listing_buy(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     if rec.expires != 0 && tx.block_index >= rec.expires {
         bad!("Listing has expired");
     }
-    if !rec.nft.is_empty() {
+    if !rec.name.is_empty() {
+        release_name(st, &rec.name, tx.sender);
+        settle_sale(st, tx, out, &rec.seller, None, rec.price);
+    } else if !rec.nft.is_empty() {
         out.nft_moves.push((rec.nft.clone(), tx.sender.to_string()));
         settle_sale(st, tx, out, &rec.seller, None, rec.price);
     } else if rec.is_item {
@@ -176,8 +203,11 @@ pub fn listing_buy(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
 
 pub fn auction_create(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     let artnft = d.contains_key("nft");
+    let aname = !artnft && d.contains_key("name");
     let keys: &[&str] = if artnft {
         &["nft", "reserve", "duration", "min_increment_bps"]
+    } else if aname {
+        &["name", "reserve", "duration", "min_increment_bps"]
     } else {
         &["collection", "token", "reserve", "duration", "min_increment_bps"]
     };
@@ -199,6 +229,8 @@ pub fn auction_create(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     let mut key = String::new();
     if artnft {
         artnft_ok(tx)?;
+    } else if aname {
+        name_ok(st, tx, d, tx.block_index + duration)?;
     } else {
         let owner = match find_item(st, d) {
             Some((k, it)) => {
@@ -221,10 +253,13 @@ pub fn auction_create(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
         bad!("Auction id collision");
     }
     let mut au = Auction {
-        seller: tx.sender.to_string(), nft: String::new(), collection: String::new(), token: 0, reserve,
+        seller: tx.sender.to_string(), nft: String::new(), name: String::new(), collection: String::new(), token: 0, reserve,
         end: tx.block_index + duration, inc, bidder: String::new(), bid: 0, created: tx.block_index,
     };
-    if artnft {
+    if aname {
+        au.name = text(d, "name").unwrap().to_string();
+        release_name(st, &au.name, &custody_holder(&aid));
+    } else if artnft {
         au.nft = text(d, "nft").unwrap().to_string();
         out.nft_moves.push((au.nft.clone(), custody_holder(&aid)));
     } else {
@@ -292,7 +327,10 @@ pub fn auction_settle(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
         bad!("Auction has not ended yet");
     }
     if au.bid != 0 {
-        if au.nft.is_empty() {
+        if !au.name.is_empty() {
+            release_name(st, &au.name, &au.bidder);
+            settle_sale(st, tx, out, &au.seller, None, au.bid);
+        } else if au.nft.is_empty() {
             release_item(st, &au.collection, au.token, &au.bidder);
             settle_sale(st, tx, out, &au.seller, Some(&au.collection), au.bid);
         } else {
@@ -300,6 +338,8 @@ pub fn auction_settle(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
             settle_sale(st, tx, out, &au.seller, None, au.bid);
         }
         st.add_custody_art(-au.bid);
+    } else if !au.name.is_empty() {
+        release_name(st, &au.name, &au.seller);
     } else if au.nft.is_empty() {
         release_item(st, &au.collection, au.token, &au.seller);
     } else {
@@ -324,7 +364,9 @@ pub fn auction_cancel(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     if au.bid != 0 {
         bad!("An auction with bids cannot be cancelled");
     }
-    if au.nft.is_empty() {
+    if !au.name.is_empty() {
+        release_name(st, &au.name, &au.seller);
+    } else if au.nft.is_empty() {
         release_item(st, &au.collection, au.token, &au.seller);
     } else {
         out.nft_moves.push((au.nft.clone(), au.seller.clone()));

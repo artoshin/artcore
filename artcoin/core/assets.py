@@ -19,6 +19,8 @@ State (class AssetState) is a set of flat tables, every value a JSON primitive o
     orders       order id            -> resting limit order of the token/ART book        (orderbook.py)
     pools        token id            -> constant-product pool {token, art, lp_total}      (amm.py)
     lp           "token:holder"      -> int LP shares
+    names        name                -> {owner, expires, created}  (ArtNames, rules v8: names.py)
+    primary      address             -> name it shows as
     meta         {order_seq, custody_art}
 
 Custody: an item or token lot that is locked by a listing / auction / order is moved to the pseudo-holder
@@ -46,7 +48,7 @@ from . import constants as C
 CUSTODY_PREFIX = "custody:"
 MISSING = object()
 TABLES = ("tokens", "bal", "collections", "items", "listings", "auctions", "orders", "pools", "lp", "meta", "shield", "spool",
-          "pmints")
+          "pmints", "names", "primary")
 
 # Words that nobody may use as a token / collection symbol or name (compared after fold()).
 RESERVED = frozenset({
@@ -147,7 +149,7 @@ class AssetState:
     # -- (de)serialisation: the consensus view is exactly the table contents
     def view(self) -> dict:
         v = copy.deepcopy(self.t)
-        for name in ("shield", "spool", "pmints"):   # keeps the state hash of a chain that never used them unchanged
+        for name in ("shield", "spool", "pmints", "names", "primary"):   # keeps the state hash of a chain that never used them unchanged
             if not v[name]:
                 del v[name]
         return v
@@ -208,7 +210,16 @@ def check_invariants(st: AssetState) -> list:
             rid = it["owner"][len(CUSTODY_PREFIX):]
             if rid not in t["listings"] and rid not in t["auctions"]:
                 errs.append(f"item {key}: custody record {rid} does not exist")
+    for n, rec in t["names"].items():
+        if is_custody(rec["owner"]):
+            rid = rec["owner"][len(CUSTODY_PREFIX):]
+            if t["listings"].get(rid, {}).get("name") != n and t["auctions"].get(rid, {}).get("name") != n:
+                errs.append(f"name {n}: custody record {rid} does not hold it")
     for lid, li in t["listings"].items():
+        if li["kind"] == "name":
+            if t["names"].get(li["name"], {}).get("owner") != custody_holder(lid):
+                errs.append(f"listing {lid}: name is not in its custody")
+            continue
         if li["kind"] == "artnft":
             continue                     # the ArtNFT lives in the NFT store (see check_artnft_custody)
         if li["kind"] == "item":
@@ -217,6 +228,10 @@ def check_invariants(st: AssetState) -> list:
         elif t["bal"].get(f"{li['asset']}:{custody_holder(lid)}", 0) != li["qty"]:
             errs.append(f"listing {lid}: token lot is not in its custody")
     for aid, au in t["auctions"].items():
+        if "name" in au:
+            if t["names"].get(au["name"], {}).get("owner") != custody_holder(aid):
+                errs.append(f"auction {aid}: name is not in its custody")
+            continue
         if "nft" in au:
             continue
         if t["items"].get(f"{au['collection']}:{au['token']}", {}).get("owner") != custody_holder(aid):
@@ -731,8 +746,10 @@ def _handlers() -> dict:
     global _HANDLERS
     if _HANDLERS is not None:
         return _HANDLERS
-    from . import market, orderbook, amm, shield, spool
+    from . import market, orderbook, amm, shield, spool, names
     _HANDLERS = {
+        "name_register": names.name_register, "name_renew": names.name_renew,
+        "name_transfer": names.name_transfer, "name_set_primary": names.name_set_primary,
         "spool_deposit": spool.spool_deposit, "spool_withdraw": spool.spool_withdraw, "spool_transfer": spool.spool_transfer,
         "shield_deposit": shield.shield_deposit, "shield_withdraw": shield.shield_withdraw,
         "token_create": _create_token, "token_transfer": _token_transfer,
@@ -765,6 +782,9 @@ def required_amount(bc, tx, d) -> Optional[int]:
         return C.ITEM_MINT_FEE
     if t == "public_mint":
         return public_mint_amount(bc, d)
+    if t in ("name_register", "name_renew"):
+        from . import names
+        return names.name_amount(bc, t, d)
     if t == "shield_deposit":
         from . import shield
         return shield.deposit_amount(bc, d)
@@ -791,5 +811,5 @@ def apply(bc, tx, d, ctx, block_index: int, block_ts: int) -> Optional[str]:
 # handlers that depend on the height of the block (expiries, auction end)
 _NEEDS_HEIGHT = frozenset({
     "listing_create", "listing_buy", "auction_create", "auction_bid", "auction_settle", "order_place",
-    "collection_sale", "public_mint",
+    "collection_sale", "public_mint", "name_register", "name_renew", "name_transfer", "name_set_primary",
 })

@@ -386,7 +386,7 @@ crypto-js/ripemd160.js:
       <div>
         <h2>Send ₳ ART</h2>
         <label>Recipient address</label>
-        <input id="sendToAddr" placeholder="ART1..." list="contactList" oninput="showContact()"><datalist id="contactList"></datalist><div class="sub" id="contactName" style="margin:4px 0 0"></div>
+        <input id="sendToAddr" placeholder="ART1... or name.art" list="contactList" oninput="showContact()"><datalist id="contactList"></datalist><div class="sub" id="contactName" style="margin:4px 0 0"></div>
         <div class="row">
           <div>
             <label>Amount (₳ ART) <a class="reset-link" onclick="setMax()">max</a></label>
@@ -1632,8 +1632,15 @@ async function sendArt(){
 }
 async function _sendArt(){
   if (!session) return;
-  const to = $('sendToAddr').value.trim();
+  let to = $('sendToAddr').value.trim();
   const amountStr = $('sendAmount').value.trim();
+  if (/\.art$/i.test(to)) {          // an ArtName: pay the address it points to now
+    const name = to.toLowerCase().slice(0, -4);
+    if (!/^[a-z0-9-]{3,32}$/.test(name)) return showMsg('sendMsg', '❌ Invalid name', false);
+    try { to = (await nodeGet('/name/resolve/' + encodeURIComponent(name))).address || ''; }
+    catch (e) { return showMsg('sendMsg', '❌ ' + name + '.art does not point to an address (free, expired or for sale)', false); }
+    showMsg('sendMsg', name + '.art → ' + to, true);
+  }
   const feeStr = $('sendFee').value.trim();
   const memo = $('sendMemo').value.trim();
 

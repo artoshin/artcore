@@ -97,7 +97,9 @@ def register(app, chain_ref, int_arg):
                  "MAX_ROYALTY_BPS", "MAX_TOKENS_PER_CREATOR", "MAX_COLLECTIONS_PER_CREATOR", "MAX_LISTINGS_PER_ADDRESS",
                  "MAX_ORDERS_PER_ADDRESS", "MAX_FILLS_PER_ORDER", "MIN_FILL_QUOTE", "MAX_PRICE", "MIN_AUCTION_BLOCKS",
                  "MAX_AUCTION_BLOCKS", "AUCTION_EXTENSION_BLOCKS", "MAX_LISTING_BLOCKS", "NAME_MAX", "SYMBOL_MAX",
-                 "URI_MAX", "ASSETS_ACTIVATION_HEIGHT", "MAX_BATCH_ITEMS", "MAX_BATCH_MEMO", "MAX_MINT_PER_TX")
+                 "URI_MAX", "ASSETS_ACTIVATION_HEIGHT", "MAX_BATCH_ITEMS", "MAX_BATCH_MEMO", "MAX_MINT_PER_TX",
+                 "ARTNAME_MIN_LEN", "ARTNAME_MAX_LEN", "ARTNAME_YEAR_BLOCKS", "ARTNAME_GRACE_BLOCKS", "ARTNAME_MAX_YEARS",
+                 "ARTNAME_PRICE_3", "ARTNAME_PRICE_4", "ARTNAME_PRICE_5")
         out = {n: getattr(C, n) for n in names}
         out["MAX_TOKEN_SUPPLY"] = _q(C.MAX_TOKEN_SUPPLY)
         return jsonify(out)
@@ -304,6 +306,52 @@ def register(app, chain_ref, int_arg):
         out = _item_out(f"{cid}:{n}", it)
         out["collection_info"] = _collection_out(cid, st()["collections"][cid])
         return jsonify(out)
+
+    # -- ArtNames (rules v8) -------------------------------------------------------------------------------------
+    def _name_out(name, rec, h):
+        from ..core import names as N
+        return {"name": name, "display": name + N.SUFFIX, "owner": rec["owner"], "expires": rec["expires"],
+                "created": rec["created"], "status": N.status(rec, h), "resolves_to": N.resolve(st(), name, h),
+                "grace_ends": rec["expires"] + C.ARTNAME_GRACE_BLOCKS}
+
+    @app.route("/name/<name>")
+    def name_detail(name):
+        """One name (with or without ".art"). A name nobody holds answers `available` and its yearly price."""
+        from ..core import names as N
+        n, h = N.strip_suffix(name), chain_ref[0].height + 1
+        if not N.valid_artname(n):
+            return jsonify({"error": "Invalid name", "rules": "3-32 characters a-z 0-9 -, not starting or ending with -"}), 400
+        rec = st()["names"].get(n)
+        out = _name_out(n, rec, h) if rec else {"name": n, "display": n + N.SUFFIX, "status": "free"}
+        out["available"] = out["status"] == "free"
+        out["yearly_price"] = N.yearly_price(n)
+        return jsonify(out)
+
+    @app.route("/name/resolve/<name>")
+    def name_resolve(name):
+        """The address a payment to `name` goes to (404 while the name is free, expired or for sale)."""
+        from ..core import names as N
+        n = N.strip_suffix(name)
+        addr = N.resolve(st(), n, chain_ref[0].height + 1) if N.valid_artname(n) else None
+        return jsonify({"name": n, "address": addr}) if addr else not_found("Name")
+
+    @app.route("/names")
+    def names_list():
+        """Names held by `owner` (?owner=ART1...), or all names, newest first."""
+        from ..core import names as N
+        limit, offset = _page(int_arg)
+        owner, h = request.args.get("owner"), chain_ref[0].height + 1
+        rows = [(k, v) for k, v in st()["names"].items() if not owner or v["owner"] == owner]
+        rows.sort(key=lambda kv: (-kv[1]["created"], kv[0]))
+        out = {"total": len(rows), "names": [_name_out(k, v, h) for k, v in rows[offset:offset + limit]]}
+        if owner:
+            out["primary"] = N.primary_of(st(), owner, h)
+        return jsonify(out)
+
+    @app.route("/name/primary/<addr>")
+    def name_primary(addr):
+        from ..core import names as N
+        return jsonify({"address": addr, "primary": N.primary_of(st(), addr, chain_ref[0].height + 1)})
 
     # -- marketplace ------------------------------------------------------------------------------------------
     @app.route("/market/listings")

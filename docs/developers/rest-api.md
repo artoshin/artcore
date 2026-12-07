@@ -53,7 +53,9 @@ GET /tokens                         GET /token/<id>
 GET /collections                    GET /collection/<id>/items
 GET /collection/<id>                (sale, sale_status, remaining of a public mint)
 GET /collection/<id>/minted/<addr>  (items an address took through the public mint)
-GET /market/listings?seller=&kind=  GET /market/auctions   (kind: item, token or artnft; ArtNFT auctions carry `nft`)
+GET /market/listings?seller=&kind=  GET /market/auctions   (kind: item, token, artnft or name; ArtNFT / ArtName auctions carry `nft` / `name`)
+GET /name/<name>                    GET /name/resolve/<name>   (ArtNames, see names.md)
+GET /names?owner=                   GET /name/primary/<addr>
 GET /market/orderbook/<token>       GET /amm/pool/<token>
 GET /amm/quote?asset=&dir=&amount_in=
 GET /assets/stats                   GET /assets/params

@@ -175,7 +175,7 @@ impl Params {
 }
 
 /// The consensus rules this binary implements. A parameter file written for another rule set (`C.RULES_VERSION`) is refused.
-pub const RULES_VERSION: i128 = 7;
+pub const RULES_VERSION: i128 = 8;
 /// address format this binary implements (`C.ADDRESS_VERSION`, docs/29-address-v1.md)
 pub const ADDRESS_VERSION: i128 = 1;
 

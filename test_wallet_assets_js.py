@@ -172,7 +172,9 @@ def test_every_wallet_action_is_built_by_javascript_and_accepted_by_consensus(li
     from artcoin.core.models import ASSET_ACTION_TYPES
     # the shield pool and the staking pools need ring signatures: they are built by the Python CLI/library only (docs/22, docs/24)
     from artcoin.core.models import SHIELD_ACTION_TYPES, SPOOL_ACTION_TYPES
-    missing = set(ASSET_ACTION_TYPES) - set(SHIELD_ACTION_TYPES) - set(SPOOL_ACTION_TYPES) - set(seen)
+    # ArtNames are bought and managed in a separate name app and the CLI, not in the wallet (the wallet only pays to them)
+    name_types = {"name_register", "name_renew", "name_transfer", "name_set_primary"}
+    missing = set(ASSET_ACTION_TYPES) - set(SHIELD_ACTION_TYPES) - set(SPOOL_ACTION_TYPES) - name_types - set(seen)
     assert not missing, missing
 
 

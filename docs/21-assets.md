@@ -102,6 +102,36 @@ Items minted this way belong to the buyer, get the next numbers, the uri `base_u
 per-address count is kept for the collection even when a sale is closed and opened again. The creator can still mint with
 `item_mint` / `item_mint_batch` while a sale is open (for example a reserve); all of them share one numbering and `max_supply`.
 
+### 5b. ArtNames (rules v8)
+
+An ArtName is a human-readable name such as `madman.art` that points to an address. It is rented by the year and can
+be renewed, transferred and sold. The chain stores the name without the `.art` suffix.
+
+* **Name:** 3–32 characters `a-z`, `0-9` and `-`, not starting or ending with `-`. Wallets lower-case what the user types and
+  strip `.art`; the chain refuses anything else.
+* **Yearly price** (goes to the validator pool of the block; burned when no validator is active): 3 characters 100 ART,
+  4 characters 25 ART, 5 or more characters 5 ART. One year is 52,560 blocks (the same number on testnet).
+
+| Action | memo | amount | Rules |
+|---|---|---|---|
+| `name_register` | `name`, `years` | = yearly price × `years` | `years` 1–10; the name is free: never registered, or past `expires + 12,960` (grace) and not for sale. `expires` = height + `years` × 52,560 |
+| `name_renew` | `name`, `years` | = yearly price × `years` | **anyone** may pay; the name exists and is not past its grace period (a name in custody can always be renewed); `expires` grows by `years` × 52,560 and may be at most 10 years ahead |
+| `name_transfer` | `name`, `to` | 0 | owner only; the name is active (height < `expires`); `to` is a valid address other than the sender |
+| `name_set_primary` | `name` | 0 | owner only, active name: the address is shown as this name. `name` = "" removes the primary name (refused when none is set) |
+
+**Life cycle** at height h: *active* while h < `expires` (it resolves, can be moved and sold); *grace* while
+h < `expires + 12,960` (only a renewal); *free* afterwards (anyone may register it again, unless it is in custody).
+
+**Resolution** (wallets, explorers; not consensus): an active name that is not in custody points to its owner. A
+primary entry is shown only while that address still owns the name and the name is active, so a sale or expiry
+hides it without a transaction.
+
+**Sale.** `listing_create` with `kind` "name", `name`, `price` and a **required** `expires` that is not after the
+name's own `expires`; `auction_create` with `name` instead of `collection`/`token`, whose end (height + `duration`)
+is not after the name's `expires`. While for sale the name's owner is `custody:<id>`: it cannot be transferred,
+set as primary or registered by somebody else, and it resolves to nobody. A sale pays the 1 % market fee and no
+royalty.
+
 ## 6. Marketplace: fixed-price listings and English auctions
 
 **Listings** `listings[id] = {seller, kind, price, expires, created, collection+token | asset+qty | nft}`.
@@ -111,6 +141,7 @@ per-address count is kept for the collection even when a sale is closed and open
 | `listing_create` | `kind`:"item", `collection`, `token`, `price`, optional `expires` | 0 | owner only; the item moves into custody |
 | `listing_create` | `kind`:"token", `asset`, `qty`, `price`, optional `expires` | 0 | the lot of `qty` units moves into custody; `price` is for the whole lot |
 | `listing_create` | `kind`:"artnft", `nft`, `price`, optional `expires` | 0 | rules v7; owner only; the ArtNFT must not be locked by a validator; it moves into custody |
+| `listing_create` | `kind`:"name", `name`, `price`, `expires` | 0 | rules v8; owner of the active name; `expires` (required, not 0) must not be after the name's expiry; the name moves into custody |
 | `listing_cancel` | `listing` | 0 | seller only; the item / lot / ArtNFT goes back |
 | `listing_buy` | `listing` | = `price` | not expired; the buyer gets the item / lot / ArtNFT |
 
@@ -118,7 +149,7 @@ per-address count is kept for the collection even when a sale is closed and open
 At most 200 open listings and auctions per address.
 
 **Settlement of a sale** of price P: `fee = P × 100 / 10,000` to the validator pool; `royalty = P × royalty_bps / 10,000` to the
-collection's creator (collection items only; token lots and ArtNFTs pay no royalty); the seller receives `P − fee − royalty`. Everything is paid out in the block of the sale.
+collection's creator (collection items only; token lots, ArtNFTs and ArtNames pay no royalty); the seller receives `P − fee − royalty`. Everything is paid out in the block of the sale.
 
 **Auctions** `auctions[id] = {seller, collection+token | nft, reserve, end, inc, bidder, bid, created}` (collection items, and
 ArtNFTs since rules v7).
@@ -127,6 +158,7 @@ ArtNFTs since rules v7).
 |---|---|---|---|
 | `auction_create` | `collection`, `token`, `reserve`, `duration`, `min_increment_bps` | 0 | owner only; `duration` 6–20,160 blocks; `reserve` ≥ 1,000 artoshi; `min_increment_bps` 0–10,000 |
 | `auction_create` | `nft`, `reserve`, `duration`, `min_increment_bps` | 0 | rules v7: the same for an ArtNFT (owner only, not locked by a validator) |
+| `auction_create` | `name`, `reserve`, `duration`, `min_increment_bps` | 0 | rules v8: the same for an ArtName (owner, active, the auction ends before the name expires) |
 | `auction_bid` | `auction`, `amount` | = `amount` | before `end`; not the seller; first bid ≥ `reserve`, later bids ≥ `bid + max(1, bid × inc / 10,000)`; the previous bidder is refunded in the same block; a bid in the last 6 blocks moves `end` to 6 blocks after it |
 | `auction_settle` | `auction` | 0 | **anyone**, once `end` is reached; with a bid the item goes to the bidder and the bid is settled like a sale, without one it goes back to the seller |
 | `auction_cancel` | `auction` | 0 | seller only, only while there is no bid |

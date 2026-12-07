@@ -9,6 +9,7 @@ There is no contract to write or audit and no indexer to run.
 | [Quick start](#quick-start) | a wallet, test ART, your first token in five commands |
 | [tokens.md](tokens.md) | create, send, mint and burn fungible tokens |
 | [nfts.md](nfts.md) | NFT collections and items, metadata, royalties; ArtNFTs from mining |
+| [names.md](names.md) | ArtNames (`name.art`): register, renew, pay to a name, sell; building a name app |
 | [launch.md](launch.md) | launching a collection or a token: public mint, batch mint, auctions, liquidity, airdrops |
 | [trading.md](trading.md) | marketplace, auctions, order book and AMM pools in detail |
 | [rest-api.md](rest-api.md) | every read endpoint of a node |

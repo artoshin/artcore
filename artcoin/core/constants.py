@@ -39,7 +39,8 @@ LAUNCH_WINDOW       = 6 * 3600
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
 ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
                                  #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
-RULES_VERSION       = 7          # v7: ArtNFTs in fixed-price listings and auctions (market.py).
+RULES_VERSION       = 8          # v8: ArtNames (names.py) and name listings / auctions.
+                                 # v7: ArtNFTs in fixed-price listings and auctions (market.py).
                                  # v6: public mint, batch mint, batch item transfer, token multisend (docs/21-assets.md section 5-6).
                                  # v5: feature-switch governance (docs/28-governance.md): shield / private staking switched on by vote,
                                  #     earliest block 210,000; native assets at block 105,000. v4: ChainLocks + equivocation slashing, separate shield / staking custody caps counting rewards,
@@ -215,6 +216,15 @@ AMM_MINIMUM_LIQUIDITY   = 1_000                   # LP shares locked forever by 
 MAX_BATCH_ITEMS             = 100                 # entries of one item_mint_batch / item_transfer_batch / token_multisend
 MAX_BATCH_MEMO              = 32_768              # memo characters of those three batch actions (other actions: 4,096)
 MAX_MINT_PER_TX             = 20                  # most items one public_mint may take (a collection may set fewer)
+# ArtNames (rules v8, names.py): rented for 1..ARTNAME_MAX_YEARS years, the yearly price depends on the length
+ARTNAME_MIN_LEN             = 3
+ARTNAME_MAX_LEN             = 32
+ARTNAME_YEAR_BLOCKS         = 52_560              # one year of 10-minute blocks (the same number on testnet)
+ARTNAME_GRACE_BLOCKS        = 12_960              # 90 days after expiry: only a renewal is possible
+ARTNAME_MAX_YEARS           = 10
+ARTNAME_PRICE_3             = 100 * ARTOSHI       # per year, 3 characters
+ARTNAME_PRICE_4             = 25 * ARTOSHI        # per year, 4 characters
+ARTNAME_PRICE_5             = 5 * ARTOSHI         # per year, 5 characters or more
 MAX_TOKEN_DECIMALS          = 18
 MAX_TOKEN_SUPPLY            = 10 ** 30            # smallest token units
 MAX_COLLECTION_SUPPLY       = 100_000

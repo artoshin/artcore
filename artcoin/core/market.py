@@ -1,6 +1,6 @@
 """ArtCoin -- native marketplace: fixed-price listings and English auctions (docs/21-assets.md, section 6).
 
-Items, token lots and ArtNFTs (rules v7) offered for sale are moved into custody ("custody:<record id>") so a seller
+Items, token lots, ArtNFTs (rules v7) and ArtNames (rules v8) offered for sale are moved into custody ("custody:<record id>") so a seller
 cannot sell the same thing twice or move it away while it is on offer. Prices are always in ART (artoshi). An ArtNFT
 in custody keeps its record in the NFT store with owner = the custody holder: it cannot be sent, merged or used to
 register a validator until the sale, cancellation or auction settlement hands it on.
@@ -42,9 +42,28 @@ def _move_artnft(bc, ctx, nid: str, to: str) -> None:
     bc.nfts.get(nid).owner = to
 
 
+def _move_name(st, name: str, to: str, undo: dict) -> None:
+    rec = dict(st.get("names", name))
+    rec["owner"] = to
+    st.put("names", name, rec, undo)
+
+
+def _name_problem(st, d, sender: str, block_index: int, until: int) -> Optional[str]:
+    """The sender must own the active name in `d`, and it must stay active until height `until`."""
+    from .names import owned_active
+    rec, err = owned_active(st, d.get("name"), sender, block_index)
+    if err:
+        return err
+    if until > rec["expires"]:
+        return "The sale must end before the name expires"
+    return None
+
+
 def _release(st, rec: dict, rid: str, to: str, undo: dict, bc=None, ctx=None) -> None:
-    """Hand the custody of listing/auction `rid` (an item, a token lot or an ArtNFT) to address `to`."""
-    if "nft" in rec:
+    """Hand the custody of listing/auction `rid` (an item, a token lot, an ArtNFT or a name) to address `to`."""
+    if "name" in rec:
+        _move_name(st, rec["name"], to, undo)
+    elif "nft" in rec:
         _move_artnft(bc, ctx, rec["nft"], to)
     elif rec.get("kind", "item") == "item":
         key = f"{rec['collection']}:{rec['token']}"
@@ -82,12 +101,15 @@ def listing_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     elif kind == "artnft":
         if not check_keys(d, ("kind", "nft", "price"), ("expires",)):
             return "Invalid listing_create payload"
+    elif kind == "name":
+        if not check_keys(d, ("kind", "name", "price", "expires")):
+            return "Invalid listing_create payload"
     else:
         return "Invalid listing kind"
     price, expires = d["price"], d.get("expires", 0)
     if not is_int(price) or not (C.MIN_FILL_QUOTE <= price <= C.MAX_SUPPLY):
         return "Invalid price"
-    if not _expiry_ok(block_index, expires):
+    if not _expiry_ok(block_index, expires) or (kind == "name" and expires == 0):
         return "Invalid expiry height"
     if _count_for(st.t["listings"], tx.sender) >= C.MAX_LISTINGS_PER_ADDRESS:
         return "Too many open listings for this address"
@@ -111,6 +133,12 @@ def listing_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
             return err
         rec["nft"] = d["nft"]
         _move_artnft(bc, ctx, d["nft"], custody_holder(lid))
+    elif kind == "name":
+        err = _name_problem(st, d, tx.sender, block_index, expires)
+        if err:
+            return err
+        rec["name"] = d["name"]
+        _move_name(st, d["name"], custody_holder(lid), u)
     else:
         asset, qty = d["asset"], d["qty"]
         if not isinstance(asset, str) or st.get("tokens", asset) is None:
@@ -174,8 +202,9 @@ def listing_buy(bc, tx, d, ctx, block_index: int) -> Optional[str]:
 
 def auction_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     st, u = bc.assets, ctx["assets"]
-    artnft = "nft" in d
-    if not check_keys(d, (("nft",) if artnft else ("collection", "token")) + ("reserve", "duration", "min_increment_bps")):
+    artnft, aname = "nft" in d, "name" in d
+    what = ("nft",) if artnft else ("name",) if aname else ("collection", "token")
+    if not check_keys(d, what + ("reserve", "duration", "min_increment_bps")):
         return "Invalid auction_create payload"
     reserve, duration, inc = d["reserve"], d["duration"], d["min_increment_bps"]
     if not is_int(reserve) or not (C.MIN_FILL_QUOTE <= reserve <= C.MAX_SUPPLY):
@@ -186,6 +215,10 @@ def auction_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         return "Invalid min_increment_bps"
     if artnft:
         err = _artnft_problem(bc, d, tx.sender)
+        if err:
+            return err
+    elif aname:
+        err = _name_problem(st, d, tx.sender, block_index, block_index + duration)
         if err:
             return err
     else:
@@ -204,6 +237,9 @@ def auction_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     if artnft:
         rec["nft"] = d["nft"]
         _move_artnft(bc, ctx, d["nft"], custody_holder(aid))
+    elif aname:
+        rec["name"] = d["name"]
+        _move_name(st, d["name"], custody_holder(aid), u)
     else:
         rec.update(collection=d["collection"], token=d["token"])
         it = dict(it)

@@ -170,6 +170,15 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                 return jsonify({**tx.to_dict(), "status": "pending"})
         return jsonify({"error": "TX not found"}), 404
 
+    def _primary_name(bc, addr):
+        """The ArtName the address chose to be shown as (rules v8), or None."""
+        try:
+            from ..core.names import primary_of, SUFFIX
+            n = primary_of(bc.assets, addr, bc.height + 1)
+            return n + SUFFIX if n else None
+        except Exception:
+            return None
+
     @app.route("/address/<addr>")
     def address_detail(addr):
         bc  = chain_ref[0]
@@ -215,6 +224,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             "pending_rewards": bc.get_pending_rewards(addr),
             "validator": (v.to_dict() if v else None),
             "chain_id": getattr(bc, "chain_id", ""),
+            "primary_name": _primary_name(bc, addr),
         })
 
     @app.route("/nfts")
