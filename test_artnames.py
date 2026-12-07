@@ -21,7 +21,7 @@ def _reg(env, w, name, years=1):
     env.step([_act(env, w, "name_register", {"name": name, "years": years}, N.yearly_price(name) * years)])
 
 
-@pytest.mark.parametrize("name,ok", [("abc", True), ("a-b", True), ("madman", True), ("x" * 32, True), ("ab", False),
+@pytest.mark.parametrize("name,ok", [("abc", True), ("a-b", True), ("alice", True), ("x" * 32, True), ("ab", False),
                                      ("x" * 33, False), ("-abc", False), ("abc-", False), ("Abc", False), ("ab_c", False),
                                      ("abc.art", False), ("абв", False), (3, False)])
 def test_name_rules(name, ok):
@@ -43,16 +43,16 @@ def test_prices_by_length_and_years(env):
 
 def test_resolution_primary_transfer(env):
     a, b = env.alice, env.bob
-    _reg(env, a, "madman")
+    _reg(env, a, "alice")
     h = env.bc.height + 1
-    assert N.resolve(env.bc.assets, "MadMan.art", h) == a.address
+    assert N.resolve(env.bc.assets, "Alice.art", h) == a.address
     assert N.primary_of(env.bc.assets, a.address, h) is None
-    assert "Not your name" in env.reject(_act(env, b, "name_set_primary", {"name": "madman"}))
-    env.step([_act(env, a, "name_set_primary", {"name": "madman"})])
-    assert N.primary_of(env.bc.assets, a.address, env.bc.height + 1) == "madman"
-    env.step([_act(env, a, "name_transfer", {"name": "madman", "to": b.address})])
+    assert "Not your name" in env.reject(_act(env, b, "name_set_primary", {"name": "alice"}))
+    env.step([_act(env, a, "name_set_primary", {"name": "alice"})])
+    assert N.primary_of(env.bc.assets, a.address, env.bc.height + 1) == "alice"
+    env.step([_act(env, a, "name_transfer", {"name": "alice", "to": b.address})])
     h = env.bc.height + 1
-    assert N.resolve(env.bc.assets, "madman", h) == b.address
+    assert N.resolve(env.bc.assets, "alice", h) == b.address
     assert N.primary_of(env.bc.assets, a.address, h) is None          # a primary entry follows ownership
     assert "No primary" in env.reject(_act(env, b, "name_set_primary", {"name": ""}))
 

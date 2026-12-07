@@ -104,7 +104,7 @@ per-address count is kept for the collection even when a sale is closed and open
 
 ### 5b. ArtNames (rules v8)
 
-An ArtName is a human-readable name such as `madman.art` that points to an address. It is rented by the year and can
+An ArtName is a human-readable name such as `alice.art` that points to an address. It is rented by the year and can
 be renewed, transferred and sold. The chain stores the name without the `.art` suffix.
 
 * **Name:** 3–32 characters `a-z`, `0-9` and `-`, not starting or ending with `-`. Wallets lower-case what the user types and

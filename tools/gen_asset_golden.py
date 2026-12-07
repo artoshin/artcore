@@ -336,47 +336,47 @@ def build():
 
     # ---- rules v8: ArtNames
     Y = C.ARTNAME_YEAR_BLOCKS
-    good_block([act(alice, "name_register", {"name": "madman", "years": 2}, 2 * C.ARTNAME_PRICE_5),
+    good_block([act(alice, "name_register", {"name": "alice", "years": 2}, 2 * C.ARTNAME_PRICE_5),
                 act(bob, "name_register", {"name": "bobs", "years": 1}, C.ARTNAME_PRICE_4),
                 act(carol, "name_register", {"name": "art-gallery-01", "years": 1}, C.ARTNAME_PRICE_5)])
-    assert bc.assets.t["names"]["madman"]["owner"] == alice.address
-    bad_block("name_register_taken", [], act(bob, "name_register", {"name": "madman", "years": 1}, C.ARTNAME_PRICE_5), alice,
+    assert bc.assets.t["names"]["alice"]["owner"] == alice.address
+    bad_block("name_register_taken", [], act(bob, "name_register", {"name": "alice", "years": 1}, C.ARTNAME_PRICE_5), alice,
               "taken")
     bad_block("name_register_too_short", [], act(bob, "name_register", {"name": "ab", "years": 1}, C.ARTNAME_PRICE_5), alice)
-    bad_block("name_register_uppercase", [], act(bob, "name_register", {"name": "Madman2", "years": 1}, C.ARTNAME_PRICE_5),
+    bad_block("name_register_uppercase", [], act(bob, "name_register", {"name": "Alice2", "years": 1}, C.ARTNAME_PRICE_5),
               alice)
-    bad_block("name_register_hyphen_end", [], act(bob, "name_register", {"name": "madman-", "years": 1}, C.ARTNAME_PRICE_5),
+    bad_block("name_register_hyphen_end", [], act(bob, "name_register", {"name": "alice-", "years": 1}, C.ARTNAME_PRICE_5),
               alice)
     bad_block("name_register_wrong_price", [], act(bob, "name_register", {"name": "bob", "years": 1}, C.ARTNAME_PRICE_5),
               alice)
     bad_block("name_register_too_many_years", [], act(bob, "name_register", {"name": "bobby", "years": 11},
                                                       11 * C.ARTNAME_PRICE_5), alice)
-    bad_block("name_renew_too_far", [], act(carol, "name_renew", {"name": "madman", "years": 9}, 9 * C.ARTNAME_PRICE_5),
+    bad_block("name_renew_too_far", [], act(carol, "name_renew", {"name": "alice", "years": 9}, 9 * C.ARTNAME_PRICE_5),
               alice, "years ahead")
-    good_block([act(carol, "name_renew", {"name": "madman", "years": 1}, C.ARTNAME_PRICE_5),
-                act(alice, "name_set_primary", {"name": "madman"})])
-    assert bc.assets.t["names"]["madman"]["expires"] - bc.assets.t["names"]["madman"]["created"] == 3 * Y
-    bad_block("name_set_primary_not_owner", [], act(bob, "name_set_primary", {"name": "madman"}), alice, "Not your name")
-    bad_block("name_transfer_not_owner", [], act(bob, "name_transfer", {"name": "madman", "to": bob.address}), alice,
+    good_block([act(carol, "name_renew", {"name": "alice", "years": 1}, C.ARTNAME_PRICE_5),
+                act(alice, "name_set_primary", {"name": "alice"})])
+    assert bc.assets.t["names"]["alice"]["expires"] - bc.assets.t["names"]["alice"]["created"] == 3 * Y
+    bad_block("name_set_primary_not_owner", [], act(bob, "name_set_primary", {"name": "alice"}), alice, "Not your name")
+    bad_block("name_transfer_not_owner", [], act(bob, "name_transfer", {"name": "alice", "to": bob.address}), alice,
               "Not your name")
-    bad_block("name_transfer_to_self", [], act(alice, "name_transfer", {"name": "madman", "to": alice.address}), alice,
+    bad_block("name_transfer_to_self", [], act(alice, "name_transfer", {"name": "alice", "to": alice.address}), alice,
               "recipient")
     good_block([act(bob, "name_transfer", {"name": "bobs", "to": dave.address})])
     # sale: a listing must end before the name expires, the name is held by the listing
-    bad_block("name_list_no_expiry", [], act(alice, "listing_create", {"kind": "name", "name": "madman", "price": ART}),
+    bad_block("name_list_no_expiry", [], act(alice, "listing_create", {"kind": "name", "name": "alice", "price": ART}),
               alice)
     bad_block("name_list_after_expiry", [], act(carol, "listing_create", {"kind": "name", "name": "art-gallery-01",
                                                                           "price": ART, "expires": bc.height + 60_000}),
               alice)
-    ln = act(alice, "listing_create", {"kind": "name", "name": "madman", "price": 4 * ART, "expires": bc.height + 100})
+    ln = act(alice, "listing_create", {"kind": "name", "name": "alice", "price": 4 * ART, "expires": bc.height + 100})
     good_block([ln])
     lidn = ln.tx_hash()[:16]
-    bad_block("name_transfer_in_custody", [], act(alice, "name_transfer", {"name": "madman", "to": bob.address}), alice,
+    bad_block("name_transfer_in_custody", [], act(alice, "name_transfer", {"name": "alice", "to": bob.address}), alice,
               "Not your name")
-    bad_block("name_register_in_custody", [], act(bob, "name_register", {"name": "madman", "years": 1}, C.ARTNAME_PRICE_5),
+    bad_block("name_register_in_custody", [], act(bob, "name_register", {"name": "alice", "years": 1}, C.ARTNAME_PRICE_5),
               alice, "taken")
     good_block([act(bob, "listing_buy", {"listing": lidn}, 4 * ART)])
-    assert bc.assets.t["names"]["madman"]["owner"] == bob.address
+    assert bc.assets.t["names"]["alice"]["owner"] == bob.address
     an = act(dave, "auction_create", {"name": "bobs", "reserve": ART, "duration": C.MIN_AUCTION_BLOCKS, "min_increment_bps": 0})
     good_block([an])
     good_block([act(carol, "auction_bid", {"auction": an.tx_hash()[:16], "amount": ART}, ART)])

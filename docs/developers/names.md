@@ -1,6 +1,6 @@
 # ArtNames: `name.art` addresses
 
-An ArtName is a readable name (`madman.art`) that points to an address. It is a native record on chain (rules v8): no
+An ArtName is a readable name (`alice.art`) that points to an address. It is a native record on chain (rules v8): no
 contract, no registrar company. Names are rented by the year, anyone can renew them, and they can be sent, sold at a
 fixed price or auctioned like any other asset. Exact rules: [21-assets.md section 5b](../21-assets.md#5b-artnames-rules-v8).
 
@@ -21,18 +21,18 @@ alias art-assets="python -m artcoin.assets_cli"
 ## Register, renew, send
 
 ```sh
-art-assets name madman.art                       # status, owner, expiry, price; "available": true when free
-art-assets --wait name-register madman 2         # 2 years: pays 2 x the yearly price
-art-assets --wait name-renew madman.art 1        # anybody may renew any name
-art-assets --wait name-primary madman            # show my address as madman.art
+art-assets name alice.art                       # status, owner, expiry, price; "available": true when free
+art-assets --wait name-register alice 2         # 2 years: pays 2 x the yearly price
+art-assets --wait name-renew alice.art 1        # anybody may renew any name
+art-assets --wait name-primary alice            # show my address as alice.art
 art-assets --wait name-primary --clear
-art-assets --wait name-transfer madman ART1...   # give the name away (or to another name.art)
+art-assets --wait name-transfer alice ART1...   # give the name away (or to another name.art)
 art-assets names --owner ART1...                 # names of an address and its primary name
 ```
 
 ## Paying to a name
 
-`python cli.py send --to madman.art --amount 5 ...`, the web wallet's Send box, and the asset commands
+`python cli.py send --to alice.art --amount 5 ...`, the web wallet's Send box, and the asset commands
 `token-transfer` / `item-transfer` accept `name.art`. They ask the node where the name points **now**
 (`GET /name/resolve/<name>`), show the address and send to it: the transaction itself carries the address, so a later
 change of owner does not redirect a payment that is already signed. A name that is free, in its grace period or for
@@ -41,8 +41,8 @@ sale points nowhere and the payment is refused before signing.
 ## Selling names
 
 ```sh
-art-assets --wait list-name madman 50 --expires 250000     # fixed price; the listing must end before the name expires
-art-assets --wait auction-name madman 10 1008               # reserve 10 ART, one week of blocks
+art-assets --wait list-name alice 50 --expires 250000     # fixed price; the listing must end before the name expires
+art-assets --wait auction-name alice 10 1008               # reserve 10 ART, one week of blocks
 art-assets --wait buy <listing id>                          # same commands as every other listing / auction
 ```
 

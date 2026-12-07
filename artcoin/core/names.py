@@ -1,4 +1,4 @@
-"""ArtCoin -- ArtNames (rules v8): human-readable names such as `madman.art` that point to an address.
+"""ArtCoin -- ArtNames (rules v8): human-readable names such as `alice.art` that point to an address.
 
 A name is rented for 1 to ARTNAME_MAX_YEARS years (one year = ARTNAME_YEAR_BLOCKS blocks). The yearly price depends
 on the length of the name (short names cost more) and goes to the validator pool of the block. A name can be renewed

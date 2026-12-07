@@ -158,7 +158,7 @@ def _nm(s: str) -> str:
 
 
 def resolve_to(c, to: str) -> str:
-    """An address, or an ArtName ("madman.art") resolved to the address it points to now."""
+    """An address, or an ArtName ("alice.art") resolved to the address it points to now."""
     if to.lower().endswith(".art"):
         addr = c.get(f"/name/resolve/{_nm(to)}")["address"]
         print(f"{to} -> {addr}")
