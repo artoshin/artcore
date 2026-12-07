@@ -254,8 +254,8 @@ crypto-js/ripemd160.js:
         </select>
 
         <div id="importPkBlock">
-          <label>Private key (hex, 64 characters)</label>
-          <input id="importPk" placeholder="private_key_hex">
+          <label>Private key (128 characters from "Show private key")</label>
+          <input id="importPk" placeholder="private key">
           <label>Rescue commitment (hex, 64 characters, optional)</label>
           <input id="importRescue" placeholder="leave empty for an address without a rescue key">
         </div>
@@ -888,12 +888,17 @@ async function importWallet(){
   let privHex, address, pubHex, seedPhrase = '';
   try {
     if (mode === 'pk') {
-      privHex = $('importPk').value.trim().toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(privHex)) throw new Error('Invalid private key format (must be 64 hex characters)');
-      // a private key alone does not hold the rescue commitment: the wallet's real address needs the seed phrase or the
-      // wallet file. Without them the key gets the no-rescue address (only right for keys that never had a seed).
-      const rc = ($('importRescue') && $('importRescue').value.trim().toLowerCase()) || '';
+      const rawPk = $('importPk').value.trim().toLowerCase().replace(/\s+/g, '');
+      if (!/^([0-9a-f]{64}|[0-9a-f]{128})$/.test(rawPk)) throw new Error('A private key has 128 hex characters (from "Show private key") or 64');
+      privHex = rawPk.slice(0, 64);
+      // a 64-character key does not hold the rescue commitment: the wallet's real address needs the other 64 characters, the seed
+      // phrase or the wallet file. Without them the key gets the no-rescue address (only right for keys that never had a seed).
+      const rc = rawPk.slice(64) || ($('importRescue') && $('importRescue').value.trim().toLowerCase()) || '';
       if (rc && !/^[0-9a-f]{64}$/.test(rc)) throw new Error('The rescue commitment must be 64 hex characters (the last 64 of the public key)');
+      if (!rc && window.__pkNoRescueOk !== rawPk) {
+        window.__pkNoRescueOk = rawPk;
+        throw new Error('This 64-character key restores a DIFFERENT address than a wallet made from a seed phrase. Use the seed phrase, or all 128 characters shown by "Show private key". Press Import again only if this key never had a seed phrase.');
+      }
       pubHex = pubKeyFromPriv(privHex) + (rc || NO_RESCUE_HEX);
       address = deriveAddress(pubHex);
     } else if (mode === 'seed') {
@@ -1676,10 +1681,12 @@ async function revealPrivateKey(){
   if (!pass) return;
   try {
     const sec = parseSecret(await decryptSecret(pass, getWalletRec(session.address)));
-    const priv = sec.priv;
+    // the ECDSA key (64 hex) + this address's rescue commitment (64 hex): the commitment comes from the seed phrase, not from the
+    // private key, so a 64-character key alone restores a DIFFERENT address (docs/29-address-v1.md). The 128-character form restores this one.
+    const rc = String(session.pubHex || '').slice(128), full = sec.priv + (/^[0-9a-f]{64}$/.test(rc) ? rc : '');
     setTimeout(()=>{ const d=$('dlg'); if(d.open) d.close(); }, 30000);
-    const act = await dlg(`<h2>Private key</h2><div class="warn">⚠️ DO NOT SHARE THIS KEY WITH ANYONE! This window closes automatically after 30 seconds.</div><div class="m blur" style="margin-top:12px" onclick="this.classList.add('on')">${esc(priv)}</div><div class="sub" style="margin-top:6px">Click to reveal.</div>`,[['Close',false,'secondary'],['Copy',true]]);
-    if (act === true) { await navigator.clipboard.writeText(priv); toast('Copied — remember to clear your clipboard'); }
+    const act = await dlg(`<h2>Private key</h2><div class="warn">⚠️ DO NOT SHARE THIS KEY WITH ANYONE! This window closes automatically after 30 seconds.</div><div class="m blur" style="margin-top:12px;word-break:break-all" onclick="this.classList.add('on')">${esc(full)}</div><div class="sub" style="margin-top:6px">Click to reveal. Keep all ${full.length} characters: they restore this exact address in the ArtCoin wallet and extension. The first 64 characters alone restore a different address. The seed phrase restores everything too.</div>`,[['Close',false,'secondary'],['Copy',true]]);
+    if (act === true) { await navigator.clipboard.writeText(full); toast('Copied — remember to clear your clipboard'); }
     markBackedUp();
   } catch(e) { showMsg('dashMsg', '❌ ' + e.message, false); }
 }

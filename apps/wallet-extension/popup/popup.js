@@ -96,9 +96,13 @@ async function doImport() {
   const raw = $('i-secret').value.trim().toLowerCase().replace(/\s+/g, ' '), p1 = $('i-p1').value, p2 = $('i-p2').value; err('i-err');
   let priv, seed = '', rescue = NO_RESCUE_HEX;
   try {
-    // a private key alone gets the no-rescue address; "<private key> <rescue commitment>" restores a seed wallet's address
-    const pk = raw.match(/^([0-9a-f]{64})(?: ([0-9a-f]{64}))?$/);
-    if (pk) { priv = pk[1]; if (pk[2]) rescue = pk[2]; }
+    // the 128-character key from the web wallet's "Show private key" = private key + rescue commitment and restores the same address;
+    // 64 characters alone give the no-rescue address, a different one for any wallet made from a seed phrase (docs/29-address-v1.md)
+    const pk = raw.replace(/ /g, '').match(/^([0-9a-f]{64})([0-9a-f]{64})?$/);
+    if (pk) {
+      priv = pk[1]; if (pk[2]) rescue = pk[2];
+      else if (window.__pkNoRescueOk !== raw) { window.__pkNoRescueOk = raw; return err('i-err', 'A 64-character key restores a different address than a seed wallet. Use the 12/24 words or the 128-character key. Press Import again only if this key never had a seed phrase.'); }
+    }
     else { seed = raw; const ent = mnemonicToEntropy(seed); priv = privFromEntropy(ent); rescue = rescueCommitment(ent, 0); }
   } catch (e) { return err('i-err', e.message); }
   if (!checkPw(p1, p2, 'i-err')) return;

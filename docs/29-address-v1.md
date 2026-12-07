@@ -62,8 +62,9 @@ Such an address works normally today but can never be rescued. To keep a seed wa
 private key, give its rescue commitment too (the last 64 hex characters of `public_key_hex` in the wallet file):
 
 * Python: `Wallet.from_private_key(label, priv, rescue_commitment_hex=...)`;
-* web wallet: the optional "Rescue commitment" field under "Private key";
-* browser extension: `<private key> <rescue commitment>` separated by a space.
+* web wallet and browser extension: the 128-character key shown by "Show private key" (private key followed by the rescue
+  commitment), or, in the web wallet, the optional "Rescue commitment" field next to a 64-character key.
+A 64-character key alone gets a warning first, because it restores a different address.
 
 Importing from the seed phrase or the wallet file restores everything without this step.
 
