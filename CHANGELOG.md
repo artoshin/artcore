@@ -23,6 +23,10 @@ wallets. Both chain ids are unchanged. Upgrade every node, seeds included, at th
   - Only attestations included in blocks count, and only for blocks at least 6 blocks below the tip (`CHAINLOCK_DEPTH`).
   - A valid competing branch that carries a lock is followed even if it has less work, so split halves re-join.
   - `GET /chainlock` also reports `depth`. Details: `docs/27-chainlocks.md` section 9.
+- **Network map:** nodes tell their peers the countries of their own peers every 5 minutes (P2P message `peercc`, country
+  codes only, never an address); `GET /network/map` adds the reported country pairs as `edges`. Country lookup uses the
+  offline `geoip2fast` package (new in requirements, about 35 MB of memory; `ARTCOIN_NO_GEO=1` turns it off). Older nodes
+  ignore the message. No consensus change.
 - **Repository:** the block explorer pages, ArtStats and the website are no longer part of this repository. The node's `/`
   returns a short JSON description of its API; the REST API and the web wallet at `/wallet` are unchanged.
 - **Mainnet launch time** set to 2027-01-03 18:15:05 UTC (`LAUNCH_TIMESTAMP`); the genesis memo is still to be finalised.

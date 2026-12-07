@@ -183,6 +183,9 @@ def create_node(chain_ref: list, peers: Set[str],
     app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024   # a 1 MB block fits; bigger bodies are refused before they are read
     app.config["TX_RELAY"] = p2p_net.broadcast_tx     # accepted transactions spread to every peer
     app.config["P2P"] = p2p_net
+    _geo = app.config.get("GEO")
+    if _geo is not None and _geo.enabled:
+        p2p_net.geo_country = _geo.country      # report our peers' countries (codes only, network/geo.py) to our peers
     app.config["BLOCK_RELAY"]  = p2p_net.broadcast_block          # blocks posted to /blocks/receive (external miners)
     app.config["ATTEST_RELAY"] = p2p_net.broadcast_attestation    # attestations posted to /attest (validators)
 
@@ -368,7 +371,9 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
             for i in net.get_peer_info():
                 if i.get("connected"):
                     ips.append(str(i.get("addr", "")).rsplit(":", 1)[0])
-        return jsonify(geo.snapshot(ips))
+        snap = geo.snapshot(ips)
+        snap["edges"] = net.country_edges() if net is not None else []     # country pairs reported by peers, no addresses
+        return jsonify(snap)
 
     @app.route("/node/p2p", methods=["GET"])
     @_local_only

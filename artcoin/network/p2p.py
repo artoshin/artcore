@@ -267,6 +267,12 @@ class P2PNetwork:
         self._known_saved: frozenset = frozenset()
         self._last_save = 0.0
         self.banned: Dict[str, float] = {}   # ip -> ban expiry unix time
+        # Network map (network/geo.py): every few minutes a node tells its peers the COUNTRIES of its own peers -- country
+        # codes only, never an address -- so a public node can draw which countries the network connects. `geo_country`
+        # is set by the node (GeoTracker.country); without a GeoIP database nothing is sent.
+        self.geo_country = None
+        self.peer_ccs: Dict[str, tuple] = {}  # peer key -> (country codes it reported, time)
+        self._cc_sent = 0.0
         self._lock     = threading.Lock()
         self._handlers: Dict[str, Callable] = {}
         self._setup_handlers()
@@ -345,6 +351,7 @@ class P2PNetwork:
             "pong":      lambda p, d: None,
             "getpeers":  self._on_getpeers,
             "peers":     self._on_peers,
+            "peercc":    self._on_peercc,
         }
 
     # Messages a peer may send before the version / verack exchange has completed (audit: nothing else is processed
@@ -778,6 +785,68 @@ class P2PNetwork:
         with self._lock:
             if self.peers.get(key) is peer:       # (a newer link may already use this key)
                 self.peers.pop(key, None)
+                self.peer_ccs.pop(key, None)
+
+    # ── Network map: countries of the peers' peers (no addresses) ─────
+    PEERCC_EVERY = 300          # seconds between two reports
+    PEERCC_TTL   = 1800         # a report older than this is forgotten
+    PEERCC_MAX   = 64           # country codes per report
+
+    @staticmethod
+    def _valid_cc(c) -> bool:
+        return isinstance(c, str) and len(c) == 2 and c.isalpha() and c.isupper()
+
+    def _on_peercc(self, peer: PeerConnection, data: dict):
+        ccs = data.get("ccs")
+        if not isinstance(ccs, list):
+            return
+        ccs = sorted({c for c in ccs[:self.PEERCC_MAX] if self._valid_cc(c)})
+        with self._lock:
+            self.peer_ccs[f"{peer.addr[0]}:{peer.addr[1]}"] = (ccs, time.time())
+
+    def report_countries(self, force: bool = False):
+        """Send the country codes of our connected peers to every peer (at most every PEERCC_EVERY seconds)."""
+        now = time.time()
+        if not self.geo_country or (not force and now - self._cc_sent < self.PEERCC_EVERY):
+            return
+        self._cc_sent = now
+        with self._lock:
+            peers = [p for p in self.peers.values() if p.connected and p.handshaked]
+        ccs = set()
+        for p in peers:
+            try:
+                c = self.geo_country(p.addr[0])
+            except Exception:
+                c = None
+            if self._valid_cc(c):
+                ccs.add(c)
+        if not ccs:
+            return
+        for p in peers:
+            p.send("peercc", {"ccs": sorted(ccs)[:self.PEERCC_MAX]})
+
+    def country_edges(self) -> list:
+        """[{a, b, n}]: country a (a peer of ours, as we see it) is connected to country b (as that peer reported)."""
+        now = time.time()
+        out: Dict[tuple, int] = {}
+        with self._lock:
+            for k in [k for k, (_, t) in self.peer_ccs.items() if now - t > self.PEERCC_TTL]:
+                self.peer_ccs.pop(k, None)
+            reports = [(self.peers.get(k), ccs) for k, (ccs, _) in self.peer_ccs.items()]
+        for p, ccs in reports:
+            if p is None or not self.geo_country:
+                continue
+            try:
+                a = self.geo_country(p.addr[0])
+            except Exception:
+                a = None
+            if not self._valid_cc(a):
+                continue
+            for b in ccs:
+                if b != a:
+                    key = tuple(sorted((a, b)))
+                    out[key] = out.get(key, 0) + 1
+        return [{"a": a, "b": b, "n": n} for (a, b), n in sorted(out.items())]
 
     # ── Server ────────────────────────────────────────────────
     def start_server(self):
@@ -925,6 +994,10 @@ class P2PNetwork:
                 break
             try:
                 self._maintain_once()
+            except Exception:
+                pass
+            try:
+                self.report_countries()
             except Exception:
                 pass
 
