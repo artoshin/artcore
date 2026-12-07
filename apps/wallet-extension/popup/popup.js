@@ -176,7 +176,7 @@ async function openSend() {
   err('x-err');
   $('x-avail').textContent = info ? 'Available: ₳' + fmtArt(info.balance) : '';
   feeTiers = null; showFee();
-  try { const r = await fetch(`${getNodeUrl()}/fee?size=${200 + 128}`); if (r.ok) { feeTiers = await r.json(); showFee(); } } catch (e) {}
+  try { const r = await fetch(`${getNodeUrl()}/fee?size=${200 + 64 + 96}`); if (r.ok) { feeTiers = await r.json(); showFee(); } } catch (e) {}
 }
 function feeArtoshi() {
   const k = { low: 'low_priority', med: 'medium_priority', high: 'high_priority' }[feePick];

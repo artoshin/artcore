@@ -635,10 +635,12 @@ function pubKeyFromPriv(privHex){
 
 
 
-// same as Transaction.calc_min_fee() (raw r||s sig = 64 bytes, pubkey = 64 bytes, fixed)
+// same as Transaction.calc_min_fee(): raw r||s signature = 64 bytes, public_key = the 96-byte spend key
+// (ECDSA key + rescue commitment, address v1)
+const SPEND_KEY_BYTES = 96;
+function txSizeBytes(memo){ return 200 + new TextEncoder().encode(memo || "").length + 64 + SPEND_KEY_BYTES; }
 function calcMinFee(memo){
-  const memoBytes = new TextEncoder().encode(memo || "").length;
-  const size = 200 + memoBytes + 64 + 64;
+  const size = txSizeBytes(memo);
   return Math.max(size * FEE_PER_BYTE, MIN_TX_FEE);
 }
 
@@ -1009,8 +1011,7 @@ async function loadFeeTiers(){
   if (!session) return;
   try {
     const memo = ($('sendMemo') && $('sendMemo').value.trim()) || '';
-    const memoBytes = new TextEncoder().encode(memo).length;
-    const size = 200 + memoBytes + 64 + 64;   // same formula as calcMinFee()
+    const size = txSizeBytes(memo);   // same formula as calcMinFee()
     const res = await fetch(`${getNodeUrl()}/fee?size=${size}`);
     if (!res.ok) return;
     const fr = await res.json();
