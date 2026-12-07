@@ -553,12 +553,26 @@ impl Chain {
                 live_validators: &live,
                 stake_room,
                 private_room,
+                // the ArtNFT a listing / auction puts up for sale (market.py `_artnft_problem`)
+                nft: d.get("nft").and_then(|v| v.as_str()).and_then(|id| sc.nfts.get(id))
+                    .map(|n| (n.owner.clone(), !n.staked_to.is_empty())),
             };
             let a = sc.assets.get_or_insert_with(|| self.state.assets.clone());
             let res = assets::apply(a, &at, t, &d, &mut sc.out).map_err(BlockError::Invalid);
             // money minted by the asset module (the reward part of a pool withdrawal) joins the claim mints, in transaction order
             for (key, addr, sat) in sc.out.mints.drain(..) {
                 sc.mints.push((key, addr, sat as u64));
+            }
+            // ArtNFTs the market hands over (into custody, to a buyer, back to the seller)
+            let moves: Vec<(String, String)> = sc.out.nft_moves.drain(..).collect();
+            if res.is_ok() {
+                for (id, to) in moves {
+                    if let Some(n) = sc.nfts.get(&id) {
+                        let mut moved = n.clone();
+                        moved.owner = to;
+                        sc.nfts.put(moved);
+                    }
+                }
             }
             return res;
         }

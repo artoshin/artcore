@@ -125,6 +125,7 @@ balance and harmony, with a rarity from Common to Mythic. They are not part of a
 | send one | `python cli.py send-nft --wallet my_wallet.json --to ART1... --nft <nft_id> --testnet` (action `nft_transfer`: recipient = new owner, memo = the NFT id) |
 | merge | several NFTs of one rarity become one of the next rarity for a fee (`nft_merge`; `GET /nft/merge/options/<addr>` lists what is possible): 10 Common, 5 Uncommon, 3 Rare, 2 Epic or 2 Legendary |
 | become a validator | 10 are burned and 10 locked (their rarity gives the reward boost): `python -m artcoin.validator.standalone register` |
+| sell | fixed price: `art-assets --wait list-nft <nft_id> 12`; auction: `art-assets --wait auction-nft <nft_id> 5 144` (rules v7, see [trading.md](trading.md#artnfts-and-third-party-marketplaces)) |
 
-ArtNFTs cannot be put on the native marketplace in this version; a sale between two people is a `nft_transfer` plus an ART
-payment that they arrange themselves.
+While an ArtNFT is listed or auctioned the chain holds it: it cannot be sent, merged or used for a validator until the sale,
+cancellation or settlement. A sale pays the seller the price minus the 1 % market fee; there is no royalty.

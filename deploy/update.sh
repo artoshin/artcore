@@ -46,6 +46,10 @@ chown -R artcoin:artcoin "$APP" --no-dereference
 "$APP/venv/bin/pip" install -q --require-hashes -r "$APP/requirements.lock"
 cp "$APP/deploy/$SERVICE.service" "/etc/systemd/system/$SERVICE.service"
 systemctl daemon-reload
+# the unit's sandbox (ReadWritePaths) needs the data folder to exist, also after it was moved away for a fresh start
+for d in $(grep -oP '^ReadWritePaths=\K.*' "/etc/systemd/system/$SERVICE.service" | tr ' ' '\n'); do
+    case "$d" in "$APP"/*) mkdir -p "$d" && chown artcoin:artcoin "$d" ;; esac
+done
 systemctl start "$SERVICE"
 sleep 3
 systemctl --no-pager --lines=5 status "$SERVICE" || true

@@ -291,6 +291,48 @@ def build():
         {"to": bob.address, "amount": 10 ** 9}, {"to": carol.address, "amount": 30}]}), alice, "Insufficient")
     bad_block("token_multisend_to_self", [], act(dave, "token_multisend", {"asset": gld, "outputs": [
         {"to": dave.address, "amount": 1}]}), alice)
+
+    # ---- rules v7: ArtNFTs (from mining) in fixed-price listings and auctions
+    def nfts_of(w):
+        return sorted(n.nft_id for n in bc.nfts.values() if n.owner == w.address and not n.staked_to)
+    seller = max(miners, key=lambda w: len(nfts_of(w)))
+    buyer = next(w for w in (alice, bob, carol, dave) if w.address != seller.address)
+    n1, n2, n3 = nfts_of(seller)[:3]
+    l1 = act(seller, "listing_create", {"kind": "artnft", "nft": n1, "price": 3 * ART})
+    good_block([l1])
+    lid1 = l1.tx_hash()[:16]
+    assert bc.nfts.get(n1).owner == "custody:" + lid1
+    bad_block("artnft_relist_in_custody", [], act(seller, "listing_create", {"kind": "artnft", "nft": n1, "price": ART}),
+              alice, "Not your NFT")
+    tr = act(seller, "nft_transfer", {})
+    tr.recipient, tr.memo = bob.address if seller is not bob else carol.address, n1
+    tr.signature = seller.sign(tr.tx_hash())
+    bad_block("artnft_transfer_in_custody", [], tr, alice, "Not your NFT")
+    bad_block("artnft_list_not_owner", [], act(buyer, "listing_create", {"kind": "artnft", "nft": n2, "price": ART}),
+              alice, "Not your NFT")
+    bad_block("artnft_list_unknown", [], act(seller, "listing_create", {"kind": "artnft", "nft": "00" * 32, "price": ART}),
+              alice, "NFT not found")
+    bad_block("artnft_list_extra_key", [], act(seller, "listing_create", {"kind": "artnft", "nft": n2, "price": ART,
+                                                                          "collection": gal}), alice)
+    good_block([act(buyer, "listing_buy", {"listing": lid1}, 3 * ART)])
+    assert bc.nfts.get(n1).owner == buyer.address
+    l2 = act(seller, "listing_create", {"kind": "artnft", "nft": n2, "price": ART, "expires": bc.height + 50})
+    a3 = act(seller, "auction_create", {"nft": n3, "reserve": ART, "duration": C.MIN_AUCTION_BLOCKS, "min_increment_bps": 500})
+    good_block([l2, a3])
+    good_block([act(seller, "listing_cancel", {"listing": l2.tx_hash()[:16]}),
+                act(buyer, "auction_bid", {"auction": a3.tx_hash()[:16], "amount": 2 * ART}, 2 * ART)])
+    assert bc.nfts.get(n2).owner == seller.address
+    bad_block("artnft_auction_cancel_with_bid", [], act(seller, "auction_cancel", {"auction": a3.tx_hash()[:16]}), alice,
+              "bids")
+    while bc.height + 1 < bc.assets.t["auctions"][a3.tx_hash()[:16]]["end"]:
+        good_block([])
+    good_block([act(alice, "auction_settle", {"auction": a3.tx_hash()[:16]})])
+    assert bc.nfts.get(n3).owner == buyer.address
+    # an unsold ArtNFT auction returns the NFT to the seller
+    a4 = act(seller, "auction_create", {"nft": n2, "reserve": ART, "duration": C.MIN_AUCTION_BLOCKS, "min_increment_bps": 0})
+    good_block([a4])
+    good_block([act(seller, "auction_cancel", {"auction": a4.tx_hash()[:16]})])
+    assert bc.nfts.get(n2).owner == seller.address
     out["final_state_hash"] = state_hash(bc)
     out["final_state_view"] = state_view(bc)
     return out, bc

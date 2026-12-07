@@ -84,8 +84,8 @@ the hash; the files live on IPFS, Arweave or a web server. `base_uri` is informa
 the node).
 
 Collection items are different from the **ArtNFTs** that mining produces: an ArtNFT is painted by its block hash, owned through
-`nft_transfer` / `nft_merge` and used by validators; it is not part of a collection and cannot be listed on the market in this
-version.
+`nft_transfer` / `nft_merge` and used by validators; it is not part of a collection. Since rules v7 an ArtNFT can be sold
+through the same fixed-price listings and auctions as items (section 6).
 
 ### 5a. Public mint
 
@@ -104,29 +104,37 @@ per-address count is kept for the collection even when a sale is closed and open
 
 ## 6. Marketplace: fixed-price listings and English auctions
 
-**Listings** `listings[id] = {seller, kind, price, expires, created, collection+token | asset+qty}`.
+**Listings** `listings[id] = {seller, kind, price, expires, created, collection+token | asset+qty | nft}`.
 
 | Action | memo | amount | Rules |
 |---|---|---|---|
 | `listing_create` | `kind`:"item", `collection`, `token`, `price`, optional `expires` | 0 | owner only; the item moves into custody |
 | `listing_create` | `kind`:"token", `asset`, `qty`, `price`, optional `expires` | 0 | the lot of `qty` units moves into custody; `price` is for the whole lot |
-| `listing_cancel` | `listing` | 0 | seller only; the item / lot goes back |
-| `listing_buy` | `listing` | = `price` | not expired; the buyer gets the item / lot |
+| `listing_create` | `kind`:"artnft", `nft`, `price`, optional `expires` | 0 | rules v7; owner only; the ArtNFT must not be locked by a validator; it moves into custody |
+| `listing_cancel` | `listing` | 0 | seller only; the item / lot / ArtNFT goes back |
+| `listing_buy` | `listing` | = `price` | not expired; the buyer gets the item / lot / ArtNFT |
 
 `price` is in artoshi, from 1,000 artoshi (0.00001 ART) up to 21,000,000 ART. `expires` is a block height (0 = never), at most 100,000 blocks ahead.
 At most 200 open listings and auctions per address.
 
 **Settlement of a sale** of price P: `fee = P × 100 / 10,000` to the validator pool; `royalty = P × royalty_bps / 10,000` to the
-collection's creator (items only); the seller receives `P − fee − royalty`. Everything is paid out in the block of the sale.
+collection's creator (collection items only; token lots and ArtNFTs pay no royalty); the seller receives `P − fee − royalty`. Everything is paid out in the block of the sale.
 
-**Auctions** `auctions[id] = {seller, collection, token, reserve, end, inc, bidder, bid, created}` (items only).
+**Auctions** `auctions[id] = {seller, collection+token | nft, reserve, end, inc, bidder, bid, created}` (collection items, and
+ArtNFTs since rules v7).
 
 | Action | memo | amount | Rules |
 |---|---|---|---|
 | `auction_create` | `collection`, `token`, `reserve`, `duration`, `min_increment_bps` | 0 | owner only; `duration` 6–20,160 blocks; `reserve` ≥ 1,000 artoshi; `min_increment_bps` 0–10,000 |
+| `auction_create` | `nft`, `reserve`, `duration`, `min_increment_bps` | 0 | rules v7: the same for an ArtNFT (owner only, not locked by a validator) |
 | `auction_bid` | `auction`, `amount` | = `amount` | before `end`; not the seller; first bid ≥ `reserve`, later bids ≥ `bid + max(1, bid × inc / 10,000)`; the previous bidder is refunded in the same block; a bid in the last 6 blocks moves `end` to 6 blocks after it |
 | `auction_settle` | `auction` | 0 | **anyone**, once `end` is reached; with a bid the item goes to the bidder and the bid is settled like a sale, without one it goes back to the seller |
 | `auction_cancel` | `auction` | 0 | seller only, only while there is no bid |
+
+**ArtNFT custody.** While an ArtNFT is listed or auctioned its owner is the custody holder `custody:<listing or auction id>`.
+It therefore cannot be sent with `nft_transfer`, merged, used to register a validator or offered a second time until the sale,
+cancellation or settlement returns it to a real address. A marketplace built by anyone can show and trade these listings: the
+chain holds the ArtNFT and the payment, so neither side has to trust the marketplace.
 
 ## 7. Order book (token / ART limit orders)
 

@@ -156,6 +156,19 @@ def test_every_wallet_action_is_built_by_javascript_and_accepted_by_consensus(li
     go(a, "token_multisend", {"asset": gld, "lines": f"{b.address} 1.25\n{c.address} 2"})
     go(a, "collection_sale_close", {"collection": drp})
     assert "sale" not in e.bc.assets.t["collections"][drp]
+    # rules v7: ArtNFTs (from mining) in a fixed-price listing and an auction
+    m = e.miner
+    mine = sorted(n.nft_id for n in e.bc.nfts.values() if n.owner == m.address and not n.staked_to)
+    assert len(mine) >= 2
+    go(m, "list_nft", {"nft": mine[0], "price": "4", "expires": ""})
+    lid = [k for k, li in e.bc.assets.t["listings"].items() if li.get("nft") == mine[0]][0]
+    assert e.bc.nfts[mine[0]].owner != m.address            # held by the chain while for sale
+    go(a, "listing_buy", {"listing": lid})
+    assert e.bc.nfts[mine[0]].owner == a.address
+    go(m, "auction_nft", {"nft": mine[1], "reserve": "2", "duration": "8", "inc": "500"})
+    aid = [k for k, au in e.bc.assets.t["auctions"].items() if au.get("nft") == mine[1]][0]
+    go(m, "auction_cancel", {"auction": aid})
+    assert e.bc.nfts[mine[1]].owner == m.address
     from artcoin.core.models import ASSET_ACTION_TYPES
     # the shield pool and the staking pools need ring signatures: they are built by the Python CLI/library only (docs/22, docs/24)
     from artcoin.core.models import SHIELD_ACTION_TYPES, SPOOL_ACTION_TYPES

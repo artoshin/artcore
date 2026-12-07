@@ -188,11 +188,15 @@ pub struct Listing {
     pub token: i128,
     pub asset: String,
     pub qty: i128,
+    /// the ArtNFT for sale (kind "artnft"); "" for items and token lots
+    pub nft: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Auction {
     pub seller: String,
+    /// the ArtNFT auctioned ("" for a collection item: then collection + token name it)
+    pub nft: String,
     pub collection: String,
     pub token: i128,
     pub reserve: i128,
@@ -323,11 +327,13 @@ impl AssetState {
         let listings = self.listings.iter().map(|(k, l)| {
             let mut m: BTreeMap<String, Json> = BTreeMap::new();
             m.insert("seller".into(), s(&l.seller));
-            m.insert("kind".into(), s(if l.is_item { "item" } else { "token" }));
+            m.insert("kind".into(), s(if !l.nft.is_empty() { "artnft" } else if l.is_item { "item" } else { "token" }));
             m.insert("price".into(), Json::Int(l.price));
             m.insert("expires".into(), Json::Int(l.expires));
             m.insert("created".into(), Json::Int(l.created));
-            if l.is_item {
+            if !l.nft.is_empty() {
+                m.insert("nft".into(), s(&l.nft));
+            } else if l.is_item {
                 m.insert("collection".into(), s(&l.collection));
                 m.insert("token".into(), Json::Int(l.token));
             } else {
@@ -337,11 +343,20 @@ impl AssetState {
             (k.clone(), Json::Obj(m))
         });
         let auctions = self.auctions.iter().map(|(k, a)| {
-            (k.clone(), Json::obj([
-                ("seller", s(&a.seller)), ("collection", s(&a.collection)), ("token", Json::Int(a.token)),
+            let mut o = Json::obj([
+                ("seller", s(&a.seller)),
                 ("reserve", Json::Int(a.reserve)), ("end", Json::Int(a.end)), ("inc", Json::Int(a.inc)),
                 ("bidder", s(&a.bidder)), ("bid", Json::Int(a.bid)), ("created", Json::Int(a.created)),
-            ]))
+            ]);
+            if let Json::Obj(m) = &mut o {
+                if a.nft.is_empty() {
+                    m.insert("collection".into(), s(&a.collection));
+                    m.insert("token".into(), Json::Int(a.token));
+                } else {
+                    m.insert("nft".into(), s(&a.nft));
+                }
+            }
+            (k.clone(), o)
         });
         let orders = self.orders.iter().map(|(k, o)| {
             (k.clone(), Json::obj([
@@ -446,24 +461,31 @@ impl AssetState {
         }
         for (k, v) in obj(m, "listings")? {
             let r = rec(v)?;
-            let is_item = match st(r, "kind")?.as_str() {
-                "item" => true,
-                "token" => false,
+            let (is_item, is_nft) = match st(r, "kind")?.as_str() {
+                "item" => (true, false),
+                "token" => (false, false),
+                "artnft" => (false, true),
                 _ => return Err("snapshot: assets listing kind".into()),
             };
+            let lot = !is_item && !is_nft;
             a.listings.insert(k.clone(), Listing {
                 seller: st(r, "seller")?, is_item, price: n(r, "price")?, expires: n(r, "expires")?,
                 created: n(r, "created")?,
                 collection: if is_item { st(r, "collection")? } else { String::new() },
                 token: if is_item { n(r, "token")? } else { 0 },
-                asset: if is_item { String::new() } else { st(r, "asset")? },
-                qty: if is_item { 0 } else { n(r, "qty")? },
+                asset: if lot { st(r, "asset")? } else { String::new() },
+                qty: if lot { n(r, "qty")? } else { 0 },
+                nft: if is_nft { st(r, "nft")? } else { String::new() },
             });
         }
         for (k, v) in obj(m, "auctions")? {
             let r = rec(v)?;
+            let is_nft = r.contains_key("nft");
             a.auctions.insert(k.clone(), Auction {
-                seller: st(r, "seller")?, collection: st(r, "collection")?, token: n(r, "token")?,
+                seller: st(r, "seller")?,
+                nft: if is_nft { st(r, "nft")? } else { String::new() },
+                collection: if is_nft { String::new() } else { st(r, "collection")? },
+                token: if is_nft { 0 } else { n(r, "token")? },
                 reserve: n(r, "reserve")?, end: n(r, "end")?, inc: n(r, "inc")?, bidder: st(r, "bidder")?,
                 bid: n(r, "bid")?, created: n(r, "created")?,
             });
@@ -549,6 +571,8 @@ pub struct Out {
     pub pool_fees: i128,
     /// newly minted money (the reward part of a pool withdrawal): (key, address, artoshi); matures like a claim
     pub mints: Vec<(String, String, i128)>,
+    /// ArtNFTs to hand over when the action succeeds: (nft id, new owner); the chain applies them to its NFT store
+    pub nft_moves: Vec<(String, String)>,
 }
 
 /// The transaction fields the asset rules need.
@@ -568,6 +592,8 @@ pub struct Tx<'a> {
     pub stake_room: Option<i128>,
     /// artoshi the private pools (shield + staking) may still take under the private-custody cap (None = no cap); set for `shield_deposit` and `spool_deposit`
     pub private_room: Option<i128>,
+    /// the ArtNFT named by the memo's `nft` key, as the NFT store holds it now: (owner, locked by a validator)
+    pub nft: Option<(String, bool)>,
 }
 
 pub fn pay(out: &mut Out, tx: &Tx, addr: &str, sat: i128) {
@@ -1294,13 +1320,13 @@ pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
         "item_mint" => item_mint(st, tx, d),
         "item_transfer" => item_transfer(st, tx, d),
         "item_burn" => item_burn(st, tx, d),
-        "listing_create" => market::listing_create(st, tx, d),
-        "listing_cancel" => market::listing_cancel(st, tx, d),
+        "listing_create" => market::listing_create(st, tx, d, out),
+        "listing_cancel" => market::listing_cancel(st, tx, d, out),
         "listing_buy" => market::listing_buy(st, tx, d, out),
-        "auction_create" => market::auction_create(st, tx, d),
+        "auction_create" => market::auction_create(st, tx, d, out),
         "auction_bid" => market::auction_bid(st, tx, d, out),
         "auction_settle" => market::auction_settle(st, tx, d, out),
-        "auction_cancel" => market::auction_cancel(st, tx, d),
+        "auction_cancel" => market::auction_cancel(st, tx, d, out),
         "order_place" => orderbook::order_place(st, tx, d, out),
         "order_cancel" => orderbook::order_cancel(st, tx, d, out),
         "pool_create" => amm::pool_create(st, tx, d),

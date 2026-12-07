@@ -10,8 +10,8 @@ alias art-assets="python -m artcoin.assets_cli"
 
 | | Sells | Price | Fee (paid by the seller) |
 |---|---|---|---|
-| Fixed-price listing | one item, or a lot of tokens | set by the seller | 1 % to the validator pool + the collection royalty (items) |
-| English auction | one item | the highest bid | same as a listing |
+| Fixed-price listing | one item, one ArtNFT, or a lot of tokens | set by the seller | 1 % to the validator pool + the collection royalty (items) |
+| English auction | one item or one ArtNFT | the highest bid | same as a listing |
 | Order book | tokens | limit orders, matched by price then time | 0.1 % of every fill to the validator pool |
 | AMM pool | tokens | constant product, always available | 0.3 %, kept by the pool's liquidity providers |
 
@@ -24,6 +24,7 @@ block.
 ```sh
 art-assets --wait list-item 53c096f3466622b2 1 25              # item #1 for 25 ART  -> prints the listing id
 art-assets --wait list-token ef1af3f3ac0e5118 10000 50         # 10,000 tokens for 50 ART (the price is for the whole lot)
+art-assets --wait list-nft <nft_id> 12                         # a mined ArtNFT for 12 ART (rules v7)
 art-assets listings                                            # open listings
 art-assets --wait buy d27788b6be69bfb3                         # buy: pays exactly the price
 art-assets --wait listing-cancel d27788b6be69bfb3              # seller takes it back
@@ -34,13 +35,15 @@ have at most 200 open listings and auctions together. The lowest price is 0.0000
 
 A sale of P ART pays `P × 1 %` to the validators, `P × royalty` to the collection creator, the rest to the seller. Example:
 an item of a collection with a 5 % royalty sells for 25 ART: 0.25 ART to the validators, 1.25 ART to the creator,
-23.5 ART to the seller.
+23.5 ART to the seller. ArtNFTs and token lots have no creator, so they pay no royalty: an ArtNFT sold for 12 ART gives
+0.12 ART to the validators and 11.88 ART to the seller.
 
 ## English auctions
 
 ```sh
 art-assets --wait auction-create 53c096f3466622b2 2 10 20 --increment-bps 500
 #   item #2, reserve 10 ART, runs 20 blocks, each new bid at least 5 % above the last
+art-assets --wait auction-nft <nft_id> 5 144                   # a mined ArtNFT, reserve 5 ART, 144 blocks (rules v7)
 art-assets auctions                                            # reserve, current bid, end height
 art-assets --wait bid 00efecf2a13f0948 10.5                    # the bid is held by the auction
 art-assets --wait settle 00efecf2a13f0948                      # anyone, once the end height is reached
@@ -53,6 +56,17 @@ art-assets --wait auction-cancel 00efecf2a13f0948              # seller, only wh
 * A bid in the last 6 blocks moves the end to 6 blocks after that bid, so nobody can snipe in the last second.
 * After the end anyone may send `settle` (it costs only the network fee): with a bid, the item goes to the highest bidder
   and the seller is paid like a listing sale; without one, it returns to the seller.
+
+## ArtNFTs and third-party marketplaces
+
+Since rules v7 the ArtNFTs that mining produces can be listed and auctioned with the same rules as collection items. While one
+is for sale its owner on chain is `custody:<listing or auction id>`, so the seller cannot send, merge, register or list it
+again until the sale, a cancellation or the settlement. ArtNFTs that back a validator (locked) cannot be offered.
+
+Anyone can build a marketplace on top: read `GET /market/listings` and `GET /market/auctions` (entries with `kind` "artnft" or
+an `nft` field), show the picture from `GET /nft/<nft_id>`, and let the user's wallet sign `listing_buy` or `auction_bid`. The
+chain holds the ArtNFT and the payment, so neither buyer nor seller has to trust the marketplace, and the marketplace never
+holds funds. A marketplace that wants its own fee asks the buyer for a separate payment; the protocol fee is always 1 %.
 
 ## Order book
 
@@ -127,16 +141,18 @@ Each command above sends one action; the memo and the `amount` it carries are:
 |---|---|---|---|
 | list-item | `listing_create` | `{"kind":"item","collection":C,"token":N,"price":P}` (+`expires`) | 0 |
 | list-token | `listing_create` | `{"kind":"token","asset":T,"qty":Q,"price":P}` (+`expires`) | 0 |
+| list-nft | `listing_create` | `{"kind":"artnft","nft":ID,"price":P}` (+`expires`) | 0 |
 | buy | `listing_buy` | `{"listing":L}` | the listing price |
 | listing-cancel | `listing_cancel` | `{"listing":L}` | 0 |
 | auction-create | `auction_create` | `{"collection":C,"token":N,"reserve":R,"duration":D,"min_increment_bps":B}` | 0 |
+| auction-nft | `auction_create` | `{"nft":ID,"reserve":R,"duration":D,"min_increment_bps":B}` | 0 |
 | bid | `auction_bid` | `{"auction":A,"amount":X}` | X |
 | settle / auction-cancel | `auction_settle` / `auction_cancel` | `{"auction":A}` | 0 |
-| order | `order_place` | `{"asset":T,"side":"buy"\|"sell","price":P,"qty":Q}` (+`tif`, `expires`) | buy: `ceil(Q×P/10^dec)+20`; sell: 0 |
+| order | `order_place` | `{"asset":T,"side":S,"price":P,"qty":Q}` (+`tif`, `expires`); S = "buy" or "sell" | buy: `ceil(Q×P/10^dec)+20`; sell: 0 |
 | order-cancel | `order_cancel` | `{"order":O}` | 0 |
 | pool-create | `pool_create` | `{"asset":T,"token_amount":Q,"art":A}` | A |
 | pool-add | `pool_add` | `{"asset":T,"token_amount":Q,"art":A,"min_lp":M}` | A |
 | pool-remove | `pool_remove` | `{"asset":T,"lp":S,"min_token":Q,"min_art":A}` | 0 |
-| swap | `pool_swap` | `{"asset":T,"dir":"buy"\|"sell","amount_in":X,"min_out":Y}` | buy: X; sell: 0 |
+| swap | `pool_swap` | `{"asset":T,"dir":D,"amount_in":X,"min_out":Y}`; D = "buy" or "sell" | buy: X; sell: 0 |
 
 All prices and ART values in memos are integers in artoshi; token quantities are integers in smallest units.

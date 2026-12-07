@@ -1,7 +1,9 @@
 """ArtCoin -- native marketplace: fixed-price listings and English auctions (docs/21-assets.md, section 6).
 
-Items (and token lots) offered for sale are moved into custody ("custody:<record id>") so a seller cannot sell the
-same thing twice or move it away while it is on offer. Prices are always in ART (artoshi).
+Items, token lots and ArtNFTs (rules v7) offered for sale are moved into custody ("custody:<record id>") so a seller
+cannot sell the same thing twice or move it away while it is on offer. Prices are always in ART (artoshi). An ArtNFT
+in custody keeps its record in the NFT store with owner = the custody holder: it cannot be sent, merged or used to
+register a validator until the sale, cancellation or auction settlement hands it on.
 
 Settlement of a sale of `price` artoshi (the buyer's tx.amount, or the winning bid):
     fee      = price * MARKET_FEE_BPS // 10_000           -> validator pool of the block (seller pays it)
@@ -28,9 +30,23 @@ def _count_for(table: dict, seller: str) -> int:
     return sum(1 for r in table.values() if r["seller"] == seller)
 
 
-def _release(st, rec: dict, rid: str, to: str, undo: dict) -> None:
-    """Hand the custody of listing/auction `rid` (an item or a token lot) to address `to`."""
-    if rec.get("kind", "item") == "item":
+def _artnft(bc, d):
+    """The ArtNFT named by memo key `nft`, else None."""
+    nid = d.get("nft")
+    return bc.nfts.get(nid) if isinstance(nid, str) else None
+
+
+def _move_artnft(bc, ctx, nid: str, to: str) -> None:
+    from .actions import _touch_nft
+    _touch_nft(bc, ctx, nid)
+    bc.nfts.get(nid).owner = to
+
+
+def _release(st, rec: dict, rid: str, to: str, undo: dict, bc=None, ctx=None) -> None:
+    """Hand the custody of listing/auction `rid` (an item, a token lot or an ArtNFT) to address `to`."""
+    if "nft" in rec:
+        _move_artnft(bc, ctx, rec["nft"], to)
+    elif rec.get("kind", "item") == "item":
         key = f"{rec['collection']}:{rec['token']}"
         it = dict(st.get("items", key))
         it["owner"] = to
@@ -63,6 +79,9 @@ def listing_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     elif kind == "token":
         if not check_keys(d, ("kind", "asset", "qty", "price"), ("expires",)):
             return "Invalid listing_create payload"
+    elif kind == "artnft":
+        if not check_keys(d, ("kind", "nft", "price"), ("expires",)):
+            return "Invalid listing_create payload"
     else:
         return "Invalid listing kind"
     price, expires = d["price"], d.get("expires", 0)
@@ -86,6 +105,12 @@ def listing_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         it = dict(it)
         it["owner"] = custody_holder(lid)
         st.put("items", key, it, u)
+    elif kind == "artnft":
+        err = _artnft_problem(bc, d, tx.sender)
+        if err:
+            return err
+        rec["nft"] = d["nft"]
+        _move_artnft(bc, ctx, d["nft"], custody_holder(lid))
     else:
         asset, qty = d["asset"], d["qty"]
         if not isinstance(asset, str) or st.get("tokens", asset) is None:
@@ -99,6 +124,17 @@ def listing_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     return None
 
 
+def _artnft_problem(bc, d, sender: str) -> Optional[str]:
+    nft = _artnft(bc, d)
+    if nft is None:
+        return "NFT not found"
+    if nft.owner != sender:
+        return "Not your NFT"
+    if nft.staked_to:
+        return "NFT is locked by a validator"
+    return None
+
+
 def listing_cancel(bc, tx, d, ctx) -> Optional[str]:
     st, u = bc.assets, ctx["assets"]
     if not check_keys(d, ("listing",)):
@@ -109,7 +145,7 @@ def listing_cancel(bc, tx, d, ctx) -> Optional[str]:
         return "Listing not found"
     if rec["seller"] != tx.sender:
         return "Not your listing"
-    _release(st, rec, lid, rec["seller"], u)
+    _release(st, rec, lid, rec["seller"], u, bc, ctx)
     st.drop("listings", lid, u)
     return None
 
@@ -128,7 +164,7 @@ def listing_buy(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     rec = st.get("listings", lid)
     if rec["expires"] and block_index >= rec["expires"]:
         return "Listing has expired"
-    _release(st, rec, lid, tx.sender, u)
+    _release(st, rec, lid, tx.sender, u, bc, ctx)
     _settle_sale(st, tx, ctx, rec, rec["price"])        # tx.amount == price was enforced by required_amount
     st.drop("listings", lid, u)
     return None
@@ -138,7 +174,8 @@ def listing_buy(bc, tx, d, ctx, block_index: int) -> Optional[str]:
 
 def auction_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     st, u = bc.assets, ctx["assets"]
-    if not check_keys(d, ("collection", "token", "reserve", "duration", "min_increment_bps")):
+    artnft = "nft" in d
+    if not check_keys(d, (("nft",) if artnft else ("collection", "token")) + ("reserve", "duration", "min_increment_bps")):
         return "Invalid auction_create payload"
     reserve, duration, inc = d["reserve"], d["duration"], d["min_increment_bps"]
     if not is_int(reserve) or not (C.MIN_FILL_QUOTE <= reserve <= C.MAX_SUPPLY):
@@ -147,22 +184,32 @@ def auction_create(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         return "Invalid auction duration"
     if not is_int(inc) or not (0 <= inc <= 10_000):
         return "Invalid min_increment_bps"
-    key, it = _item(st, d)
-    if it is None:
-        return "Item not found"
-    if it["owner"] != tx.sender:
-        return "Not your item"
+    if artnft:
+        err = _artnft_problem(bc, d, tx.sender)
+        if err:
+            return err
+    else:
+        key, it = _item(st, d)
+        if it is None:
+            return "Item not found"
+        if it["owner"] != tx.sender:
+            return "Not your item"
     if _count_for(st.t["auctions"], tx.sender) + _count_for(st.t["listings"], tx.sender) >= C.MAX_LISTINGS_PER_ADDRESS:
         return "Too many open listings for this address"
     aid = next_id(tx)
     if aid in st.t["auctions"]:
         return "Auction id collision"
-    it = dict(it)
-    it["owner"] = custody_holder(aid)
-    st.put("items", key, it, u)
-    st.put("auctions", aid, {"seller": tx.sender, "collection": d["collection"], "token": d["token"],
-                             "reserve": reserve, "end": block_index + duration, "inc": inc,
-                             "bidder": "", "bid": 0, "created": block_index}, u)
+    rec = {"seller": tx.sender, "reserve": reserve, "end": block_index + duration, "inc": inc,
+           "bidder": "", "bid": 0, "created": block_index}
+    if artnft:
+        rec["nft"] = d["nft"]
+        _move_artnft(bc, ctx, d["nft"], custody_holder(aid))
+    else:
+        rec.update(collection=d["collection"], token=d["token"])
+        it = dict(it)
+        it["owner"] = custody_holder(aid)
+        st.put("items", key, it, u)
+    st.put("auctions", aid, rec, u)
     return None
 
 
@@ -212,11 +259,11 @@ def auction_settle(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     if block_index < au["end"]:
         return "Auction has not ended yet"
     if au["bid"]:
-        _release(st, {"collection": au["collection"], "token": au["token"]}, aid, au["bidder"], u)
+        _release(st, au, aid, au["bidder"], u, bc, ctx)
         _settle_sale(st, tx, ctx, au, au["bid"])
         st.add_meta("custody_art", -au["bid"], u)
     else:
-        _release(st, {"collection": au["collection"], "token": au["token"]}, aid, au["seller"], u)
+        _release(st, au, aid, au["seller"], u, bc, ctx)
     st.drop("auctions", aid, u)
     return None
 
@@ -233,6 +280,6 @@ def auction_cancel(bc, tx, d, ctx) -> Optional[str]:
         return "Not your auction"
     if au["bid"]:
         return "An auction with bids cannot be cancelled"
-    _release(st, {"collection": au["collection"], "token": au["token"]}, aid, au["seller"], u)
+    _release(st, au, aid, au["seller"], u, bc, ctx)
     st.drop("auctions", aid, u)
     return None

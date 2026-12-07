@@ -4,6 +4,15 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Consensus changes (rules version 7): ArtNFTs from mining can be sold through native fixed-price listings and auctions.
+
+- **ArtNFT listings and auctions.** `listing_create` takes `kind` "artnft" with `nft` and `price` (optional `expires`);
+  `auction_create` takes `nft` instead of `collection` and `token`. While for sale the ArtNFT's owner is the custody holder,
+  so it cannot be transferred, merged, used to register a validator or offered twice; ArtNFTs locked by a validator cannot be
+  offered. A sale pays 1 % to the validator pool and the rest to the seller (no royalty). Third-party marketplaces can trade
+  ArtNFTs without holding funds. Python and Rust agree on the extended golden chain; the asset command line has `list-nft`
+  and `auction-nft`, and the web wallet has Sell and Auction buttons on each ArtNFT.
+
 Consensus changes (rules version 6): public mint, batch mint, batch item transfer and token multisend are new actions, and
 a collection can carry a provenance hash. Together with the earlier changes below:
 

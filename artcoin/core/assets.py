@@ -209,12 +209,16 @@ def check_invariants(st: AssetState) -> list:
             if rid not in t["listings"] and rid not in t["auctions"]:
                 errs.append(f"item {key}: custody record {rid} does not exist")
     for lid, li in t["listings"].items():
+        if li["kind"] == "artnft":
+            continue                     # the ArtNFT lives in the NFT store (see check_artnft_custody)
         if li["kind"] == "item":
             if t["items"].get(f"{li['collection']}:{li['token']}", {}).get("owner") != custody_holder(lid):
                 errs.append(f"listing {lid}: item is not in its custody")
         elif t["bal"].get(f"{li['asset']}:{custody_holder(lid)}", 0) != li["qty"]:
             errs.append(f"listing {lid}: token lot is not in its custody")
     for aid, au in t["auctions"].items():
+        if "nft" in au:
+            continue
         if t["items"].get(f"{au['collection']}:{au['token']}", {}).get("owner") != custody_holder(aid):
             errs.append(f"auction {aid}: item is not in its custody")
     for oid, o in t["orders"].items():

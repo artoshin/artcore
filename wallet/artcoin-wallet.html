@@ -1387,6 +1387,9 @@ const ASSET_ACTIONS = {
   list_item: { label: 'Sell an NFT at a fixed price', fields: [['collection','Collection id','text'], ['token','Item number','text'], ['price','Price (ART)','text'], ['expires','Expires at block (optional)','text']],
     build: async v => { const m = { kind: 'item', collection: v.collection, token: intOf(v.token), price: Number(artOf(v.price)) };
       put(m, 'expires', optInt(v.expires)); return { type: 'listing_create', memo: m, amount: 0n }; } },
+  list_nft: { label: 'Sell an ArtNFT at a fixed price', hint: 'The ArtNFT is held by the chain until it sells or you cancel.', fields: [['nft','ArtNFT id','text'], ['price','Price (ART)','text'], ['expires','Expires at block (optional)','text']],
+    build: async v => { const m = { kind: 'artnft', nft: v.nft.trim(), price: Number(artOf(v.price)) };
+      put(m, 'expires', optInt(v.expires)); return { type: 'listing_create', memo: m, amount: 0n }; } },
   list_token: { label: 'Sell a lot of tokens at a fixed price', fields: [['asset','Token id','text'], ['qty','Quantity (whole tokens)','text'], ['price','Price for the whole lot (ART)','text'], ['expires','Expires at block (optional)','text']],
     build: async v => { const m = { kind: 'token', asset: v.asset, qty: await unitsOf(v.asset, v.qty), price: Number(artOf(v.price)) };
       put(m, 'expires', optInt(v.expires)); return { type: 'listing_create', memo: m, amount: 0n }; } },
@@ -1398,6 +1401,10 @@ const ASSET_ACTIONS = {
   auction_create: { label: 'Start an auction', fields: [['collection','Collection id','text'], ['token','Item number','text'], ['reserve','Reserve price (ART)','text'],
       ['duration','Duration in blocks','text','144'], ['inc','Minimum raise (basis points)','text','500']],
     build: async v => ({ type: 'auction_create', memo: { collection: v.collection, token: intOf(v.token), reserve: Number(artOf(v.reserve)),
+      duration: intOf(v.duration), min_increment_bps: intOf(v.inc || '500') }, amount: 0n }) },
+  auction_nft: { label: 'Auction an ArtNFT', hint: 'The ArtNFT is held by the chain until the auction is settled or cancelled.', fields: [['nft','ArtNFT id','text'], ['reserve','Reserve price (ART)','text'],
+      ['duration','Duration in blocks','text','144'], ['inc','Minimum raise (basis points)','text','500']],
+    build: async v => ({ type: 'auction_create', memo: { nft: v.nft.trim(), reserve: Number(artOf(v.reserve)),
       duration: intOf(v.duration), min_increment_bps: intOf(v.inc || '500') }, amount: 0n }) },
   auction_bid: { label: 'Bid in an auction', hint: 'Your bid is held by the chain; if you are outbid it is refunded automatically.', fields: [['auction','Auction id','text'], ['amount','Bid (ART)','text']],
     build: async v => { const a = artOf(v.amount); return { type: 'auction_bid', memo: { auction: v.auction, amount: Number(a) }, amount: a }; } },
@@ -1795,6 +1802,8 @@ function renderNfts(){
       const c=document.createElement('canvas'); d.appendChild(c); { const grid=(n.grid&&n.grid.length)?n.grid:(n.art_hash?hashToGrid(n.art_hash):null); if(grid) drawGrid(c,grid,n.rarity); }
       const l=document.createElement('div'); l.textContent=n.nft_id.slice(0,10)+'…'; l.className='addr'; d.appendChild(l);
       const b=document.createElement('button'); b.className='secondary small'; b.textContent='Send'; b.onclick=()=>promptSendNft(n.nft_id,n.rarity); d.appendChild(b);
+      if (!n.staked_to && !n.locked){
+        for (const [t,k] of [['Sell','list_nft'],['Auction','auction_nft']]){ const x=document.createElement('button'); x.className='secondary small'; x.textContent=t; x.onclick=()=>useAction(k,{nft:n.nft_id}); d.appendChild(x); } }
       g.appendChild(d); });
     box.appendChild(g); });
 }

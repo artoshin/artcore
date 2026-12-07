@@ -20,7 +20,7 @@ Up to 100 entries go into one transaction; a longer file is sent as several tran
 Read commands (no wallet needed): info, tokens, token, balance, collections, collection, items, listings, auctions,
 book, pools, pool, quote.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
 item-mint, item-transfer, item-burn, list-item, list-token, listing-cancel, buy, auction-create, bid, settle,
-auction-cancel, order, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
+auction-cancel, list-nft, auction-nft, order, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
 mint-batch, transfer-batch, multisend.
 """
 import argparse
@@ -213,6 +213,10 @@ def build_parser():
 
     ac = cmd("auction-create", "collection", "token", "reserve", "duration")
     ac.add_argument("--increment-bps", type=int, default=500)
+    ln = cmd("list-nft", "nft", "price")
+    ln.add_argument("--expires", type=int, default=0)
+    an = cmd("auction-nft", "nft", "reserve", "duration")
+    an.add_argument("--increment-bps", type=int, default=500)
     cmd("bid", "auction", "amount")
     cmd("settle", "auction")
     cmd("auction-cancel", "auction")
@@ -304,12 +308,14 @@ def run(a) -> int:
             print(f"#{it['token']:<6} owner {it['owner'][:20]}...  {it['uri']}")
     elif n == "listings":
         for li in c.get(f"/market/listings?limit={a.limit}")["listings"]:
-            what = f"item {li['collection']}:{li['token']}" if li["kind"] == "item" else f"{li['qty']} units of {li['asset']}"
+            what = (f"item {li['collection']}:{li['token']}" if li["kind"] == "item" else
+                    f"ArtNFT {li['nft'][:16]}..." if li["kind"] == "artnft" else f"{li['qty']} units of {li['asset']}")
             print(f"{li['id']}  {what:<44} {fmt_art(li['price'])}")
     elif n == "auctions":
         r = c.get("/market/auctions")
         for au in r["auctions"]:
-            print(f"{au['id']}  item {au['collection']}:{au['token']}  reserve {fmt_art(au['reserve'])}  bid {fmt_art(au['bid'])}  "
+            what = f"ArtNFT {au['nft'][:16]}..." if "nft" in au else f"item {au['collection']}:{au['token']}"
+            print(f"{au['id']}  {what}  reserve {fmt_art(au['reserve'])}  bid {fmt_art(au['bid'])}  "
                   f"ends at block {au['end']} (now {r['height']})")
     elif n == "book":
         b = c.get(f"/market/orderbook/{a.asset}")
@@ -387,6 +393,14 @@ def run(a) -> int:
     elif n == "auction-create":
         return c.tx("auction_create", {"collection": a.collection, "token": int(a.token), "reserve": parse_art(a.reserve),
                                        "duration": int(a.duration), "min_increment_bps": a.increment_bps})
+    elif n == "list-nft":
+        p = {"kind": "artnft", "nft": a.nft, "price": parse_art(a.price)}
+        if a.expires:
+            p["expires"] = a.expires
+        return c.tx("listing_create", p)
+    elif n == "auction-nft":
+        return c.tx("auction_create", {"nft": a.nft, "reserve": parse_art(a.reserve), "duration": int(a.duration),
+                                       "min_increment_bps": a.increment_bps})
     elif n == "bid":
         amt = parse_art(a.amount)
         return c.tx("auction_bid", {"auction": a.auction, "amount": amt}, amt)
