@@ -97,7 +97,7 @@ def register(app, chain_ref, int_arg):
                  "MAX_ROYALTY_BPS", "MAX_TOKENS_PER_CREATOR", "MAX_COLLECTIONS_PER_CREATOR", "MAX_LISTINGS_PER_ADDRESS",
                  "MAX_ORDERS_PER_ADDRESS", "MAX_FILLS_PER_ORDER", "MIN_FILL_QUOTE", "MAX_PRICE", "MIN_AUCTION_BLOCKS",
                  "MAX_AUCTION_BLOCKS", "AUCTION_EXTENSION_BLOCKS", "MAX_LISTING_BLOCKS", "NAME_MAX", "SYMBOL_MAX",
-                 "URI_MAX", "ASSETS_ACTIVATION_HEIGHT")
+                 "URI_MAX", "ASSETS_ACTIVATION_HEIGHT", "MAX_BATCH_ITEMS", "MAX_BATCH_MEMO", "MAX_MINT_PER_TX")
         out = {n: getattr(C, n) for n in names}
         out["MAX_TOKEN_SUPPLY"] = _q(C.MAX_TOKEN_SUPPLY)
         return jsonify(out)
@@ -269,7 +269,21 @@ def register(app, chain_ref, int_arg):
             return not_found("Collection")
         out = _collection_out(cid, c)
         out["items"] = sum(1 for k in st()["items"] if k.startswith(cid + ":"))
+        sale = c.get("sale")
+        if sale:                                    # the state of its public mint at the next block
+            nxt = chain_ref[0].height + 1
+            out["sale_status"] = ("closed" if not c["mintable"] else "sold out" if c["minted"] >= c["max_supply"]
+                                  else "not started" if nxt < sale["start"] else "ended" if sale["end"] and nxt >= sale["end"]
+                                  else "live")
+            out["remaining"] = c["max_supply"] - c["minted"]
         return jsonify(out)
+
+    @app.route("/collection/<cid>/minted/<addr>")
+    def collection_minted_by(cid, addr):
+        """How many items `addr` took from this collection's public mint (counts against `sale.per_address`)."""
+        if cid not in st()["collections"]:
+            return not_found("Collection")
+        return jsonify({"collection": cid, "address": addr, "minted": st()["pmints"].get(f"{cid}:{addr}", 0)})
 
     @app.route("/collection/<cid>/items")
     def collection_items(cid):

@@ -10,6 +10,7 @@ clock and no randomness, so the Python reference and the Rust core reach byte-id
 State (class AssetState) is a set of flat tables, every value a JSON primitive or a small dict of primitives:
 
     tokens       token id            -> {creator, name, symbol, decimals, supply, max_supply, mintable, uri, created}
+    pmints       "collection:holder" -> items that address took through public_mint (only while a collection had a sale)
     bal          "token:holder"      -> int (zero balances are removed)
     collections  collection id       -> {creator, name, symbol, max_supply, minted, royalty_bps, mintable, base_uri, created}
     items        "collection:n"      -> {owner, uri, sha256}
@@ -44,7 +45,8 @@ from . import constants as C
 
 CUSTODY_PREFIX = "custody:"
 MISSING = object()
-TABLES = ("tokens", "bal", "collections", "items", "listings", "auctions", "orders", "pools", "lp", "meta", "shield", "spool")
+TABLES = ("tokens", "bal", "collections", "items", "listings", "auctions", "orders", "pools", "lp", "meta", "shield", "spool",
+          "pmints")
 
 # Words that nobody may use as a token / collection symbol or name (compared after fold()).
 RESERVED = frozenset({
@@ -145,7 +147,7 @@ class AssetState:
     # -- (de)serialisation: the consensus view is exactly the table contents
     def view(self) -> dict:
         v = copy.deepcopy(self.t)
-        for name in ("shield", "spool"):   # keeps the state hash of a chain that never used them unchanged
+        for name in ("shield", "spool", "pmints"):   # keeps the state hash of a chain that never used them unchanged
             if not v[name]:
                 del v[name]
         return v
@@ -422,7 +424,7 @@ def _token_burn(bc, tx, d, ctx) -> Optional[str]:
 
 def _create_collection(bc, tx, d, ctx) -> Optional[str]:
     st = bc.assets
-    if not check_keys(d, ("name", "symbol"), ("max_supply", "royalty_bps", "mintable", "base_uri")):
+    if not check_keys(d, ("name", "symbol"), ("max_supply", "royalty_bps", "mintable", "base_uri", "provenance")):
         return "Invalid collection_create payload"
     name, symbol = d["name"], d["symbol"]
     if not valid_name(name):
@@ -444,14 +446,20 @@ def _create_collection(bc, tx, d, ctx) -> Optional[str]:
     base_uri = d.get("base_uri", "")
     if base_uri != "" and not valid_uri(base_uri):
         return "Invalid base_uri"
+    provenance = d.get("provenance", "")
+    if provenance != "" and not valid_sha256(provenance):
+        return "Invalid provenance"
     if count_where(st.t["collections"], "creator", tx.sender) >= C.MAX_COLLECTIONS_PER_CREATOR:
         return "Collection limit per creator reached"
     cid = next_id(tx)
     if cid in st.t["collections"]:
         return "Collection id collision"
-    st.put("collections", cid, {"creator": tx.sender, "name": name, "symbol": symbol, "max_supply": max_supply,
-                                "minted": 0, "royalty_bps": royalty, "mintable": mintable,
-                                "base_uri": base_uri, "created": bc.height + 1}, ctx["assets"])
+    rec = {"creator": tx.sender, "name": name, "symbol": symbol, "max_supply": max_supply,
+           "minted": 0, "royalty_bps": royalty, "mintable": mintable,
+           "base_uri": base_uri, "created": bc.height + 1}
+    if provenance:
+        rec["provenance"] = provenance                 # SHA-256 over the metadata of every item, fixed for ever
+    st.put("collections", cid, rec, ctx["assets"])
     return None
 
 
@@ -480,6 +488,194 @@ def _item_mint(bc, tx, d, ctx) -> Optional[str]:
     st.put("collections", d["collection"], col, ctx["assets"])
     st.put("items", f"{d['collection']}:{col['minted']}", {"owner": d["to"], "uri": d["uri"], "sha256": digest},
            ctx["assets"])
+    return None
+
+
+def _batch(d, key: str) -> Optional[list]:
+    """The list under `key` (1..MAX_BATCH_ITEMS objects), else None."""
+    v = d.get(key)
+    if not isinstance(v, list) or not (1 <= len(v) <= C.MAX_BATCH_ITEMS) or not all(isinstance(e, dict) for e in v):
+        return None
+    return v
+
+
+def _item_mint_batch(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("collection", "items")):
+        return "Invalid item_mint_batch payload"
+    entries = _batch(d, "items")
+    if entries is None:
+        return f"items must be a list of 1-{C.MAX_BATCH_ITEMS} objects"
+    col = st.get("collections", d["collection"]) if isinstance(d["collection"], str) else None
+    if col is None:
+        return "Collection not found"
+    if col["creator"] != tx.sender:
+        return "Only the creator can mint"
+    if not col["mintable"]:
+        return "Collection is closed"
+    if col["minted"] + len(entries) > col["max_supply"]:
+        return "Not enough items left in the collection"
+    for e in entries:                                  # check every entry before anything changes
+        if not check_keys(e, ("to", "uri"), ("sha256",)):
+            return "Invalid item_mint_batch entry"
+        if not valid_holder_address(e["to"]):
+            return "Invalid item recipient"
+        if not valid_uri(e["uri"]):
+            return "Invalid uri"
+        digest = e.get("sha256", "")
+        if digest != "" and not valid_sha256(digest):
+            return "Invalid sha256"
+    col = dict(col)
+    for e in entries:
+        col["minted"] += 1
+        st.put("items", f"{d['collection']}:{col['minted']}",
+               {"owner": e["to"], "uri": e["uri"], "sha256": e.get("sha256", "")}, ctx["assets"])
+    st.put("collections", d["collection"], col, ctx["assets"])
+    return None
+
+
+def _item_transfer_batch(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("items",)):
+        return "Invalid item_transfer_batch payload"
+    entries = _batch(d, "items")
+    if entries is None:
+        return f"items must be a list of 1-{C.MAX_BATCH_ITEMS} objects"
+    keys = []
+    for e in entries:
+        if not check_keys(e, ("collection", "token", "to")):
+            return "Invalid item_transfer_batch entry"
+        key, it = _item(st, e)
+        if it is None:
+            return "Item not found"
+        if it["owner"] != tx.sender:
+            return "Not your item"
+        if not valid_holder_address(e["to"]) or e["to"] == tx.sender:
+            return "Invalid item recipient"
+        if key in keys:
+            return "The same item appears twice"
+        keys.append(key)
+    for key, e in zip(keys, entries):
+        it = dict(st.get("items", key))
+        it["owner"] = e["to"]
+        st.put("items", key, it, ctx["assets"])
+    return None
+
+
+def _token_multisend(bc, tx, d, ctx) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("asset", "outputs")):
+        return "Invalid token_multisend payload"
+    if _token(st, d["asset"]) is None:
+        return "Token not found"
+    outs = _batch(d, "outputs")
+    if outs is None:
+        return f"outputs must be a list of 1-{C.MAX_BATCH_ITEMS} objects"
+    total = 0
+    for o in outs:
+        if not check_keys(o, ("to", "amount")):
+            return "Invalid token_multisend output"
+        if not valid_holder_address(o["to"]) or o["to"] == tx.sender:
+            return "Invalid token recipient"
+        if not is_int(o["amount"]) or not (0 < o["amount"] <= C.MAX_TOKEN_SUPPLY):
+            return "Invalid amount"
+        total += o["amount"]
+    if st.bal(d["asset"], tx.sender) < total:
+        return "Insufficient token balance"
+    st.add_bal(d["asset"], tx.sender, -total, ctx["assets"])
+    for o in outs:
+        st.add_bal(d["asset"], o["to"], o["amount"], ctx["assets"])
+    return None
+
+
+# -- public mint: a collection's creator opens a sale, buyers mint and pay in one transaction ---------------------------
+
+SALE_KEYS = ("price", "start", "end", "per_address", "per_tx")
+
+
+def _collection_sale(bc, tx, d, ctx, block_index: int) -> Optional[str]:
+    st = bc.assets
+    opening = d.get("open")
+    if opening is True:
+        if not check_keys(d, ("collection", "open") + SALE_KEYS):
+            return "Invalid collection_sale payload"
+    elif opening is False:
+        if not check_keys(d, ("collection", "open")):
+            return "Invalid collection_sale payload"
+    else:
+        return "open must be true or false"
+    col = st.get("collections", d["collection"]) if isinstance(d["collection"], str) else None
+    if col is None:
+        return "Collection not found"
+    if col["creator"] != tx.sender:
+        return "Only the creator can open or close a public mint"
+    col = dict(col)
+    if opening is False:
+        if "sale" not in col:
+            return "The collection has no public mint"
+        del col["sale"]
+        st.put("collections", d["collection"], col, ctx["assets"])
+        return None
+    if not col["mintable"]:
+        return "Collection is closed"
+    if not col["base_uri"]:
+        return "A public mint needs the collection's base_uri (item n gets base_uri + n + .json)"
+    price, start, end, per_addr, per_tx = (d[k] for k in SALE_KEYS)
+    if not all(is_int(v) for v in (price, start, end, per_addr, per_tx)):
+        return "Sale values must be integers"
+    if not (0 <= price <= C.MAX_SUPPLY):
+        return "Invalid price"
+    if start < 0 or not (end == 0 or (end > start and end > block_index)):
+        return "Invalid start / end height"
+    if not (0 <= per_addr <= C.MAX_COLLECTION_SUPPLY):
+        return "Invalid per_address limit"
+    if not (1 <= per_tx <= C.MAX_MINT_PER_TX):
+        return f"per_tx must be 1-{C.MAX_MINT_PER_TX}"
+    col["sale"] = {k: d[k] for k in SALE_KEYS}
+    st.put("collections", d["collection"], col, ctx["assets"])
+    return None
+
+
+def public_mint_amount(bc, d) -> Optional[int]:
+    """ART a public_mint carries: price x qty."""
+    if (not isinstance(d, dict) or not isinstance(d.get("collection"), str) or not is_int(d.get("qty"))
+            or not (1 <= d["qty"] <= C.MAX_MINT_PER_TX)):
+        return None
+    col = bc.assets.get("collections", d["collection"])
+    if col is None or "sale" not in col:
+        return None
+    return col["sale"]["price"] * d["qty"]
+
+
+def _public_mint(bc, tx, d, ctx, block_index: int) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("collection", "qty")):
+        return "Invalid public_mint payload"
+    cid, qty = d["collection"], d["qty"]
+    col = st.get("collections", cid)               # required_amount() already found the collection and its sale
+    sale = col["sale"]
+    if not col["mintable"]:
+        return "Collection is closed"
+    if block_index < sale["start"]:
+        return "The public mint has not started"
+    if sale["end"] and block_index >= sale["end"]:
+        return "The public mint has ended"
+    if not (1 <= qty <= sale["per_tx"]):
+        return f"qty must be 1-{sale['per_tx']}"
+    if col["minted"] + qty > col["max_supply"]:
+        return "Not enough items left in the collection"
+    mkey = f"{cid}:{tx.sender}"
+    had = st.get("pmints", mkey, 0)
+    if sale["per_address"] and had + qty > sale["per_address"]:
+        return "Mint limit per address reached"
+    col = dict(col)
+    for _ in range(qty):
+        col["minted"] += 1
+        st.put("items", f"{cid}:{col['minted']}",
+               {"owner": tx.sender, "uri": f"{col['base_uri']}{col['minted']}.json", "sha256": ""}, ctx["assets"])
+    st.put("collections", cid, col, ctx["assets"])
+    st.put("pmints", mkey, had + qty, ctx["assets"])
+    pay(ctx, tx, col["creator"], tx.amount)        # all of it goes to the creator (no protocol fee)
     return None
 
 
@@ -546,6 +742,9 @@ def _handlers() -> dict:
         "order_place": orderbook.order_place, "order_cancel": orderbook.order_cancel,
         "pool_create": amm.pool_create, "pool_add": amm.pool_add,
         "pool_remove": amm.pool_remove, "pool_swap": amm.pool_swap,
+        "collection_sale": _collection_sale, "public_mint": _public_mint,
+        "item_mint_batch": _item_mint_batch, "item_transfer_batch": _item_transfer_batch,
+        "token_multisend": _token_multisend,
     }
     return _HANDLERS
 
@@ -558,8 +757,10 @@ def required_amount(bc, tx, d) -> Optional[int]:
         return C.TOKEN_CREATE_FEE
     if t == "collection_create":
         return C.COLLECTION_CREATE_FEE
-    if t == "item_mint":
+    if t in ("item_mint", "item_mint_batch"):
         return C.ITEM_MINT_FEE
+    if t == "public_mint":
+        return public_mint_amount(bc, d)
     if t == "shield_deposit":
         from . import shield
         return shield.deposit_amount(bc, d)
@@ -586,4 +787,5 @@ def apply(bc, tx, d, ctx, block_index: int, block_ts: int) -> Optional[str]:
 # handlers that depend on the height of the block (expiries, auction end)
 _NEEDS_HEIGHT = frozenset({
     "listing_create", "listing_buy", "auction_create", "auction_bid", "auction_settle", "order_place",
+    "collection_sale", "public_mint",
 })

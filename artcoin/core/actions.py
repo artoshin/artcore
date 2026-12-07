@@ -46,6 +46,14 @@ _DEPOSIT_ALREADY_BURNED = float(C.MAX_SUPPLY)
 MAX_ACTION_MEMO = 4096          # chars (validator_register carries 20 NFT ids)
 
 
+def memo_limit(tx_type: str) -> int:
+    """Most memo characters a transaction of this type may carry (consensus)."""
+    from .models import BATCH_ACTION_TYPES
+    if tx_type == "transfer":
+        return 256
+    return C.MAX_BATCH_MEMO if tx_type in BATCH_ACTION_TYPES else MAX_ACTION_MEMO
+
+
 # -- block-level undo -----------------------------------------------------------
 
 def new_undo() -> dict:
@@ -217,7 +225,7 @@ def check_apply(bc, tx, ctx, block_index: int, block_ts: int, bal_fn) -> Optiona
     """Validate and apply one action. `bal_fn(addr)` -> spendable ART (float)
     AFTER this tx's burn and fee. Returns an error string or None."""
     t, who = tx.tx_type, tx.sender
-    if len(tx.memo) > MAX_ACTION_MEMO:
+    if len(tx.memo) > memo_limit(t):
         return "Memo too long"
     if t in ASSET_ACTION_TYPES:
         if t in SHIELD_ACTION_TYPES or t in SPOOL_ACTION_TYPES:

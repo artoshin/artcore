@@ -421,7 +421,7 @@ class Blockchain:
             return False, f"TX timestamp in the future (10+ min): reject"
 
         # 2. Memo length limit (spam / block-fill protection)
-        if len(tx.memo) > (256 if tx.tx_type == "transfer" else _actions.MAX_ACTION_MEMO):
+        if len(tx.memo) > _actions.memo_limit(tx.tx_type):
             return False, f"Memo too long: {len(tx.memo)} chars"
 
         # 3. Minimum amount (dust attack protection)
@@ -429,14 +429,13 @@ class Blockchain:
             return False, f"Amount too small: {tx.amount} (min {C.MIN_TX_AMOUNT})"
 
         # 3. Nonce -- chained: a sender may queue up to C.MAX_PENDING_PER_SENDER
-        # transfers; each must follow the previous one (RBF of a queued nonce is
-        # allowed). An ACTION (stake, register, vote, ...) depends on the exact
-        # state it will run in, so it may only be sent when nothing else of the
-        # sender is waiting, and nothing may be queued behind a pending action.
+        # transactions, transfers and actions alike; each must follow the previous one
+        # (RBF of a queued nonce is allowed). An action is dry-run on the state its
+        # sender's earlier queued transactions leave behind (step 6), the way a block
+        # will apply them.
         confirmed = self.account_nonces[tx.sender]
         pend = self._pending_of(tx.sender)
         same = [t for t in pend if t.nonce == tx.nonce]
-        others = [t for t in pend if t.nonce != tx.nonce]
         nxt = max([confirmed] + [t.nonce for t in pend]) + 1
         if tx.nonce <= confirmed:
             return False, f"Invalid nonce: {tx.nonce} (expected {nxt})"
@@ -444,10 +443,6 @@ class Blockchain:
             return False, f"Invalid nonce: {tx.nonce} (expected {nxt})"
         if not same and len(pend) >= C.MAX_PENDING_PER_SENDER:
             return False, f"Too many unconfirmed transactions from this address (max {C.MAX_PENDING_PER_SENDER})"
-        if tx.tx_type != "transfer" and others:
-            return False, "An action needs the sender's earlier transactions to confirm first"
-        if any(t.tx_type != "transfer" for t in others):
-            return False, "The sender has a pending action; wait for it to confirm"
 
         # 4. Balance (what its own earlier queued transactions will spend is not available)
         queued = sum(t.amount + t.fee for t in pend if t.nonce < tx.nonce)
@@ -460,13 +455,20 @@ class Blockchain:
         if tx.fee < min_fee:
             return False, f"Fee too low: {tx.fee:.6f} (min {min_fee:.6f})"
 
-        # 6. Actions: dry-run the state transition on the current tip and undo it
+        # 6. Actions: dry-run the state transition on the current tip, after the sender's own earlier
+        #    queued transactions, and undo it all
         if tx.tx_type != "transfer":
             if not self._action_allowed(tx.sender):
                 return False, "Too many rejected actions from this address; try again in a minute"
             ctx = self._new_tx_ctx(int(time.time()))
             try:
-                err = self._tx_problem(tx, ctx, len(self.chain))
+                err = None
+                for prev in sorted((t for t in pend if t.nonce < tx.nonce), key=lambda t: t.nonce):
+                    if self._tx_problem(prev, ctx, len(self.chain)):
+                        err = "An earlier queued transaction of this address no longer applies; wait for the next block"
+                        break
+                if err is None:
+                    err = self._tx_problem(tx, ctx, len(self.chain))
             finally:
                 _actions.rollback(self, ctx["undo"])
             if err:
@@ -592,7 +594,7 @@ class Blockchain:
                 return f"Bad signature: {sig_msg}"
             if self.chain_id and tx.chain_id != self.chain_id:
                 return "Chain ID mismatch"
-            if len(tx.memo) > (256 if t == "transfer" else _actions.MAX_ACTION_MEMO):
+            if len(tx.memo) > _actions.memo_limit(t):
                 return "Memo too long"
             if t == "transfer" and tx.amount > 0 and tx.amount < C.MIN_TX_AMOUNT:
                 return "Amount below dust limit"
@@ -1173,6 +1175,7 @@ class Blockchain:
         self.fee_market.update(fee_size_pairs)
 
         self._update_difficulty()
+        self._evict_dead_pending()
 
         if self.store:
             self.store.append_block(block)          # O(1) per block
@@ -1191,6 +1194,42 @@ class Blockchain:
             self.submit_block(ch)      # chain it on if possible (it may have its own child too)
 
         return True, "ok"
+
+    def _evict_dead_pending(self) -> int:
+        """Mempool policy (not consensus), run after every block: a waiting transaction that the new state refuses
+        will never confirm -- the item it wanted to buy went to another buyer in this block, the listing was cancelled,
+        the auction ended, the balance is gone. Left in the mempool it would block every later transaction of that
+        address (they need its nonce first). Each sender's queue is replayed in nonce order on the new state; the first
+        refused transaction and everything queued behind it are dropped, and the wallet can send new ones. Returns the
+        number dropped."""
+        by_sender = defaultdict(list)
+        for t in self.pending_tx:
+            if t.tx_type in USER_TYPES:
+                by_sender[t.sender].append(t)
+        if not by_sender:
+            return 0
+        ts = max(int(time.time()), int(self.last_block.timestamp) + 1)
+        nxt = len(self.chain)
+        dead = set()
+        for sender, txs in by_sender.items():
+            txs.sort(key=lambda t: t.nonce)
+            if txs[0].nonce != self.account_nonces.get(sender, 0) + 1:
+                continue                     # a nonce gap: not ours to judge here
+            ctx = self._new_tx_ctx(ts)
+            try:
+                for i, t in enumerate(txs):  # in nonce order, each on the state the earlier ones leave
+                    try:
+                        err = self._tx_problem(t, ctx, nxt)
+                    except Exception as e:
+                        err = f"error: {e}"
+                    if err and not err.startswith("Duplicate"):
+                        dead.update(id(x) for x in txs[i:])
+                        break
+            finally:
+                _actions.rollback(self, ctx["undo"])
+        if dead:
+            self.pending_tx = [t for t in self.pending_tx if id(t) not in dead]
+        return len(dead)
 
     def _difficulty_state(self) -> dict:
         """ASERT anchor, JSON-safe (targets are > 2^53, so stored as hex)."""

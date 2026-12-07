@@ -49,7 +49,7 @@ WALLETS = [Wallet(f"g{i}", _entropy=hashlib.sha256(b"golden%d-%d" % (SEED, i)).d
 assert [w.address for w in WALLETS] == GOLD["wallets"][:5], "wallets are not the golden ones"
 OTHER = Wallet("stranger", _entropy=hashlib.sha256(b"pool-stranger").digest()[:16])     # never funded, never a validator
 
-HEADS = ["Invalid nonce", "Too many unconfirmed", "An action needs", "The sender has a pending action", "Insufficient balance",
+HEADS = ["Invalid nonce", "Too many unconfirmed", "An earlier queued transaction", "Insufficient balance",
          "Fee too low", "Mempool full", "Duplicate transaction", "RBF fee insufficient", "TX too old", "TX timestamp in the future",
          "Memo too long", "Amount too small", "Replay attack", "Chain ID mismatch", "Too many rejected actions", "Negative amount",
          "Invalid sender", "Invalid recipient", "Signature and public key required", "Public key does not match",

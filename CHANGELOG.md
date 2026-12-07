@@ -4,6 +4,24 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Consensus changes (rules version 6): public mint, batch mint, batch item transfer and token multisend are new actions, and
+a collection can carry a provenance hash. Together with the earlier changes below:
+
+- **Public mint (`collection_sale`, `public_mint`).** A collection's creator opens a sale (price, start and end height,
+  limit per address, limit per transaction); anyone mints the next items for themselves and pays the creator in the same
+  transaction (no protocol fee). Item n gets the uri `base_uri + n + ".json"`; `collection_create` takes an optional
+  `provenance` (SHA-256 over the whole metadata set). `GET /collection/<id>` reports `sale_status` and `remaining`,
+  `GET /collection/<id>/minted/<addr>` an address's count.
+- **Batch actions.** `item_mint_batch` (up to 100 items), `item_transfer_batch` (up to 100 items, all or none) and
+  `token_multisend` (up to 100 payments) in one transaction, with memos of up to 32,768 characters. New consensus constants
+  `MAX_BATCH_ITEMS`, `MAX_BATCH_MEMO`, `MAX_MINT_PER_TX`; the parameter hash changes, so all nodes must upgrade together.
+- **Several waiting actions per address (mempool).** An address may queue up to 25 unconfirmed transactions, actions
+  included; each new action is dry-run on the state its earlier waiting transactions leave. (Before, an action needed every
+  earlier transaction of the address to be confirmed.)
+- Python and Rust implement all of it identically (golden chain `golden_chain_assets.json`, mempool vectors), the web wallet
+  builds every new action, and the asset command line has `sale-open`, `sale-close`, `public-mint`, `mint-batch`,
+  `transfer-batch`, `multisend` and `collection-create --provenance`.
+
 Consensus changes: a new address format and new consensus parameters (`ADDRESS_VERSION`, `CHAINLOCK_DEPTH`), so the parameter
 hash changes. Every address and wallet made with v1.0 is invalid, and a testnet made with v1.0 must be restarted with new
 wallets. Both chain ids are unchanged. Upgrade every node, seeds included, at the same time.
@@ -35,6 +53,16 @@ wallets. Both chain ids are unchanged. Upgrade every node, seeds included, at th
   connected peer; a node started with no peer at all (the first node of a network) mines on its own. A peer that announces
   more but sends nothing for 3 minutes no longer holds mining back. `POST /node/mine/start` now also starts mining on a node
   launched with `--no-mine`. No consensus change.
+- **Mempool: impossible actions are dropped.** After every block a node now drops an address's first waiting transaction
+  when the new state refuses it (an item another buyer got in that block, a cancelled listing, an ended auction), together
+  with that address's later waiting transactions. Before, such a transaction stayed in the mempool for ever and blocked every later
+  transaction of its address. Mempool policy, no consensus change.
+- **Asset command line:** prints the transaction hash and the id of the token, collection, listing, auction or order it
+  creates; `--wait` returns only after the block confirms the transaction (for scripts that send several actions from one wallet).
+- **Developer documentation:** `docs/developers/` (tokens, NFT collections, launching and selling, trading, REST API),
+  `docs/TX_HASH_SPEC.md` (transaction format, hash, signature, fee, with Python and JavaScript examples checked against a
+  node) and `docs/21-assets.md` (consensus rules of every asset action).
+- **Tools:** `tools/stress_spread.py` (testnet stress test: many senders pay many recipients in parallel, with a report).
 - **Server update script:** `deploy/update.sh` now accepts the release zip `artcore-<ver>.zip` (one top-level folder) and
   refuses a zip without `cli.py` instead of copying it into a subfolder.
 - **Repository:** the block explorer pages, ArtStats and the website are no longer part of this repository. The node's `/`

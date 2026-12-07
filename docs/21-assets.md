@@ -1,0 +1,215 @@
+# 21 — Native assets: specification
+
+Status: current. Python reference `artcoin/core/assets.py`, `market.py`, `orderbook.py`, `amm.py`; Rust core
+`artcoin-rs/consensus/src/assets/`. Both implementations reach the same state on the golden chains
+`docs/golden_chain_assets*.json`. How-to guides with commands: [developers/](developers/README.md).
+
+## 1. Principles
+
+* **No virtual machine, no user code.** A token, an NFT collection, a listing, an order or a pool is created and changed by a
+  signed transaction (an *action*) whose rules are part of consensus. Every node applies them identically.
+* **No indexer.** Balances, items, listings, orders and pools are part of the chain state; any node answers them over REST
+  (section 10). Wallets and explorers read them straight from a node.
+* **Integers only.** ART is counted in artoshi (10^-8 ART), tokens in their smallest unit (10^-decimals of a token). There are
+  no floats, no wall clock and no randomness in these rules.
+* **Custody instead of approvals.** Something put up for sale (an item, a lot of tokens, the ART of a bid or a buy order) moves
+  into a custody record that nobody can sign for. It leaves custody only through the rules of that record (a sale, a
+  cancellation, a refund). There are no allowances to revoke.
+
+## 2. Activation, transaction form and fees
+
+* Active from block `ASSETS_ACTIVATION_HEIGHT`: **105,000 on mainnet** (about two years), **1,100 on testnet**. Before that every
+  asset action is refused. `GET /assets/stats` reports `active`.
+* An action is a transaction ([TX_HASH_SPEC.md](TX_HASH_SPEC.md)) with `tx_type` = the action name, `recipient` = the zero address
+  (`"0" × 64`), `memo` = a JSON object with exactly the keys listed below (optional keys may be left out, no other key is
+  allowed) and `amount` = exactly the artoshi the action requires (section 9 lists which actions carry ART). A memo is at
+  most 4,096 characters, except for the three batch actions (`item_mint_batch`, `item_transfer_batch`, `token_multisend`):
+  32,768.
+* One block may contain several actions of the same address; they are applied in nonce order, each on the state the
+  earlier ones leave.
+* Every action pays the normal transaction fee to the miner. Creating a token, a collection or an item costs nothing else
+  (`TOKEN_CREATE_FEE` = `COLLECTION_CREATE_FEE` = `ITEM_MINT_FEE` = 0); state growth is bounded by per-address limits instead.
+* **Protocol trading fees** are paid in ART by the seller and go to the **validator pool** of the block (they are burned if
+  no validator is active): 1.00 % of every marketplace sale (`MARKET_FEE_BPS` = 100) and 0.10 % of every order-book fill
+  (`ORDERBOOK_FEE_BPS` = 10). The AMM fee (0.30 %) stays in the pool for its liquidity providers.
+* **Ids.** A token, collection, listing, auction or order gets the id `txid[:16]` of the transaction that creates it.
+  An item is named by its collection id and its number: `<collection>:<n>`, numbered 1, 2, 3 ... in mint order.
+
+## 3. Common value rules
+
+| Value | Rule |
+|---|---|
+| name | 1–32 characters: printable ASCII or Cyrillic, no leading/trailing space, no double space |
+| symbol | 1–8 characters `A–Z`, `0–9` |
+| reserved | a name or symbol that equals (ignoring case, spaces and Cyrillic look-alikes) ART, ARTCOIN, ARTOSHI, OFFICIAL, ADMIN, SUPPORT, VALIDATOR, TREASURY, BTC, ETH, USDT, USDC, USD, EUR, BNB, SOL, XRP, ADA, DOGE, TON, TRX, DAI, WBTC, WETH is refused |
+| uri | at most 128 characters, starting with `ipfs://`, `ar://` or `https://`, printable ASCII without spaces |
+| sha256 | 64 lowercase hex characters |
+| address | a valid `ART1` address; a custody holder can never be a recipient |
+| integers | JSON integers (not strings, not floats, not booleans) |
+
+Symbols are **not unique**: two tokens may both be called `GOLD`. The id is what identifies an asset; wallets should show it.
+
+## 4. Fungible tokens
+
+**State** `tokens[id] = {creator, name, symbol, decimals, supply, max_supply, mintable, uri, created}`, balances `bal["id:holder"]`.
+
+| Action | memo | Rules |
+|---|---|---|
+| `token_create` | `name`, `symbol`, `decimals`, `supply`, `mintable`, optional `max_supply`, `uri` | `decimals` 0–18; `supply` 0–10^30 units, credited to the creator; `mintable` true/false; `max_supply` ≥ `supply` (default: `supply` if not mintable, else 10^30); a non-mintable token needs `supply` > 0 and `max_supply` = `supply`; at most 20 tokens per creator |
+| `token_transfer` | `asset`, `to`, `amount` | `amount` > 0 units, not more than the sender holds, `to` ≠ sender |
+| `token_mint` | `asset`, `to`, `amount` | creator only, `mintable` token only, `supply + amount ≤ max_supply` |
+| `token_burn` | `asset`, `amount` | any holder; lowers `supply` (and `max_supply` too for a non-mintable token, so it stays fixed) |
+| `token_multisend` | `asset`, `outputs`: list of 1–100 `{to, amount}` | every `amount` > 0, every `to` a valid address other than the sender (the same address may appear twice); the sum must not exceed the sender's balance |
+
+Amounts are in smallest units: 12.5 tokens of a token with 8 decimals is `1250000000`.
+
+## 5. NFT collections and items
+
+**State** `collections[id] = {creator, name, symbol, max_supply, minted, royalty_bps, mintable, base_uri, created}`
+(plus `provenance` and `sale` when set), `items["collection:n"] = {owner, uri, sha256}`, `pmints["collection:holder"]` = items
+that address took through `public_mint`.
+
+| Action | memo | Rules |
+|---|---|---|
+| `collection_create` | `name`, `symbol`, optional `max_supply`, `royalty_bps`, `mintable`, `base_uri`, `provenance` | `max_supply` 1–100,000 (default 100,000); `royalty_bps` 0–1,000 (0–10 %, default 0); `mintable` default true (false = a closed collection nobody can mint into); `provenance` = 64 hex (a SHA-256 the creator publishes over all the metadata, fixed for ever); at most 20 collections per creator |
+| `item_mint` | `collection`, `to`, `uri`, optional `sha256` | **creator only**; collection `mintable` and not full; the item gets number `minted + 1`; `to` may be any address |
+| `item_transfer` | `collection`, `token`, `to` | owner only, `to` ≠ owner; `token` is the item number |
+| `item_burn` | `collection`, `token` | owner only; the number is not reused |
+| `item_mint_batch` | `collection`, `items`: list of 1–100 `{to, uri, sha256?}` | creator only, as `item_mint` for every entry; `minted + entries ≤ max_supply`; numbered in list order; every entry is checked before any is minted |
+| `item_transfer_batch` | `items`: list of 1–100 `{collection, token, to}` | every item owned by the sender, every `to` a valid address other than the sender, no item twice; all move or none |
+
+`uri` points at the item's metadata (a JSON file, by convention `{"name", "description", "image", "attributes"}`), and
+`sha256` can pin the exact bytes of that file so anyone can check that it was not changed. The chain stores only the uri and
+the hash; the files live on IPFS, Arweave or a web server. `base_uri` is informational (it is not combined with anything by
+the node).
+
+Collection items are different from the **ArtNFTs** that mining produces: an ArtNFT is painted by its block hash, owned through
+`nft_transfer` / `nft_merge` and used by validators; it is not part of a collection and cannot be listed on the market in this
+version.
+
+### 5a. Public mint
+
+The creator opens a sale; anyone then mints items for themselves and pays the creator in the same transaction.
+
+| Action | memo | amount | Rules |
+|---|---|---|---|
+| `collection_sale` | `collection`, `open`: true, `price`, `start`, `end`, `per_address`, `per_tx` | 0 | creator only; the collection must be mintable and have a `base_uri`; `price` 0–21,000,000 ART (artoshi, 0 = free mint); `start` ≥ 0; `end` 0 (no end) or greater than both `start` and the current block; `per_address` 0 (no limit) to 100,000; `per_tx` 1–20. Sending it again replaces the settings |
+| `collection_sale` | `collection`, `open`: false | 0 | creator only; closes the sale (refused when none is open) |
+| `public_mint` | `collection`, `qty` | = `price × qty` | the sale is open at this block (`start ≤ height`, and `height < end` when `end` > 0); `1 ≤ qty ≤ per_tx`; `minted + qty ≤ max_supply`; with `per_address` > 0, the buyer's earlier public mints of this collection plus `qty` ≤ `per_address` |
+
+Items minted this way belong to the buyer, get the next numbers, the uri `base_uri + n + ".json"` and an empty `sha256`
+(the collection's `provenance` covers the whole set). The whole payment goes to the creator, with no protocol fee. The
+per-address count is kept for the collection even when a sale is closed and opened again. The creator can still mint with
+`item_mint` / `item_mint_batch` while a sale is open (for example a reserve); all of them share one numbering and `max_supply`.
+
+## 6. Marketplace: fixed-price listings and English auctions
+
+**Listings** `listings[id] = {seller, kind, price, expires, created, collection+token | asset+qty}`.
+
+| Action | memo | amount | Rules |
+|---|---|---|---|
+| `listing_create` | `kind`:"item", `collection`, `token`, `price`, optional `expires` | 0 | owner only; the item moves into custody |
+| `listing_create` | `kind`:"token", `asset`, `qty`, `price`, optional `expires` | 0 | the lot of `qty` units moves into custody; `price` is for the whole lot |
+| `listing_cancel` | `listing` | 0 | seller only; the item / lot goes back |
+| `listing_buy` | `listing` | = `price` | not expired; the buyer gets the item / lot |
+
+`price` is in artoshi, from 1,000 artoshi (0.00001 ART) up to 21,000,000 ART. `expires` is a block height (0 = never), at most 100,000 blocks ahead.
+At most 200 open listings and auctions per address.
+
+**Settlement of a sale** of price P: `fee = P × 100 / 10,000` to the validator pool; `royalty = P × royalty_bps / 10,000` to the
+collection's creator (items only); the seller receives `P − fee − royalty`. Everything is paid out in the block of the sale.
+
+**Auctions** `auctions[id] = {seller, collection, token, reserve, end, inc, bidder, bid, created}` (items only).
+
+| Action | memo | amount | Rules |
+|---|---|---|---|
+| `auction_create` | `collection`, `token`, `reserve`, `duration`, `min_increment_bps` | 0 | owner only; `duration` 6–20,160 blocks; `reserve` ≥ 1,000 artoshi; `min_increment_bps` 0–10,000 |
+| `auction_bid` | `auction`, `amount` | = `amount` | before `end`; not the seller; first bid ≥ `reserve`, later bids ≥ `bid + max(1, bid × inc / 10,000)`; the previous bidder is refunded in the same block; a bid in the last 6 blocks moves `end` to 6 blocks after it |
+| `auction_settle` | `auction` | 0 | **anyone**, once `end` is reached; with a bid the item goes to the bidder and the bid is settled like a sale, without one it goes back to the seller |
+| `auction_cancel` | `auction` | 0 | seller only, only while there is no bid |
+
+## 7. Order book (token / ART limit orders)
+
+**State** `orders[id] = {owner, asset, side, price, qty, rem, locked_art, expires, seq, created}`.
+
+* `price` is artoshi per **one whole token** (10^decimals units), 1 to 10^15; `qty` is in smallest units.
+  `quote(x, p) = x × p / 10^decimals` is the ART value of x units.
+* `order_place` memo: `asset`, `side` ("buy" or "sell"), `price`, `qty`, optional `expires` (height, 0 = never), optional
+  `tif`: "gtc" (default, the rest stays on the book), "ioc" (the rest is refunded), "post_only" (refused if it would trade).
+* A **sell** order carries amount 0 and moves `qty` units into custody. A **buy** order carries
+  `amount = ceil(qty × price / 10^decimals) + 20` artoshi (20 = one artoshi of rounding per possible fill); what is not needed is refunded.
+* **Matching** happens inside the transaction that places the order: best price first, then the older order; every fill is at
+  the resting (maker) order's price; rounding favours the maker; at most 20 fills per order; a fill must be worth at least
+  1,000 artoshi unless it finishes the resting order; an order may not trade against its owner's own resting order. If matching
+  stops early (dust or the fill limit), the rest of the order is refunded instead of resting.
+* The seller of every fill pays 0.10 % of the quote to the validator pool.
+* `order_cancel` memo: `order`. Owner only; returns the escrowed tokens or ART. Expired orders no longer match and stay until
+  their owner cancels them.
+* An order must be worth at least 1,000 artoshi; at most 50 open orders per address.
+
+## 8. AMM pools (constant product, token / ART)
+
+**State** `pools[token] = {token, art, lp_total}`, LP shares `lp["token:holder"]`. One pool per token.
+
+| Action | memo | amount | Rules |
+|---|---|---|---|
+| `pool_create` | `asset`, `token_amount`, `art` | = `art` | no pool for that token yet; `shares = isqrt(token_amount × art)` must exceed 1,000; 1,000 shares are locked forever |
+| `pool_add` | `asset`, `token_amount`, `art`, `min_lp` | = `art` | `shares = min(token_amount × L / R_token, art × L / R_art)` ≥ `min_lp`; the pool takes `ceil(shares × R / L)` of each side; unused ART is refunded, unused tokens stay with the sender |
+| `pool_remove` | `asset`, `lp`, `min_token`, `min_art` | 0 | pays `lp × R / L` of each side (rounded down), refused below the minimums |
+| `pool_swap` | `asset`, `dir`, `amount_in`, `min_out` | `dir`="buy": = `amount_in` (ART); "sell": 0 | `out = in × 9,970 × R_out / (R_in × 10,000 + in × 9,970)`; refused if `out < max(min_out, 1)` |
+
+The 0.30 % fee stays in the pool, so `R_token × R_art` never decreases. `GET /amm/quote` runs the same formula without
+changing anything.
+
+## 9. Which actions carry ART (`amount`)
+
+`public_mint` (price × qty), `listing_buy` (the price), `auction_bid` (the bid), `order_place` with side "buy" (the lock), `pool_create` and `pool_add` (the
+`art` value), `pool_swap` with dir "buy" (`amount_in`). Every other asset action carries 0. A transaction whose amount differs
+from the required value is refused (`... must burn exactly N artoshi`).
+
+## 10. Limits (consensus)
+
+| Constant | Value |
+|---|---|
+| `MAX_TOKEN_DECIMALS` | 18 |
+| `MAX_TOKEN_SUPPLY` | 10^30 units |
+| `MAX_TOKENS_PER_CREATOR`, `MAX_COLLECTIONS_PER_CREATOR` | 20 each |
+| `MAX_COLLECTION_SUPPLY` | 100,000 items |
+| `MAX_ROYALTY_BPS` | 1,000 (10 %) |
+| `MAX_LISTINGS_PER_ADDRESS` | 200 (listings + auctions) |
+| `MAX_ORDERS_PER_ADDRESS` | 50 |
+| `MAX_FILLS_PER_ORDER` | 20 |
+| `MIN_FILL_QUOTE` | 1,000 artoshi (minimum price, reserve, order value and fill) |
+| `MAX_PRICE` | 10^15 artoshi per whole token |
+| `MIN_AUCTION_BLOCKS` / `MAX_AUCTION_BLOCKS` | 6 / 20,160 |
+| `AUCTION_EXTENSION_BLOCKS` | 6 |
+| `MAX_LISTING_BLOCKS` | 100,000 (furthest expiry) |
+| `NAME_MAX` / `SYMBOL_MAX` / `URI_MAX` | 32 / 8 / 128 characters |
+| `MAX_BATCH_ITEMS` | 100 entries per batch action |
+| `MAX_BATCH_MEMO` | 32,768 memo characters for batch actions (others: 4,096) |
+| `MAX_MINT_PER_TX` | 20 (the highest `per_tx` a sale may set) |
+
+`GET /assets/params` returns these values from the node itself.
+
+## 11. REST (read only)
+
+| Endpoint | Returns |
+|---|---|
+| `GET /assets/stats` | `active`, `activation_height`, record counts, ART in custody |
+| `GET /assets/params` | the constants of section 10 |
+| `GET /assets/address/<addr>` | token balances, items, LP shares, created tokens / collections, listings, auctions, bids, orders of an address |
+| `GET /tokens?creator=&limit=&offset=` | tokens (big numbers as strings) |
+| `GET /token/<id>` | one token, holder count, top 20 holders, its pool |
+| `GET /collections?creator=&limit=&offset=` | collections |
+| `GET /collection/<id>` / `GET /collection/<id>/items?owner=` | one collection (with `sale`, `sale_status` = live / not started / ended / sold out / closed, `remaining`) / its items |
+| `GET /collection/<id>/minted/<addr>` | how many items an address took through the public mint |
+| `GET /item/<collection>/<n>` | one item (with `custody` = the listing or auction holding it) |
+| `GET /market/listings?seller=&kind=` / `GET /market/listing/<id>` | listings |
+| `GET /market/auctions` / `GET /market/auction/<id>` | auctions and the current height |
+| `GET /market/orderbook/<token>` | aggregated bid and ask levels |
+| `GET /market/orders?owner=&asset=` | open orders |
+| `GET /amm/pools` / `GET /amm/pool/<token>` | pools |
+| `GET /amm/quote?asset=&dir=buy|sell&amount_in=` | the exact output of a swap now (`amount_out`, null if it would fail) |
+
+Token amounts (`supply`, `balance`, `qty`, `rem`, `token`, `lp_total`) are returned as decimal strings, because they can
+exceed 2^53.

@@ -39,7 +39,8 @@ LAUNCH_WINDOW       = 6 * 3600
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
 ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
                                  #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
-RULES_VERSION       = 5          # feature-switch governance (docs/28-governance.md): shield / private staking switched on by vote,
+RULES_VERSION       = 6          # v6: public mint, batch mint, batch item transfer, token multisend (docs/21-assets.md section 5-6).
+                                 # v5: feature-switch governance (docs/28-governance.md): shield / private staking switched on by vote,
                                  #     earliest block 210,000; native assets at block 105,000. v4: ChainLocks + equivocation slashing, separate shield / staking custody caps counting rewards,
                                  #     shield + private staking from SHIELD/SPOOL_ACTIVATION_HEIGHT (docs/27-chainlocks.md); ring = min(16, notes)
 # Money that is MINTED (a block's coinbase, a validator `claim`) cannot be spent until COINBASE_MATURITY blocks later: a reorg removes
@@ -210,6 +211,9 @@ ORDERBOOK_FEE_BPS       = 10                      # order book: 0.10 % of the qu
 AMM_FEE_BPS             = 30                      # constant-product pools: 0.30 %, stays in the pool (liquidity providers)
 AMM_MINIMUM_LIQUIDITY   = 1_000                   # LP shares locked forever by the first deposit of every pool
 # Limits (state growth, DoS). Every limit is consensus: all nodes must agree.
+MAX_BATCH_ITEMS             = 100                 # entries of one item_mint_batch / item_transfer_batch / token_multisend
+MAX_BATCH_MEMO              = 32_768              # memo characters of those three batch actions (other actions: 4,096)
+MAX_MINT_PER_TX             = 20                  # most items one public_mint may take (a collection may set fewer)
 MAX_TOKEN_DECIMALS          = 18
 MAX_TOKEN_SUPPLY            = 10 ** 30            # smallest token units
 MAX_COLLECTION_SUPPLY       = 100_000

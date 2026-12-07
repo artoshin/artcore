@@ -14,6 +14,8 @@ block also paints a unique 16×16 artwork (an *ArtNFT*).
 
 White paper: [docs/whitepaper/artcoin.pdf](docs/whitepaper/artcoin.pdf)
 
+Building on ArtCoin (tokens, NFT collections, the market, the REST API): [docs/developers/](docs/developers/README.md)
+
 ## Downloads
 
 Ready-to-use packages are attached to every [release](https://github.com/artoshin/artcore/releases):

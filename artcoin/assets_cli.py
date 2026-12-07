@@ -11,10 +11,17 @@ Amounts
   * token quantities are decimal WHOLE tokens ("12.5", converted with the token's decimals); add --units to give
     smallest units instead.
 
+One address may queue up to 25 unconfirmed transactions (actions included); each is checked on the state its earlier ones
+leave. Add --wait to return only after the block confirms the transaction.
+
+Batch files (mint-batch, transfer-batch, multisend): one entry per line, fields separated by spaces, `#` starts a comment.
+Up to 100 entries go into one transaction; a longer file is sent as several transactions in a row.
+
 Read commands (no wallet needed): info, tokens, token, balance, collections, collection, items, listings, auctions,
 book, pools, pool, quote.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
 item-mint, item-transfer, item-burn, list-item, list-token, listing-cancel, buy, auction-create, bid, settle,
-auction-cancel, order, order-cancel, pool-create, pool-add, pool-remove, swap.
+auction-cancel, order, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
+mint-batch, transfer-batch, multisend.
 """
 import argparse
 import json
@@ -23,6 +30,9 @@ import sys
 from decimal import Decimal, InvalidOperation
 
 ARTOSHI = 100_000_000
+# actions that create a record whose id is the first 16 hex characters of the transaction hash (docs/21-assets.md)
+NEW_RECORD = {"token_create": "token", "collection_create": "collection", "listing_create": "listing",
+              "auction_create": "auction", "order_place": "order"}
 
 
 def _api():
@@ -70,8 +80,9 @@ def fmt_art(artoshi) -> str:
 
 
 class Client:
-    def __init__(self, node: str, wallet_path: str = ""):
+    def __init__(self, node: str, wallet_path: str = "", wait: int = 0):
         self.s = _api()
+        self.wait = wait
         self.node = node
         self.w = self.s.load_wallet(wallet_path) if wallet_path else None
         self._params = None
@@ -94,10 +105,38 @@ class Client:
     def tx(self, tx_type, payload, amount=0):
         if self.w is None:
             raise SystemExit("this command needs --wallet")
-        ok, msg = self.s.submit_action(self.node, self.w, tx_type, None, int(amount),
-                                       json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False))
-        print(("submitted: " if ok else "REFUSED: ") + (msg or ("it takes effect when the next block confirms it" if ok else "")))
-        return 0 if ok else 1
+        memo = json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+        info = self.s.api(self.node, f"/address/{self.w['address']}")
+        if not info or "nonce" not in info:
+            raise SystemExit("could not read the account from the node")
+        nonce = int(info["next_nonce"]) if "next_nonce" in info else int(info["nonce"]) + 1
+        t = self.s.build_action(self.w, info.get("chain_id", ""), nonce, tx_type, None, int(amount), memo)
+        r = self.s.api(self.node, "/tx/receive", "POST", t)
+        ok, msg = bool(r.get("ok")), (r.get("msg") or r.get("error") or "")
+        txid = self.s.tx_hash_of(t)
+        if not ok:
+            print("REFUSED: " + msg)
+            return 1
+        print(f"submitted: {msg or 'it takes effect when the next block confirms it'}\ntx: {txid}")
+        if tx_type in NEW_RECORD:
+            print(f"{NEW_RECORD[tx_type]} id: {txid[:16]}")
+        if self.wait:
+            return self.wait_confirmed(txid)
+        return 0
+
+    def wait_confirmed(self, txid) -> int:
+        """Block until the transaction is in a block (an address may have only ONE unconfirmed action at a time,
+        so scripts that send several actions from one wallet wait after each)."""
+        import time
+        end = time.time() + self.wait
+        while time.time() < end:
+            r = self.s.api(self.node, f"/tx/{txid}")
+            if isinstance(r, dict) and r.get("block_idx") is not None:
+                print(f"confirmed in block {r['block_idx']}")
+                return 0
+            time.sleep(2)
+        print(f"not confirmed after {self.wait} s (still pending?): check GET /tx/{txid}")
+        return 2
 
 
 def _units(c: Client, a) -> int:
@@ -115,6 +154,8 @@ def build_parser():
     p = argparse.ArgumentParser(prog="assets_cli", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--node", default=os.environ.get("ARTCOIN_NODE", "http://localhost:5001"))
     p.add_argument("--wallet", default=os.environ.get("ARTCOIN_WALLET", ""))
+    p.add_argument("--wait", action="store_true", help="after sending, wait until a block confirms the transaction")
+    p.add_argument("--wait-timeout", type=int, default=1800, help="seconds --wait waits at most (default 1800)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def cmd(name, *args, **flags):
@@ -157,6 +198,7 @@ def build_parser():
     cc.add_argument("--royalty-bps", type=int, default=0)
     cc.add_argument("--closed", action="store_true", help="a collection nobody can mint into")
     cc.add_argument("--base-uri", default="")
+    cc.add_argument("--provenance", default="", help="SHA-256 (64 hex) over all the metadata, fixed for ever")
     im = cmd("item-mint", "collection", "to", "uri")
     im.add_argument("--sha256", default="")
     cmd("item-transfer", "collection", "token", "to")
@@ -192,11 +234,47 @@ def build_parser():
     sw = cmd("swap", "asset", "dir", "amount")
     sw.add_argument("--min-out", default="0", help="minimum output (tokens or ART, as the amount)")
     sw.add_argument("--units", action="store_true")
+
+    so = cmd("sale-open", "collection", "price")
+    so.add_argument("--start", type=int, default=0, help="first block of the sale (default: now)")
+    so.add_argument("--end", type=int, default=0, help="block at which the sale ends (default 0: no end)")
+    so.add_argument("--per-address", type=int, default=0, help="most items one address may mint (0: no limit)")
+    so.add_argument("--per-tx", type=int, default=5, help="most items per public-mint transaction (1-20)")
+    cmd("sale-close", "collection")
+    cmd("public-mint", "collection", "qty")
+    cmd("mint-batch", "collection", "file")
+    cmd("transfer-batch", "file")
+    ms = cmd("multisend", "asset", "file")
+    ms.add_argument("--units", action="store_true")
     return p
 
 
+def read_lines(path):
+    """Entries of a batch file: one per line, fields split on whitespace, '#' comments and blank lines skipped."""
+    out = []
+    with open(path) as f:
+        for raw in f:
+            line = raw.split("#", 1)[0].strip()
+            if line:
+                out.append(line.split())
+    if not out:
+        raise SystemExit(f"{path}: no entries")
+    return out
+
+
+def send_batches(c, tx_type, entries, make, max_items):
+    """Send `entries` in chunks of `max_items`; `make(chunk)` builds the memo. Stops at the first refusal."""
+    for i in range(0, len(entries), max_items):
+        chunk = entries[i:i + max_items]
+        print(f"entries {i + 1}-{i + len(chunk)} of {len(entries)}")
+        rc = c.tx(tx_type, make(chunk))
+        if rc:
+            return rc
+    return 0
+
+
 def run(a) -> int:
-    c = Client(a.node, a.wallet)
+    c = Client(a.node, a.wallet, a.wait_timeout if a.wait else 0)
     n = a.cmd
     # ---- reads
     if n == "info":
@@ -278,6 +356,8 @@ def run(a) -> int:
             p["mintable"] = False
         if a.base_uri:
             p["base_uri"] = a.base_uri
+        if a.provenance:
+            p["provenance"] = a.provenance
         return c.tx("collection_create", p, c.params["COLLECTION_CREATE_FEE"])
     elif n == "item-mint":
         p = {"collection": a.collection, "to": a.to, "uri": a.uri}
@@ -343,6 +423,48 @@ def run(a) -> int:
             amount_in, min_out = parse_units(a.amount, dec, a.units), parse_art(a.min_out)
         return c.tx("pool_swap", {"asset": a.asset, "dir": a.dir, "amount_in": amount_in, "min_out": min_out},
                     amount_in if a.dir == "buy" else 0)
+    elif n == "sale-open":
+        return c.tx("collection_sale", {"collection": a.collection, "open": True, "price": parse_art(a.price),
+                                        "start": a.start, "end": a.end, "per_address": a.per_address, "per_tx": a.per_tx})
+    elif n == "sale-close":
+        return c.tx("collection_sale", {"collection": a.collection, "open": False})
+    elif n == "public-mint":
+        col = c.get(f"/collection/{a.collection}")
+        if not col.get("sale"):
+            raise SystemExit("this collection has no public mint")
+        qty = int(a.qty)
+        return c.tx("public_mint", {"collection": a.collection, "qty": qty}, col["sale"]["price"] * qty)
+    elif n == "mint-batch":
+        lim = int(c.params.get("MAX_BATCH_ITEMS", 100))
+
+        def item(e):
+            if len(e) not in (2, 3):
+                raise SystemExit(f"mint-batch line needs: address uri [sha256]: {' '.join(e)}")
+            d = {"to": e[0], "uri": e[1]}
+            if len(e) == 3:
+                d["sha256"] = e[2]
+            return d
+        entries = [item(e) for e in read_lines(a.file)]
+        return send_batches(c, "item_mint_batch", entries, lambda ch: {"collection": a.collection, "items": ch}, lim)
+    elif n == "transfer-batch":
+        lim = int(c.params.get("MAX_BATCH_ITEMS", 100))
+
+        def mv(e):
+            if len(e) != 3 or not e[1].isdigit():
+                raise SystemExit(f"transfer-batch line needs: collection item-number address: {' '.join(e)}")
+            return {"collection": e[0], "token": int(e[1]), "to": e[2]}
+        entries = [mv(e) for e in read_lines(a.file)]
+        return send_batches(c, "item_transfer_batch", entries, lambda ch: {"items": ch}, lim)
+    elif n == "multisend":
+        lim = int(c.params.get("MAX_BATCH_ITEMS", 100))
+        dec = c.token(a.asset)["decimals"]
+
+        def out(e):
+            if len(e) != 2:
+                raise SystemExit(f"multisend line needs: address amount: {' '.join(e)}")
+            return {"to": e[0], "amount": parse_units(e[1], dec, a.units)}
+        entries = [out(e) for e in read_lines(a.file)]
+        return send_batches(c, "token_multisend", entries, lambda ch: {"asset": a.asset, "outputs": ch}, lim)
     return 0
 
 

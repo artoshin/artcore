@@ -29,6 +29,17 @@ pub const MAX_BLOCK_BYTES: usize = 1_000_000;
 /// room kept for the header, the coinbase and the display data when packing a candidate (`C.BLOCK_BASE_BYTES`)
 pub const BLOCK_BASE_BYTES: usize = 4_096;
 pub const MAX_ACTION_MEMO: usize = 4096;
+
+/// Most memo characters a transaction of type `t` may carry (`actions.memo_limit`).
+pub fn memo_limit(t: &str) -> usize {
+    if t == "transfer" {
+        256
+    } else if crate::assets::is_batch_type(t) {
+        crate::assets::MAX_BATCH_MEMO
+    } else {
+        MAX_ACTION_MEMO
+    }
+}
 const CONFIRMED_CAP: usize = 100_000;
 const CONFIRMED_KEEP: usize = 80_000;
 const ATTEST_TYPE: &str = "attestation";
@@ -289,7 +300,7 @@ impl Chain {
             if !self.state.chain_id.is_empty() && tx.chain_id != self.state.chain_id {
                 return bad("Chain ID mismatch");
             }
-            let max_memo = if t == "transfer" { 256 } else { MAX_ACTION_MEMO };
+            let max_memo = memo_limit(t);
             if tx.memo.chars().count() > max_memo {
                 return bad("Memo too long");
             }

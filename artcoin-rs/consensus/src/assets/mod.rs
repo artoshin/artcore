@@ -60,9 +60,15 @@ pub const MAX_LISTING_BLOCKS: i128 = 100_000;
 pub const NAME_MAX: usize = 32;
 pub const SYMBOL_MAX: usize = 8;
 pub const URI_MAX: usize = 128;
+/// entries of one item_mint_batch / item_transfer_batch / token_multisend (`C.MAX_BATCH_ITEMS`)
+pub const MAX_BATCH_ITEMS: usize = 100;
+/// memo characters those three batch actions may carry (`C.MAX_BATCH_MEMO`; other actions: `MAX_ACTION_MEMO`)
+pub const MAX_BATCH_MEMO: usize = 32_768;
+/// most items one public_mint may take (`C.MAX_MINT_PER_TX`)
+pub const MAX_MINT_PER_TX: i128 = 20;
 
 /// Every asset action type (`models.ASSET_ACTION_TYPES`).
-pub const ASSET_TYPES: [&str; 26] = [
+pub const ASSET_TYPES: [&str; 31] = [
     "shield_deposit", "shield_withdraw",
     "spool_deposit", "spool_withdraw", "spool_transfer",
     "token_create", "token_transfer", "token_mint", "token_burn",
@@ -71,7 +77,13 @@ pub const ASSET_TYPES: [&str; 26] = [
     "auction_create", "auction_bid", "auction_settle", "auction_cancel",
     "order_place", "order_cancel",
     "pool_create", "pool_add", "pool_remove", "pool_swap",
+    "collection_sale", "public_mint", "item_mint_batch", "item_transfer_batch", "token_multisend",
 ];
+
+/// The batch actions (`models.BATCH_ACTION_TYPES`): they may carry a memo of up to `MAX_BATCH_MEMO` characters.
+pub fn is_batch_type(t: &str) -> bool {
+    t == "item_mint_batch" || t == "item_transfer_batch" || t == "token_multisend"
+}
 
 pub fn is_asset_type(t: &str) -> bool {
     ASSET_TYPES.contains(&t)
@@ -141,6 +153,20 @@ pub struct Collection {
     pub mintable: bool,
     pub base_uri: String,
     pub created: i128,
+    /// SHA-256 over the metadata of every item ("" = none given); emitted in the view only when set
+    pub provenance: String,
+    /// the open public mint, if any; emitted in the view only when set
+    pub sale: Option<Sale>,
+}
+
+/// A collection's public mint (`collection_sale`): buyers mint with `public_mint` and pay `price` per item to the creator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sale {
+    pub price: i128,
+    pub start: i128,
+    pub end: i128,
+    pub per_address: i128,
+    pub per_tx: i128,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +242,8 @@ pub struct AssetState {
     pub shield: BTreeMap<String, shield::Val>,
     /// the shielded staking pools (docs/24-shielded-staking.md); left out of `view()` while empty
     pub spool: BTreeMap<String, shield::Val>,
+    /// "collection:holder" -> items that address took through public_mint; left out of `view()` while empty
+    pub pmints: BTreeMap<String, i128>,
     /// ART held by auctions (bids), buy orders (locks) and pools (ART side); not part of the UTXO set
     pub custody_art: i128,
 }
@@ -270,12 +298,24 @@ impl AssetState {
             ]))
         });
         let collections = self.collections.iter().map(|(k, c)| {
-            (k.clone(), Json::obj([
+            let mut o = Json::obj([
                 ("creator", s(&c.creator)), ("name", s(&c.name)), ("symbol", s(&c.symbol)),
                 ("max_supply", Json::Int(c.max_supply)), ("minted", Json::Int(c.minted)),
                 ("royalty_bps", Json::Int(c.royalty_bps)), ("mintable", Json::Bool(c.mintable)),
                 ("base_uri", s(&c.base_uri)), ("created", Json::Int(c.created)),
-            ]))
+            ]);
+            if let Json::Obj(m) = &mut o {
+                if !c.provenance.is_empty() {
+                    m.insert("provenance".into(), s(&c.provenance));
+                }
+                if let Some(sa) = &c.sale {
+                    m.insert("sale".into(), Json::obj([
+                        ("price", Json::Int(sa.price)), ("start", Json::Int(sa.start)), ("end", Json::Int(sa.end)),
+                        ("per_address", Json::Int(sa.per_address)), ("per_tx", Json::Int(sa.per_tx)),
+                    ]));
+                }
+            }
+            (k.clone(), o)
         });
         let items = self.items.iter().map(|(k, i)| {
             (k.clone(), Json::obj([("owner", s(&i.owner)), ("uri", s(&i.uri)), ("sha256", s(&i.sha256))]))
@@ -327,6 +367,11 @@ impl AssetState {
             ("lp", Json::Obj(self.lp.iter().map(|(k, v)| (k.clone(), Json::Int(*v))).collect())),
             ("meta", Json::obj([("custody_art", Json::Int(self.custody_art)), ("order_seq", Json::Int(self.order_seq))])),
         ]);
+        if !self.pmints.is_empty() {
+            if let Json::Obj(m) = &mut v {
+                m.insert("pmints".into(), Json::Obj(self.pmints.iter().map(|(k, x)| (k.clone(), Json::Int(*x))).collect()));
+            }
+        }
         for (name, table) in [("shield", &self.shield), ("spool", &self.spool)] {
             if table.is_empty() {
                 continue;
@@ -379,10 +424,20 @@ impl AssetState {
         }
         for (k, v) in obj(m, "collections")? {
             let r = rec(v)?;
+            let sale = match r.get("sale") {
+                None => None,
+                Some(v) => {
+                    let sm = rec(v)?;
+                    Some(Sale { price: n(sm, "price")?, start: n(sm, "start")?, end: n(sm, "end")?,
+                                per_address: n(sm, "per_address")?, per_tx: n(sm, "per_tx")? })
+                }
+            };
             a.collections.insert(k.clone(), Collection {
                 creator: st(r, "creator")?, name: st(r, "name")?, symbol: st(r, "symbol")?,
                 max_supply: n(r, "max_supply")?, minted: n(r, "minted")?, royalty_bps: n(r, "royalty_bps")?,
                 mintable: b(r, "mintable")?, base_uri: st(r, "base_uri")?, created: n(r, "created")?,
+                provenance: if r.contains_key("provenance") { st(r, "provenance")? } else { String::new() },
+                sale,
             });
         }
         for (k, v) in obj(m, "items")? {
@@ -443,6 +498,11 @@ impl AssetState {
                     };
                     table.insert(k.clone(), val);
                 }
+            }
+        }
+        if let Some(pv) = m.get("pmints") {
+            for (k, v) in pv.as_obj().ok_or("snapshot: assets pmints is not an object")? {
+                a.pmints.insert(k.clone(), v.as_int().ok_or("snapshot: assets pmints value is not an integer")?);
             }
         }
         let meta = obj(m, "meta")?;
@@ -787,7 +847,7 @@ fn token_burn(st: &mut AssetState, tx: &Tx, d: &M) -> R {
 // -- collection / item actions ---------------------------------------------------------------------------------
 
 fn create_collection(st: &mut AssetState, tx: &Tx, d: &M) -> R {
-    if !check_keys(d, &["name", "symbol"], &["max_supply", "royalty_bps", "mintable", "base_uri"]) {
+    if !check_keys(d, &["name", "symbol"], &["max_supply", "royalty_bps", "mintable", "base_uri", "provenance"]) {
         bad!("Invalid collection_create payload");
     }
     let name = match text(d, "name") {
@@ -833,6 +893,14 @@ fn create_collection(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     } else {
         ""
     };
+    let provenance = if d.contains_key("provenance") {
+        match text(d, "provenance") {
+            Some(h) if h.is_empty() || valid_sha256(h) => h,
+            _ => bad!("Invalid provenance"),
+        }
+    } else {
+        ""
+    };
     if count_where(&st.collections, |c| c.creator == tx.sender) >= MAX_COLLECTIONS_PER_CREATOR {
         bad!("Collection limit per creator reached");
     }
@@ -843,6 +911,7 @@ fn create_collection(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     st.collections.insert(cid, Collection {
         creator: tx.sender.to_string(), name: name.to_string(), symbol: symbol.to_string(), max_supply, minted: 0,
         royalty_bps: royalty, mintable, base_uri: base_uri.to_string(), created: tx.block_index,
+        provenance: provenance.to_string(), sale: None,
     });
     Ok(())
 }
@@ -884,6 +953,261 @@ fn item_mint(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     let minted = col.minted + 1;
     st.collections.get_mut(&cid).unwrap().minted = minted;
     st.items.insert(format!("{cid}:{minted}"), Item { owner: to.unwrap().to_string(), uri: uri.to_string(), sha256: digest.to_string() });
+    Ok(())
+}
+
+/// The list under `key`: 1..MAX_BATCH_ITEMS objects (`assets._batch`).
+fn batch<'a>(d: &'a M, key: &str) -> Option<Vec<&'a M>> {
+    match d.get(key) {
+        Some(PyJson::Arr(v)) if (1..=MAX_BATCH_ITEMS).contains(&v.len()) => v.iter().map(|e| e.as_obj()).collect(),
+        _ => None,
+    }
+}
+
+fn item_mint_batch(st: &mut AssetState, tx: &Tx, d: &M) -> R {
+    if !check_keys(d, &["collection", "items"], &[]) {
+        bad!("Invalid item_mint_batch payload");
+    }
+    let entries = match batch(d, "items") {
+        Some(e) => e,
+        None => bad!(format!("items must be a list of 1-{MAX_BATCH_ITEMS} objects")),
+    };
+    let cid = match text(d, "collection") {
+        Some(c) if st.collections.contains_key(c) => c.to_string(),
+        _ => bad!("Collection not found"),
+    };
+    let col = st.collections[&cid].clone();
+    if col.creator != tx.sender {
+        bad!("Only the creator can mint");
+    }
+    if !col.mintable {
+        bad!("Collection is closed");
+    }
+    if col.minted + entries.len() as i128 > col.max_supply {
+        bad!("Not enough items left in the collection");
+    }
+    let mut new_items = Vec::with_capacity(entries.len());
+    for e in &entries {
+        if !check_keys(e, &["to", "uri"], &["sha256"]) {
+            bad!("Invalid item_mint_batch entry");
+        }
+        let to = text(e, "to");
+        if !valid_holder(to) {
+            bad!("Invalid item recipient");
+        }
+        let uri = match text(e, "uri") {
+            Some(u) if valid_uri(u) => u,
+            _ => bad!("Invalid uri"),
+        };
+        let digest = if e.contains_key("sha256") {
+            match text(e, "sha256") {
+                Some(h) if h.is_empty() || valid_sha256(h) => h,
+                _ => bad!("Invalid sha256"),
+            }
+        } else {
+            ""
+        };
+        new_items.push(Item { owner: to.unwrap().to_string(), uri: uri.to_string(), sha256: digest.to_string() });
+    }
+    let mut minted = col.minted;
+    for it in new_items {
+        minted += 1;
+        st.items.insert(format!("{cid}:{minted}"), it);
+    }
+    st.collections.get_mut(&cid).unwrap().minted = minted;
+    Ok(())
+}
+
+fn item_transfer_batch(st: &mut AssetState, tx: &Tx, d: &M) -> R {
+    if !check_keys(d, &["items"], &[]) {
+        bad!("Invalid item_transfer_batch payload");
+    }
+    let entries = match batch(d, "items") {
+        Some(e) => e,
+        None => bad!(format!("items must be a list of 1-{MAX_BATCH_ITEMS} objects")),
+    };
+    let mut moves: Vec<(String, String)> = Vec::with_capacity(entries.len());
+    for e in &entries {
+        if !check_keys(e, &["collection", "token", "to"], &[]) {
+            bad!("Invalid item_transfer_batch entry");
+        }
+        let (key, owner) = match find_item(st, e) {
+            Some((k, it)) => (k, it.owner.clone()),
+            None => bad!("Item not found"),
+        };
+        if owner != tx.sender {
+            bad!("Not your item");
+        }
+        let to = text(e, "to");
+        if !valid_holder(to) || to == Some(tx.sender) {
+            bad!("Invalid item recipient");
+        }
+        if moves.iter().any(|(k, _)| *k == key) {
+            bad!("The same item appears twice");
+        }
+        moves.push((key, to.unwrap().to_string()));
+    }
+    for (key, to) in moves {
+        st.items.get_mut(&key).unwrap().owner = to;
+    }
+    Ok(())
+}
+
+fn token_multisend(st: &mut AssetState, tx: &Tx, d: &M) -> R {
+    if !check_keys(d, &["asset", "outputs"], &[]) {
+        bad!("Invalid token_multisend payload");
+    }
+    let asset = match text(d, "asset") {
+        Some(a) if st.tokens.contains_key(a) => a.to_string(),
+        _ => bad!("Token not found"),
+    };
+    let outs = match batch(d, "outputs") {
+        Some(o) => o,
+        None => bad!(format!("outputs must be a list of 1-{MAX_BATCH_ITEMS} objects")),
+    };
+    let mut pays: Vec<(String, i128)> = Vec::with_capacity(outs.len());
+    let mut total: i128 = 0;
+    for o in &outs {
+        if !check_keys(o, &["to", "amount"], &[]) {
+            bad!("Invalid token_multisend output");
+        }
+        let to = text(o, "to");
+        if !valid_holder(to) || to == Some(tx.sender) {
+            bad!("Invalid token recipient");
+        }
+        let amt = match int(o, "amount") {
+            Some(a) if a > 0 && a <= MAX_TOKEN_SUPPLY => a,
+            _ => bad!("Invalid amount"),
+        };
+        total += amt; // at most 100 x 10^30 < i128::MAX
+        pays.push((to.unwrap().to_string(), amt));
+    }
+    if st.bal(&asset, tx.sender) < total {
+        bad!("Insufficient token balance");
+    }
+    st.add_bal(&asset, tx.sender, -total);
+    for (to, amt) in pays {
+        st.add_bal(&asset, &to, amt);
+    }
+    Ok(())
+}
+
+fn collection_sale(st: &mut AssetState, tx: &Tx, d: &M) -> R {
+    const SALE: [&str; 5] = ["price", "start", "end", "per_address", "per_tx"];
+    let opening = match flag(d, "open") {
+        Some(true) => {
+            if !check_keys(d, &["collection", "open", "price", "start", "end", "per_address", "per_tx"], &[]) {
+                bad!("Invalid collection_sale payload");
+            }
+            true
+        }
+        Some(false) => {
+            if !check_keys(d, &["collection", "open"], &[]) {
+                bad!("Invalid collection_sale payload");
+            }
+            false
+        }
+        None => bad!("open must be true or false"),
+    };
+    let cid = match text(d, "collection") {
+        Some(c) if st.collections.contains_key(c) => c.to_string(),
+        _ => bad!("Collection not found"),
+    };
+    let col = st.collections[&cid].clone();
+    if col.creator != tx.sender {
+        bad!("Only the creator can open or close a public mint");
+    }
+    if !opening {
+        if col.sale.is_none() {
+            bad!("The collection has no public mint");
+        }
+        st.collections.get_mut(&cid).unwrap().sale = None;
+        return Ok(());
+    }
+    if !col.mintable {
+        bad!("Collection is closed");
+    }
+    if col.base_uri.is_empty() {
+        bad!("A public mint needs the collection's base_uri (item n gets base_uri + n + .json)");
+    }
+    let mut v = [0i128; 5];
+    for (i, k) in SALE.iter().enumerate() {
+        v[i] = match int(d, k) {
+            Some(x) => x,
+            None => bad!("Sale values must be integers"),
+        };
+    }
+    let [price, start, end, per_addr, per_tx] = v;
+    if !(0..=tx.max_supply).contains(&price) {
+        bad!("Invalid price");
+    }
+    if start < 0 || !(end == 0 || (end > start && end > tx.block_index)) {
+        bad!("Invalid start / end height");
+    }
+    if !(0..=MAX_COLLECTION_SUPPLY).contains(&per_addr) {
+        bad!("Invalid per_address limit");
+    }
+    if !(1..=MAX_MINT_PER_TX).contains(&per_tx) {
+        bad!(format!("per_tx must be 1-{MAX_MINT_PER_TX}"));
+    }
+    st.collections.get_mut(&cid).unwrap().sale = Some(Sale { price, start, end, per_address: per_addr, per_tx });
+    Ok(())
+}
+
+/// ART a public_mint carries: price x qty (`assets.public_mint_amount`).
+fn public_mint_amount(st: &AssetState, d: &M) -> Option<i128> {
+    let qty = int(d, "qty")?;
+    if !(1..=MAX_MINT_PER_TX).contains(&qty) {
+        return None;
+    }
+    let sale = st.collections.get(text(d, "collection")?)?.sale.as_ref()?;
+    Some(sale.price * qty) // price <= max supply, qty <= 20: no overflow
+}
+
+fn public_mint(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
+    if !check_keys(d, &["collection", "qty"], &[]) {
+        bad!("Invalid public_mint payload");
+    }
+    let cid = match text(d, "collection") {
+        Some(c) if st.collections.contains_key(c) => c.to_string(),
+        _ => bad!("Collection not found"),
+    };
+    let col = st.collections[&cid].clone();
+    let sale = match &col.sale {
+        Some(s) => s.clone(),
+        None => bad!("The collection has no public mint"),
+    };
+    let qty = int(d, "qty").unwrap_or(0);
+    if !col.mintable {
+        bad!("Collection is closed");
+    }
+    if tx.block_index < sale.start {
+        bad!("The public mint has not started");
+    }
+    if sale.end != 0 && tx.block_index >= sale.end {
+        bad!("The public mint has ended");
+    }
+    if !(1..=sale.per_tx).contains(&qty) {
+        bad!(format!("qty must be 1-{}", sale.per_tx));
+    }
+    if col.minted + qty > col.max_supply {
+        bad!("Not enough items left in the collection");
+    }
+    let mkey = format!("{cid}:{}", tx.sender);
+    let had = st.pmints.get(&mkey).copied().unwrap_or(0);
+    if sale.per_address != 0 && had + qty > sale.per_address {
+        bad!("Mint limit per address reached");
+    }
+    let mut minted = col.minted;
+    for _ in 0..qty {
+        minted += 1;
+        st.items.insert(format!("{cid}:{minted}"), Item {
+            owner: tx.sender.to_string(), uri: format!("{}{minted}.json", col.base_uri), sha256: String::new(),
+        });
+    }
+    st.collections.get_mut(&cid).unwrap().minted = minted;
+    st.pmints.insert(mkey, had + qty);
+    pay(out, tx, &col.creator, tx.amount); // all of it to the creator (no protocol fee)
     Ok(())
 }
 
@@ -940,7 +1264,8 @@ pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>
     Some(match t {
         "token_create" => TOKEN_CREATE_FEE,
         "collection_create" => COLLECTION_CREATE_FEE,
-        "item_mint" => ITEM_MINT_FEE,
+        "item_mint" | "item_mint_batch" => ITEM_MINT_FEE,
+        "public_mint" => return public_mint_amount(st, d),
         "shield_deposit" => return shield::deposit_amount(d),
         "spool_deposit" => return spool::deposit_amount(st, d),
         "listing_buy" => return market::buy_amount(st, d),
@@ -982,6 +1307,11 @@ pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
         "pool_add" => amm::pool_add(st, tx, d, out),
         "pool_remove" => amm::pool_remove(st, tx, d, out),
         "pool_swap" => amm::pool_swap(st, tx, d, out),
+        "collection_sale" => collection_sale(st, tx, d),
+        "public_mint" => public_mint(st, tx, d, out),
+        "item_mint_batch" => item_mint_batch(st, tx, d),
+        "item_transfer_batch" => item_transfer_batch(st, tx, d),
+        "token_multisend" => token_multisend(st, tx, d),
         _ => bad!(format!("Unknown action {t:?}")),
     }
 }

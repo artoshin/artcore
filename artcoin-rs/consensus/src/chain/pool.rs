@@ -132,7 +132,7 @@ impl Mempool {
         if (tx.timestamp as f64) > now + 600.0 {
             return Err("TX timestamp in the future (10+ min): reject".into());
         }
-        let max_memo = if tx.tx_type == "transfer" { 256 } else { MAX_ACTION_MEMO };
+        let max_memo = crate::chain::memo_limit(&tx.tx_type);
         if tx.memo.chars().count() > max_memo {
             return Err(format!("Memo too long: {} chars", tx.memo.chars().count()));
         }
@@ -143,7 +143,6 @@ impl Mempool {
         let confirmed = *chain.state.account_nonces.get(&tx.sender).unwrap_or(&0);
         let pend: Vec<&Transaction> = self.pending_of(&tx.sender).collect();
         let same = pend.iter().any(|t| t.nonce == tx.nonce);
-        let others: Vec<&&Transaction> = pend.iter().filter(|t| t.nonce != tx.nonce).collect();
         let nxt = pend.iter().map(|t| t.nonce).chain(std::iter::once(confirmed)).max().unwrap_or(confirmed) + 1;
         if tx.nonce <= confirmed {
             return Err(format!("Invalid nonce: {} (expected {})", tx.nonce, nxt));
@@ -153,12 +152,6 @@ impl Mempool {
         }
         if !same && pend.len() >= self.cfg.max_pending_per_sender {
             return Err(format!("Too many unconfirmed transactions from this address (max {})", self.cfg.max_pending_per_sender));
-        }
-        if tx.tx_type != "transfer" && !others.is_empty() {
-            return Err("An action needs the sender's earlier transactions to confirm first".into());
-        }
-        if others.iter().any(|t| t.tx_type != "transfer") {
-            return Err("The sender has a pending action; wait for it to confirm".into());
         }
         let queued: i128 = pend.iter().filter(|t| t.nonce < tx.nonce).map(|t| t.amount + t.fee).sum();
         let bal = chain.balance(&tx.sender) - queued;
@@ -173,8 +166,17 @@ impl Mempool {
             if !self.action_allowed(&tx.sender, now) {
                 return Err("Too many rejected actions from this address; try again in a minute".into());
             }
-            // dry-run the state transition on the current tip; the scratch copy is simply dropped
+            // dry-run the state transition on the current tip, after the sender's own earlier queued transactions;
+            // the scratch copy is simply dropped
             let mut sc = chain.scratch(chain.state.tip_height as i128 + 1, now as i128);
+            let mut earlier: Vec<Transaction> = self.pending_of(&tx.sender).filter(|t| t.nonce < tx.nonce).cloned().collect();
+            earlier.sort_by_key(|t| t.nonce);
+            for prev in &earlier {
+                if chain.tx_problem(prev, &mut sc).is_err() {
+                    self.note_action_failure(&tx.sender, now);
+                    return Err("An earlier queued transaction of this address no longer applies; wait for the next block".into());
+                }
+            }
             if let Err(e) = chain.tx_problem(tx, &mut sc) {
                 self.note_action_failure(&tx.sender, now);
                 return Err(msg_of(e));
@@ -251,13 +253,49 @@ impl Mempool {
 
     /// The chain advanced by `block` (extension): its attestations leave the pool, and so does everything it confirmed
     /// or made stale.  (Python: `_submit_block` tail.)
-    pub fn on_block(&mut self, chain: &Chain, block: &Block) {
+    pub fn on_block(&mut self, chain: &Chain, block: &Block, now: f64) {
         for tx in &block.transactions {
             if tx.tx_type == ATTEST_TYPE {
                 self.attest.remove(&(tx.nonce, tx.sender.clone()));
             }
         }
         self.drop_confirmed(chain);
+        self.evict_dead(chain, now);
+    }
+
+    /// `_evict_dead_pending` (mempool policy): replay each sender's queue in nonce order on the new state; the first
+    /// refused transaction and everything queued behind it leave the pool. Returns how many left.
+    pub fn evict_dead(&mut self, chain: &Chain, now: f64) -> usize {
+        let mut by_sender: BTreeMap<String, Vec<Transaction>> = BTreeMap::new();
+        for t in self.pending.iter().filter(|t| is_user_type(&t.tx_type)) {
+            by_sender.entry(t.sender.clone()).or_default().push(t.clone());
+        }
+        if by_sender.is_empty() {
+            return 0;
+        }
+        let ts = (now as i128).max(chain.ctx.tip_timestamp as i128 + 1);
+        let nxt = chain.state.tip_height as i128 + 1;
+        let mut dead: HashSet<String> = HashSet::new();
+        for (sender, mut txs) in by_sender {
+            txs.sort_by_key(|t| t.nonce);
+            if txs[0].nonce != chain.state.account_nonces.get(&sender).copied().unwrap_or(0) + 1 {
+                continue; // a nonce gap: not ours to judge here
+            }
+            let mut sc = chain.scratch(nxt, ts);
+            for (i, t) in txs.iter().enumerate() {
+                if let Err(e) = chain.tx_problem(t, &mut sc) {
+                    if !msg_of(e).starts_with("Duplicate") {
+                        dead.extend(txs[i..].iter().map(|x| x.tx_hash()));
+                        break;
+                    }
+                }
+            }
+        }
+        let before = self.pending.len();
+        if !dead.is_empty() {
+            self.pending.retain(|t| !(is_user_type(&t.tx_type) && dead.contains(&t.tx_hash())));
+        }
+        before - self.pending.len()
     }
 
     /// Drop what the chain already confirmed or made stale (also used after a reorg).

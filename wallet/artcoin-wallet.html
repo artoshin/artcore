@@ -1325,6 +1325,7 @@ function memoValue(v){                     // token quantities reach 10^30: BigI
   if (typeof v === 'boolean') return v ? 'true' : 'false';
   if (typeof v === 'string') return JSON.stringify(v);
   if (Array.isArray(v)) return '[' + v.map(memoValue).join(',') + ']';      // e.g. the `ring` and `s` lists of a withdrawal
+  if (v && typeof v === 'object') return memoJson(v);                      // the entries of a batch action
   throw new Error('Unsupported memo value');
 }
 function memoJson(o){                      // sorted keys, compact: byte-identical to Wallet._j() (sort_keys, no spaces)
@@ -1350,6 +1351,7 @@ const artOf = s => parseDec(s, 8);
 function put(o, k, v){ if (v !== undefined && v !== '' && v !== null) o[k] = v; }
 const intOf = s => { s = String(s).trim(); if (!/^\d+$/.test(s)) throw new Error('Whole number needed: ' + s); return Number(s); };
 const optInt = s => (String(s).trim() === '' ? undefined : intOf(s));
+const linesOf = s => String(s).split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => l.split(/\s+/));
 
 // each action: label, hint, fields [id, label, kind (text|bool|side|tif|dir), placeholder], build(values) -> {type, memo, amount}
 const ASSET_ACTIONS = {
@@ -1419,6 +1421,25 @@ const ASSET_ACTIONS = {
     build: async v => { const a = artOf(v.art); return { type: 'pool_add', memo: { asset: v.asset, token_amount: await unitsOf(v.asset, v.tokens), art: Number(a), min_lp: optInt(v.min_lp) || 0 }, amount: a }; } },
   pool_remove: { label: 'Remove liquidity', fields: [['asset','Token id','text'], ['lp','LP shares to burn','text']],
     build: async v => ({ type: 'pool_remove', memo: { asset: v.asset, lp: intOf(v.lp), min_token: 0, min_art: 0 }, amount: 0n }) },
+  collection_sale: { label: 'Open a public mint for my collection', hint: 'Buyers mint with "Mint from a public sale" and pay the price per item to you. Item n gets base URI + n + .json. Start/end are block heights (end 0 = no end); per address 0 = no limit.', fields: [
+      ['collection','Collection id','text'], ['price','Price per item (ART)','text'], ['start','Start block','text','0'], ['end','End block (0 = none)','text','0'],
+      ['per_address','Most items per address (0 = no limit)','text','0'], ['per_tx','Most items per transaction (1-20)','text','5']],
+    build: async v => ({ type: 'collection_sale', memo: { collection: v.collection, open: true, price: Number(artOf(v.price)), start: intOf(v.start || '0'),
+      end: intOf(v.end || '0'), per_address: intOf(v.per_address || '0'), per_tx: intOf(v.per_tx || '1') }, amount: 0n }) },
+  collection_sale_close: { label: 'Close the public mint of my collection', fields: [['collection','Collection id','text']],
+    build: async v => ({ type: 'collection_sale', memo: { collection: v.collection, open: false }, amount: 0n }) },
+  public_mint: { label: 'Mint from a public sale', hint: 'The price is read from the node and taken from your balance.', fields: [['collection','Collection id','text'], ['qty','How many','text','1']],
+    build: async v => { const c = await nodeGet('/collection/' + encodeURIComponent(v.collection));
+      if (!c.sale) throw new Error('This collection has no public mint'); const q = intOf(v.qty);
+      return { type: 'public_mint', memo: { collection: v.collection, qty: q }, amount: BigInt(c.sale.price) * BigInt(q) }; } },
+  item_mint_batch: { label: 'Mint many NFTs at once', hint: 'One line per item: address uri [sha256]. Up to 100 lines.', fields: [['collection','Collection id','text'], ['lines','Items','area']],
+    build: async v => ({ type: 'item_mint_batch', memo: { collection: v.collection, items: linesOf(v.lines).map(([to, uri, sha]) => { const e = { to, uri }; put(e, 'sha256', sha); return e; }) },
+      amount: BigInt((await assetParams()).ITEM_MINT_FEE) }) },
+  item_transfer_batch: { label: 'Send many NFTs at once', hint: 'One line per item: collection item-number address. Up to 100 lines.', fields: [['lines','Items','area']],
+    build: async v => ({ type: 'item_transfer_batch', memo: { items: linesOf(v.lines).map(([collection, token, to]) => ({ collection, token: intOf(token), to })) }, amount: 0n }) },
+  token_multisend: { label: 'Send a token to many addresses', hint: 'One line per recipient: address amount (whole tokens). Up to 100 lines.', fields: [['asset','Token id','text'], ['lines','Recipients','area']],
+    build: async v => { const d = (await tokenInfo(v.asset)).decimals;
+      return { type: 'token_multisend', memo: { asset: v.asset, outputs: linesOf(v.lines).map(([to, amt]) => ({ to, amount: parseDec(amt, d) })) }, amount: 0n }; } },
   pool_swap: { label: 'Swap in a pool', hint: 'A minimum output of 0 accepts any price. Check the quote first (GET /amm/quote).', fields: [
       ['asset','Token id','text'], ['dir','Direction','dir'], ['amount','Amount in (ART when buying tokens, whole tokens when selling)','text'], ['min_out','Minimum output (optional)','text']],
     build: async v => { const t = await tokenInfo(v.asset), buy = v.dir === 'buy';
@@ -1439,7 +1460,8 @@ function renderAssetForm(){
       const opts = kind === 'bool' ? [['false','No'],['true','Yes']] : kind === 'side' ? [['buy','Buy'],['sell','Sell']]
         : kind === 'tif' ? [['gtc','Good till cancelled'],['ioc','Immediate or cancel'],['post_only','Post only (maker only)']] : [['buy','Buy tokens with ART'],['sell','Sell tokens for ART']];
       for (const [v, t] of opts){ const o = assetEl('option', t); o.value = v; inp.appendChild(o); }
-    } else { inp = assetEl('input'); if (ph) inp.placeholder = ph; }
+    } else if (kind === 'area'){ inp = assetEl('textarea'); inp.rows = 6; inp.style.width = '100%'; inp.style.fontFamily = 'monospace'; }
+    else { inp = assetEl('input'); if (ph) inp.placeholder = ph; }
     inp.id = 'af_' + id; box.appendChild(inp);
   }
   $('assetHint').textContent = spec.hint || '';

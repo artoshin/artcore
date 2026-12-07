@@ -230,6 +230,67 @@ def build():
     good_block([act(dave, "auction_settle", {"auction": auc})])
     good_block([act(carol, "item_burn", {"collection": gal, "token": 1}),
                 act(bob, "item_transfer", {"collection": gal, "token": 4, "to": alice.address})])
+
+    # ---- rules v6: public mint, batch mint, batch item transfer, token multisend, several actions of one sender per block
+    PROV = "cd" * 32
+    good_block([act(bob, "collection_create", {"name": "Drops", "symbol": "DRP", "max_supply": 12,
+                                               "base_uri": "ipfs://bafydrops/", "provenance": PROV}, C.COLLECTION_CREATE_FEE),
+                act(alice, "collection_create", {"name": "Big", "symbol": "BIG", "max_supply": 200}, C.COLLECTION_CREATE_FEE)])
+    drp = [k for k, c in bc.assets.t["collections"].items() if c["symbol"] == "DRP"][0]
+    big = [k for k, c in bc.assets.t["collections"].items() if c["symbol"] == "BIG"][0]
+    sale = {"collection": drp, "open": True, "price": ART, "start": 0, "end": 0, "per_address": 3, "per_tx": 2}
+    bad_block("sale_not_creator", [], act(alice, "collection_sale", sale), carol, "Only the creator")
+    bad_block("sale_without_base_uri", [], act(bob, "collection_sale", dict(sale, collection=gal)), carol, "base_uri")
+    bad_block("sale_per_tx_too_big", [], act(bob, "collection_sale", dict(sale, per_tx=C.MAX_MINT_PER_TX + 1)), carol, "per_tx")
+    bad_block("public_mint_without_sale", [], act(carol, "public_mint", {"collection": drp, "qty": 1}, ART), alice)
+    h = bc.height
+    good_block([act(bob, "collection_sale", dict(sale, start=h + 10))])
+    bad_block("public_mint_not_started", [], act(carol, "public_mint", {"collection": drp, "qty": 1}, ART), alice, "not started")
+    h = bc.height
+    good_block([act(bob, "collection_sale", dict(sale, end=h + 4))])
+    good_block([act(carol, "public_mint", {"collection": drp, "qty": 2}, 2 * ART),
+                act(dave, "public_mint", {"collection": drp, "qty": 1}, ART)])
+    bad_block("public_mint_over_address_limit", [], act(carol, "public_mint", {"collection": drp, "qty": 2}, 2 * ART), alice, "limit")
+    bad_block("public_mint_wrong_amount", [], act(dave, "public_mint", {"collection": drp, "qty": 1}, ART - 1), alice)
+    bad_block("public_mint_qty_above_per_tx", [], act(dave, "public_mint", {"collection": drp, "qty": 3}, 3 * ART), alice, "qty")
+    while bc.height + 1 < bc.assets.t["collections"][drp]["sale"]["end"]:
+        good_block([])
+    bad_block("public_mint_ended", [], act(dave, "public_mint", {"collection": drp, "qty": 1}, ART), alice, "ended")
+    good_block([act(bob, "collection_sale", {"collection": drp, "open": False})])
+    bad_block("sale_close_twice", [], act(bob, "collection_sale", {"collection": drp, "open": False}), alice, "no public mint")
+    # batch mint (one action, a memo longer than the 4,096 characters of other actions) and its limits
+    many = [{"to": w.address, "uri": URI + "/" + str(i) + "/" + "m" * 40} for i, w in
+            enumerate([alice, bob, carol, dave] * 10)]
+    assert len(json.dumps(many)) > 4096
+    good_block([act(alice, "item_mint_batch", {"collection": big, "items": many}, C.ITEM_MINT_FEE),
+                act(bob, "item_mint_batch", {"collection": drp, "items": [
+                    {"to": alice.address, "uri": URI + "/a"}, {"to": dave.address, "uri": URI + "/d", "sha256": "ef" * 32}]},
+                    C.ITEM_MINT_FEE)])
+    bad_block("item_mint_batch_not_creator", [], act(carol, "item_mint_batch", {"collection": big, "items": many[:2]}), alice)
+    bad_block("item_mint_batch_over_supply", [], act(bob, "item_mint_batch", {"collection": drp, "items": [
+        {"to": bob.address, "uri": URI}] * 8}), alice, "left")
+    bad_block("item_mint_batch_empty", [], act(alice, "item_mint_batch", {"collection": big, "items": []}), bob)
+    bad_block("item_mint_batch_bad_entry", [], act(alice, "item_mint_batch", {"collection": big, "items": [
+        {"to": bob.address, "uri": URI}, {"to": bob.address, "uri": "http://x"}]}), bob)
+    # mass transfer: carol owns DRP items 1 and 2 (public mint) and some BIG items
+    mine_big = sorted(int(k.split(":")[1]) for k, it in bc.assets.t["items"].items()
+                      if k.startswith(big + ":") and it["owner"] == carol.address)[:3]
+    good_block([act(carol, "item_transfer_batch", {"items": [
+        {"collection": drp, "token": 1, "to": dave.address}, {"collection": drp, "token": 2, "to": alice.address}] + [
+        {"collection": big, "token": n, "to": bob.address} for n in mine_big]})])
+    bad_block("item_transfer_batch_twice", [], act(dave, "item_transfer_batch", {"items": [
+        {"collection": drp, "token": 1, "to": bob.address}, {"collection": drp, "token": 1, "to": carol.address}]}), alice, "twice")
+    bad_block("item_transfer_batch_not_owner", [], act(dave, "item_transfer_batch", {"items": [
+        {"collection": drp, "token": 1, "to": bob.address}, {"collection": drp, "token": 2, "to": bob.address}]}), alice, "Not your")
+    # token multisend, and two actions of one sender in one block
+    good_block([act(alice, "token_multisend", {"asset": gld, "outputs": [
+        {"to": bob.address, "amount": 10}, {"to": carol.address, "amount": 20}, {"to": dave.address, "amount": 30},
+        {"to": dave.address, "amount": 5}]}),
+                act(alice, "token_transfer", {"asset": gld, "to": bob.address, "amount": 7})])
+    bad_block("token_multisend_insufficient", [], act(dave, "token_multisend", {"asset": gld, "outputs": [
+        {"to": bob.address, "amount": 10 ** 9}, {"to": carol.address, "amount": 30}]}), alice, "Insufficient")
+    bad_block("token_multisend_to_self", [], act(dave, "token_multisend", {"asset": gld, "outputs": [
+        {"to": dave.address, "amount": 1}]}), alice)
     out["final_state_hash"] = state_hash(bc)
     out["final_state_view"] = state_view(bc)
     return out, bc

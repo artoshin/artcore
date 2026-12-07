@@ -33,9 +33,11 @@ class Env:
         bc = self.bc
         orig = bc._new_tx_ctx
 
-        def spy(*a, **k):
-            ctx = orig(*a, **k)
-            bc._last_ctx = ctx
+        bc._ctxs = []
+
+        def spy(*a, **k):                   # the FIRST context made inside submit_block is the block's own (the node
+            ctx = orig(*a, **k)             # makes more afterwards, e.g. to clean up its mempool)
+            bc._ctxs.append(ctx)
             return ctx
         bc._new_tx_ctx = spy
         self.miner = Wallet("miner")
@@ -63,8 +65,11 @@ class Env:
             self.add(tx)
         before = self.supply()
         blk = mine_instant(bc, self.miner.address)
+        mark = len(bc._ctxs)
         ok, msg = bc.submit_block(blk)
         assert ok, msg
+        bc._last_ctx = bc._ctxs[mark]
+        del bc._ctxs[:]
         included = {t.tx_hash() for t in blk.transactions}
         if not added:                      # (a randomly generated batch may lose a tx that an earlier one invalidated)
             for tx in txs:

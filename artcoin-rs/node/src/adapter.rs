@@ -59,7 +59,7 @@ impl RustChain {
         let RustChain { pc, pool } = self;
         let chain = pc.fork().chain();
         match &outcome {
-            Outcome::Extended => pool.on_block(chain, b),
+            Outcome::Extended => pool.on_block(chain, b, t),
             Outcome::Reorg { fork_at, .. } => {
                 let from = fork_at.saturating_sub(base).min(tail.len());
                 pool.drop_confirmed(chain);

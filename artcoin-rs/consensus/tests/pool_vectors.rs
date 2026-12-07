@@ -9,8 +9,8 @@ use artcoin_consensus::params::Params;
 use serde_json::Value;
 use std::collections::HashMap;
 
-const HEADS: [&str; 23] = [
-    "Invalid nonce", "Too many unconfirmed", "An action needs", "The sender has a pending action", "Insufficient balance",
+const HEADS: [&str; 22] = [
+    "Invalid nonce", "Too many unconfirmed", "An earlier queued transaction", "Insufficient balance",
     "Fee too low", "Mempool full", "Duplicate transaction", "RBF fee insufficient", "TX too old", "TX timestamp in the future",
     "Memo too long", "Amount too small", "Replay attack", "Chain ID mismatch", "Too many rejected actions", "Negative amount",
     "Invalid sender", "Invalid recipient", "Signature and public key required", "Public key does not match",
@@ -127,7 +127,7 @@ fn pool_and_template_match_python() {
                     let text = op["block"].to_string();
                     let b = block_from_json(&text).unwrap();
                     chain.submit_block(&b, text.len(), now as i128).unwrap_or_else(|e| panic!("{at}: {e:?}"));
-                    pool.on_block(&chain, &b);
+                    pool.on_block(&chain, &b, now);
                     assert_eq!(chain.state_hash(), s(&op["state_hash"]), "{at}: state_hash");
                 }
                 other => panic!("unknown op {other}"),

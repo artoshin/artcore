@@ -25,7 +25,10 @@ ASSET_ACTION_TYPES = SHIELD_ACTION_TYPES + SPOOL_ACTION_TYPES + (
     "auction_create", "auction_bid", "auction_settle", "auction_cancel",
     "order_place", "order_cancel",
     "pool_create", "pool_add", "pool_remove", "pool_swap",
+    "collection_sale", "public_mint", "item_mint_batch", "item_transfer_batch", "token_multisend",
 )
+# batch actions may carry a longer memo (C.MAX_BATCH_MEMO instead of actions.MAX_ACTION_MEMO)
+BATCH_ACTION_TYPES = ("item_mint_batch", "item_transfer_batch", "token_multisend")
 ACTION_TYPES = ("nft_transfer", "nft_merge", "validator_register",
                 "validator_set_name", "validator_exit", "validator_commission", "validator_slash",
                 "stake", "unstake", "claim", "gov_propose", "gov_vote") + ASSET_ACTION_TYPES

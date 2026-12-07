@@ -143,6 +143,19 @@ def test_every_wallet_action_is_built_by_javascript_and_accepted_by_consensus(li
     go(a, "item_mint", {"collection": col, "to": a.address, "uri": URI + "4", "sha256": ""})
     go(a, "auction_create", {"collection": col, "token": "4", "reserve": "2", "duration": "8", "inc": "500"})
     go(a, "auction_cancel", {"auction": list(e.bc.assets.t["auctions"])[0]})
+    # rules v6: public mint, batch mint, batch transfer, multisend
+    go(a, "collection_create", {"name": "Drops", "symbol": "DRP", "max_supply": "20", "royalty_bps": "",
+                                "closed": "false", "base_uri": "ipfs://drops/"})
+    drp = [k for k, cl in e.bc.assets.t["collections"].items() if cl["symbol"] == "DRP"][0]
+    go(a, "collection_sale", {"collection": drp, "price": "1.5", "start": "0", "end": "0", "per_address": "3", "per_tx": "2"})
+    go(b, "public_mint", {"collection": drp, "qty": "2"})
+    assert e.bc.assets.t["items"][f"{drp}:2"] == {"owner": b.address, "uri": "ipfs://drops/2.json", "sha256": ""}
+    go(a, "item_mint_batch", {"collection": drp, "lines": f"{c.address} {URI}/x\n{a.address} {URI}/y {'ab' * 32}\n"})
+    go(b, "item_transfer_batch", {"lines": f"{drp} 1 {c.address}\n{drp} 2 {a.address}"})
+    assert e.bc.assets.t["items"][f"{drp}:1"]["owner"] == c.address
+    go(a, "token_multisend", {"asset": gld, "lines": f"{b.address} 1.25\n{c.address} 2"})
+    go(a, "collection_sale_close", {"collection": drp})
+    assert "sale" not in e.bc.assets.t["collections"][drp]
     from artcoin.core.models import ASSET_ACTION_TYPES
     # the shield pool and the staking pools need ring signatures: they are built by the Python CLI/library only (docs/22, docs/24)
     from artcoin.core.models import SHIELD_ACTION_TYPES, SPOOL_ACTION_TYPES
