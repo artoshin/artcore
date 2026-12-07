@@ -621,6 +621,9 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
             return jsonify({"error": "?miner=<address> parameter required"}), 400
         if not _ADDR_RE.fullmatch(miner_addr):
             return jsonify({"error": "?miner= must be a valid ART address (ART1 + 72 hex)"}), 400
+        payout = request.args.get("payout") or None      # coinbase address when it differs from the NFT receiver (pools)
+        if payout is not None and not _ADDR_RE.fullmatch(payout):
+            return jsonify({"error": "?payout= must be a valid ART address (ART1 + 72 hex)"}), 400
         sig = request.args.get("signal")                 # governance ids this miner signals for (else the node's ARTCOIN_SIGNAL)
         if sig is not None and (len(sig) > 1100 or not all(c in "0123456789abcdefABCDEF," for c in sig)):
             return jsonify({"error": "?signal= must be comma separated hex proposal ids"}), 400
@@ -629,7 +632,7 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
             ready, why = gate.check()
             if not ready:            # a candidate on a stale tip would only make the miner fork off the network
                 return jsonify({"error": f"Node is not synced yet ({why}); try again shortly", "_retry": 10}), 503
-        cand = chain_ref[0].create_candidate(miner_addr, signal=sig)
+        cand = chain_ref[0].create_candidate(miner_addr, signal=sig, payout=payout)
         return jsonify(cand.to_dict())
 
     # ── Validator attestations ────────────────────────────────

@@ -99,7 +99,8 @@ def register(app, chain_ref, int_arg):
                  "MAX_AUCTION_BLOCKS", "AUCTION_EXTENSION_BLOCKS", "MAX_LISTING_BLOCKS", "NAME_MAX", "SYMBOL_MAX",
                  "URI_MAX", "ASSETS_ACTIVATION_HEIGHT", "MAX_BATCH_ITEMS", "MAX_BATCH_MEMO", "MAX_MINT_PER_TX",
                  "ARTNAME_MIN_LEN", "ARTNAME_MAX_LEN", "ARTNAME_YEAR_BLOCKS", "ARTNAME_GRACE_BLOCKS", "ARTNAME_MAX_YEARS",
-                 "ARTNAME_PRICE_3", "ARTNAME_PRICE_4", "ARTNAME_PRICE_5")
+                 "ARTNAME_PRICE_3", "ARTNAME_PRICE_4", "ARTNAME_PRICE_5", "MSIG_MAX_OWNERS", "MSIG_MAX_PROPOSALS",
+                 "MAX_LOCK_BLOCKS", "MAX_VAULTS_PER_ADDRESS")
         out = {n: getattr(C, n) for n in names}
         out["MAX_TOKEN_SUPPLY"] = _q(C.MAX_TOKEN_SUPPLY)
         return jsonify(out)
@@ -306,6 +307,46 @@ def register(app, chain_ref, int_arg):
         out = _item_out(f"{cid}:{n}", it)
         out["collection_info"] = _collection_out(cid, st()["collections"][cid])
         return jsonify(out)
+
+    # -- vaults (rules v9) --------------------------------------------------------------------------------------------
+    def _vault_out(vid, kind, r, h):
+        from ..core import vaults as V
+        out = dict(r, id=vid, kind=kind)
+        if kind == "msig":
+            out["owners"] = r["owners"].split(",")
+            out["tokens"] = {k.split(":", 1)[0]: _q(v) for k, v in st()["bal"].items() if k.endswith(":custody:" + vid)}
+            out["proposals"] = [dict(p, id=pid, approvals=p["approvals"].split(","))
+                                for pid, p in st()["mprops"].items() if p["msig"] == vid]
+        elif kind == "lock":
+            out["claimable"] = V.vested(r, h) - r["claimed"]
+        for k in ("amount", "claimed"):
+            if k in out and r.get("asset"):
+                out[k] = _q(out[k])
+        return out
+
+    @app.route("/vault/<vid>")
+    def vault_detail(vid):
+        h = chain_ref[0].height + 1
+        for table, kind in (("msigs", "msig"), ("locks", "lock"), ("htlcs", "htlc")):
+            r = st()[table].get(vid)
+            if r is not None:
+                return jsonify(_vault_out(vid, kind, r, h))
+        p = st()["mprops"].get(vid)
+        if p is not None:
+            return jsonify(dict(p, id=vid, kind="proposal", approvals=p["approvals"].split(",")))
+        return not_found("Vault")
+
+    @app.route("/vaults")
+    def vaults_of():
+        """Multisigs an address owns, and locks / HTLCs it created or receives (?address=ART1...)."""
+        addr, h = request.args.get("address", ""), chain_ref[0].height + 1
+        t = st()
+        return jsonify({
+            "address": addr,
+            "msigs": [_vault_out(k, "msig", r, h) for k, r in t["msigs"].items() if addr in r["owners"].split(",")],
+            "locks": [_vault_out(k, "lock", r, h) for k, r in t["locks"].items() if addr in (r["from"], r["to"])],
+            "htlcs": [_vault_out(k, "htlc", r, h) for k, r in t["htlcs"].items() if addr in (r["from"], r["to"])],
+        })
 
     # -- ArtNames (rules v8) -------------------------------------------------------------------------------------
     def _name_out(name, rec, h):

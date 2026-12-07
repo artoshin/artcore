@@ -39,7 +39,8 @@ LAUNCH_WINDOW       = 6 * 3600
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
 ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
                                  #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
-RULES_VERSION       = 8          # v8: ArtNames (names.py) and name listings / auctions.
+RULES_VERSION       = 9          # v9: vaults (vaults.py): multisig, time locks / vesting, HTLC.
+                                 # v8: ArtNames (names.py) and name listings / auctions.
                                  # v7: ArtNFTs in fixed-price listings and auctions (market.py).
                                  # v6: public mint, batch mint, batch item transfer, token multisend (docs/21-assets.md section 5-6).
                                  # v5: feature-switch governance (docs/28-governance.md): shield / private staking switched on by vote,
@@ -225,6 +226,11 @@ ARTNAME_MAX_YEARS           = 10
 ARTNAME_PRICE_3             = 100 * ARTOSHI       # per year, 3 characters
 ARTNAME_PRICE_4             = 25 * ARTOSHI        # per year, 4 characters
 ARTNAME_PRICE_5             = 5 * ARTOSHI         # per year, 5 characters or more
+# Vaults (rules v9, vaults.py)
+MSIG_MAX_OWNERS             = 20
+MSIG_MAX_PROPOSALS          = 50                  # open payment proposals per multisig
+MAX_LOCK_BLOCKS             = 525_600             # a lock / HTLC ends at most ~10 years (of 10-minute blocks) ahead
+MAX_VAULTS_PER_ADDRESS      = 200                 # multisigs, locks and HTLCs one address created and that are still open
 MAX_TOKEN_DECIMALS          = 18
 MAX_TOKEN_SUPPLY            = 10 ** 30            # smallest token units
 MAX_COLLECTION_SUPPLY       = 100_000

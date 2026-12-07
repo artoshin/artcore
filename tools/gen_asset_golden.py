@@ -386,6 +386,58 @@ def build():
                 act(alice, "name_set_primary", {"name": ""})])
     assert bc.assets.t["names"]["bobs"]["owner"] == carol.address and alice.address not in bc.assets.t["primary"]
     bad_block("name_clear_primary_unset", [], act(alice, "name_set_primary", {"name": ""}), alice, "No primary")
+
+    # ---- rules v9: vaults (multisig, locks / vesting, HTLC) and ART multisend
+    import hashlib as _hl
+    ms = act(alice, "msig_create", {"owners": [alice.address, bob.address, carol.address], "threshold": 2})
+    good_block([ms])
+    mid = ms.tx_hash()[:16]
+    bad_block("msig_create_dup_owner", [], act(bob, "msig_create", {"owners": [bob.address, bob.address], "threshold": 1}),
+              alice, "owners")
+    bad_block("msig_create_threshold", [], act(bob, "msig_create", {"owners": [bob.address, carol.address], "threshold": 3}),
+              alice, "threshold")
+    good_block([act(dave, "msig_deposit", {"msig": mid, "amount": 3 * ART}, 3 * ART),
+                act(alice, "msig_deposit", {"msig": mid, "asset": gld, "amount": 50}),
+                act(dave, "art_multisend", {"outputs": [{"to": alice.address, "amount": ART},
+                                                        {"to": bob.address, "amount": 2 * ART}]}, 3 * ART)])
+    bad_block("art_multisend_to_self", [], act(dave, "art_multisend", {"outputs": [{"to": dave.address, "amount": ART}]}, ART),
+              alice)
+    bad_block("art_multisend_wrong_amount", [], act(dave, "art_multisend", {"outputs": [{"to": bob.address, "amount": ART}]},
+                                                    2 * ART), alice)
+    p1 = act(bob, "msig_propose", {"msig": mid, "to": dave.address, "amount": 2 * ART})
+    p2 = act(carol, "msig_propose", {"msig": mid, "to": dave.address, "asset": gld, "amount": 20})
+    good_block([p1, p2])
+    bad_block("msig_propose_not_owner", [], act(dave, "msig_propose", {"msig": mid, "to": dave.address, "amount": ART}),
+              alice, "owner")
+    bad_block("msig_approve_twice", [], act(bob, "msig_approve", {"proposal": p1.tx_hash()[:16]}), alice, "Already")
+    good_block([act(alice, "msig_approve", {"proposal": p1.tx_hash()[:16]}),
+                act(carol, "msig_cancel", {"proposal": p2.tx_hash()[:16]})])
+    p3 = act(alice, "msig_propose", {"msig": mid, "to": dave.address, "amount": 2 * ART})
+    bad_block("msig_overdraw", [p3], act(bob, "msig_approve", {"proposal": p3.tx_hash()[:16]}), alice, "too low")
+    h0 = bc.height
+    lk = act(alice, "lock_create", {"to": bob.address, "amount": 10 * ART, "start": h0 + 1, "end": h0 + 11,
+                                    "cliff": h0 + 3}, 10 * ART)
+    lt = act(carol, "lock_create", {"to": dave.address, "asset": gld, "amount": 30, "start": h0 + 4, "end": h0 + 4})
+    secret = b"artcoin swap secret"
+    ht = act(bob, "htlc_create", {"to": carol.address, "amount": 2 * ART, "hash": _hl.sha256(secret).hexdigest(),
+                                  "timeout": h0 + 30}, 2 * ART)
+    ht2 = act(dave, "htlc_create", {"to": alice.address, "amount": ART, "hash": "ab" * 32, "timeout": h0 + 6}, ART)
+    good_block([lk, lt, ht, ht2])
+    bad_block("lock_bad_schedule", [], act(alice, "lock_create", {"to": bob.address, "amount": ART, "start": h0 + 9,
+                                                                  "end": h0 + 5}, ART), alice, "schedule")
+    bad_block("lock_claim_too_early", [], act(bob, "lock_claim", {"lock": lk.tx_hash()[:16]}), alice, "Nothing")
+    bad_block("htlc_wrong_preimage", [], act(alice, "htlc_claim", {"htlc": ht.tx_hash()[:16], "preimage": "00"}), alice,
+              "preimage")
+    bad_block("htlc_refund_early", [], act(bob, "htlc_refund", {"htlc": ht.tx_hash()[:16]}), alice, "not timed out")
+    bad_block("htlc_bad_hash", [], act(bob, "htlc_create", {"to": carol.address, "amount": ART, "hash": "AB" * 32,
+                                                           "timeout": h0 + 30}, ART), alice, "hash")
+    while bc.height + 1 < h0 + 6:
+        good_block([])
+    good_block([act(bob, "lock_claim", {"lock": lk.tx_hash()[:16]}), act(dave, "lock_claim", {"lock": lt.tx_hash()[:16]}),
+                act(alice, "htlc_claim", {"htlc": ht.tx_hash()[:16], "preimage": secret.hex()}),
+                act(carol, "htlc_refund", {"htlc": ht2.tx_hash()[:16]})])
+    assert bc.assets.t["locks"][lk.tx_hash()[:16]]["claimed"] == 5 * ART
+    out["final_state_hash"] = state_hash(bc)
     out["final_state_hash"] = state_hash(bc)
     out["final_state_view"] = state_view(bc)
     return out, bc

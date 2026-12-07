@@ -21,6 +21,7 @@ State (class AssetState) is a set of flat tables, every value a JSON primitive o
     lp           "token:holder"      -> int LP shares
     names        name                -> {owner, expires, created}  (ArtNames, rules v8: names.py)
     primary      address             -> name it shows as
+    msigs / mprops / locks / htlcs   vaults (rules v9: vaults.py)
     meta         {order_seq, custody_art}
 
 Custody: an item or token lot that is locked by a listing / auction / order is moved to the pseudo-holder
@@ -48,7 +49,7 @@ from . import constants as C
 CUSTODY_PREFIX = "custody:"
 MISSING = object()
 TABLES = ("tokens", "bal", "collections", "items", "listings", "auctions", "orders", "pools", "lp", "meta", "shield", "spool",
-          "pmints", "names", "primary")
+          "pmints", "names", "primary", "msigs", "mprops", "locks", "htlcs")
 
 # Words that nobody may use as a token / collection symbol or name (compared after fold()).
 RESERVED = frozenset({
@@ -149,7 +150,7 @@ class AssetState:
     # -- (de)serialisation: the consensus view is exactly the table contents
     def view(self) -> dict:
         v = copy.deepcopy(self.t)
-        for name in ("shield", "spool", "pmints", "names", "primary"):   # keeps the state hash of a chain that never used them unchanged
+        for name in ("shield", "spool", "pmints", "names", "primary", "msigs", "mprops", "locks", "htlcs"):   # keeps the state hash of a chain that never used them unchanged
             if not v[name]:
                 del v[name]
         return v
@@ -196,6 +197,8 @@ def check_invariants(st: AssetState) -> list:
     art += sum(p["art"] for p in t["pools"].values())
     from . import shield, spool
     art += shield.custody_total(t["shield"]) + spool.custody_total(t["spool"])
+    from . import vaults
+    art += vaults.custody_art(t)
     errs += shield.check_invariants(t["shield"]) + spool.check_invariants(t["spool"])
     if art != t["meta"]["custody_art"]:
         errs.append(f"custody_art {t['meta']['custody_art']} != recomputed {art}")
@@ -746,8 +749,9 @@ def _handlers() -> dict:
     global _HANDLERS
     if _HANDLERS is not None:
         return _HANDLERS
-    from . import market, orderbook, amm, shield, spool, names
+    from . import market, orderbook, amm, shield, spool, names, vaults
     _HANDLERS = {
+        **vaults.HANDLERS,
         "name_register": names.name_register, "name_renew": names.name_renew,
         "name_transfer": names.name_transfer, "name_set_primary": names.name_set_primary,
         "spool_deposit": spool.spool_deposit, "spool_withdraw": spool.spool_withdraw, "spool_transfer": spool.spool_transfer,
@@ -782,6 +786,13 @@ def required_amount(bc, tx, d) -> Optional[int]:
         return C.ITEM_MINT_FEE
     if t == "public_mint":
         return public_mint_amount(bc, d)
+    if t == "art_multisend":
+        from . import vaults
+        return vaults.art_multisend_amount(tx, d)
+    if t in ("msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel", "lock_create", "lock_claim",
+             "htlc_create", "htlc_claim", "htlc_refund"):
+        from . import vaults
+        return vaults.vault_amount(bc, t, d)
     if t in ("name_register", "name_renew"):
         from . import names
         return names.name_amount(bc, t, d)
@@ -812,4 +823,6 @@ def apply(bc, tx, d, ctx, block_index: int, block_ts: int) -> Optional[str]:
 _NEEDS_HEIGHT = frozenset({
     "listing_create", "listing_buy", "auction_create", "auction_bid", "auction_settle", "order_place",
     "collection_sale", "public_mint", "name_register", "name_renew", "name_transfer", "name_set_primary",
+    "msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel", "lock_create", "lock_claim",
+    "htlc_create", "htlc_claim", "htlc_refund", "art_multisend",
 })

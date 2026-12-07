@@ -174,6 +174,9 @@ def test_every_wallet_action_is_built_by_javascript_and_accepted_by_consensus(li
     from artcoin.core.models import SHIELD_ACTION_TYPES, SPOOL_ACTION_TYPES
     # ArtNames are bought and managed in a separate name app and the CLI, not in the wallet (the wallet only pays to them)
     name_types = {"name_register", "name_renew", "name_transfer", "name_set_primary"}
+    # vaults and ART multisend (rules v9) are built by the asset command line and the pool, not the wallet (yet)
+    name_types |= {"msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel", "lock_create",
+                   "lock_claim", "htlc_create", "htlc_claim", "htlc_refund", "art_multisend"}
     missing = set(ASSET_ACTION_TYPES) - set(SHIELD_ACTION_TYPES) - set(SPOOL_ACTION_TYPES) - name_types - set(seen)
     assert not missing, missing
 

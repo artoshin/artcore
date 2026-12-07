@@ -201,6 +201,35 @@ chain holds the ArtNFT and the payment, so neither side has to trust the marketp
 The 0.30 % fee stays in the pool, so `R_token × R_art` never decreases. `GET /amm/quote` runs the same formula without
 changing anything.
 
+## 8a. Vaults: multisig, time locks / vesting, HTLC (rules v9)
+
+A vault is a record that holds ART (counted in `custody_art`) or a token (balance of `custody:<id>`). Addresses and the
+transaction format do not change. `asset` is optional everywhere: absent or "" = ART, else a token id; `amount` is
+artoshi or smallest token units. ART put into a vault is the transaction's `amount`; tokens move from the sender's
+balance. Each address may have at most 200 open vaults it created; a lock or HTLC ends at most 525,600 blocks ahead.
+
+| Action | memo | amount | Rules |
+|---|---|---|---|
+| `msig_create` | `owners` (2–20 distinct addresses), `threshold` (1–owners) | 0 | anybody; owners are stored sorted, comma separated |
+| `msig_deposit` | `msig`, `amount`, optional `asset` | ART: = `amount` | anybody may fill a multisig |
+| `msig_propose` | `msig`, `to`, `amount`, optional `asset` | 0 | owners only; counts as the proposer's approval; at most 50 open proposals per multisig; with threshold 1 it pays at once |
+| `msig_approve` | `proposal` | 0 | another owner; the approval that reaches the threshold pays (refused when the multisig holds too little) and removes the proposal |
+| `msig_cancel` | `proposal` | 0 | the proposer only |
+| `lock_create` | `to`, `amount`, `start`, `end`, optional `cliff`, `asset` | ART: = `amount` | `0 ≤ start ≤ cliff ≤ end`, `height < end ≤ height + 525,600`; `cliff` defaults to `start`; `start == end` is a plain time lock |
+| `lock_claim` | `lock` | 0 | the beneficiary `to`; pays `vested(h) − claimed`, where vested = 0 before `cliff`, `amount` from `end`, else `amount × (h − start) / (end − start)` (rounded down); refused when that is 0 |
+| `htlc_create` | `to`, `amount`, `hash` (sha256, 64 lower-case hex), `timeout`, optional `asset` | ART: = `amount` | `height < timeout ≤ height + 525,600` |
+| `htlc_claim` | `htlc`, `preimage` (1–64 bytes as lower-case hex) | 0 | **anybody**, while `height < timeout`, when sha256(preimage) = `hash`; pays `to`. The preimage becomes public in this transaction (what the other side of an atomic swap needs) |
+| `htlc_refund` | `htlc` | 0 | **anybody**, from `timeout` on; pays the creator |
+| `art_multisend` | `outputs`: 1–100 × {`to`, `amount`} | = the sum | pays every output in the same block (pool payouts, airdrops); no output to the sender; memo up to 32,768 characters |
+
+**Atomic swap with another chain (e.g. BTC).** A has ART and wants BTC; B has BTC and wants ART.
+
+1. A makes a random secret and its sha256 `H`, and locks the ART to B with `htlc_create` (hash `H`, a long timeout).
+2. B checks it and locks the BTC to A in a BTC HTLC with the same `H` and a **shorter** timeout.
+3. A takes the BTC by revealing the secret on the BTC chain; B reads it there and takes the ART with `htlc_claim`.
+4. If A never reveals the secret, B refunds the BTC after its timeout and A refunds the ART after the longer one.
+The one who knows the secret funds the lock with the longer timeout, so the other side always has time to use it.
+
 ## 9. Which actions carry ART (`amount`)
 
 `public_mint` (price × qty), `listing_buy` (the price), `auction_bid` (the bid), `order_place` with side "buy" (the lock), `pool_create` and `pool_add` (the

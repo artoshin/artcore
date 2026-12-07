@@ -25,6 +25,7 @@ pub mod amm;
 pub mod cap;
 pub mod market;
 pub mod names;
+pub mod vaults;
 pub mod orderbook;
 pub mod shield;
 pub mod spool;
@@ -75,9 +76,13 @@ pub const ARTNAME_MAX_YEARS: i128 = 10;
 pub const ARTNAME_PRICE_3: i128 = 100 * ARTOSHI;
 pub const ARTNAME_PRICE_4: i128 = 25 * ARTOSHI;
 pub const ARTNAME_PRICE_5: i128 = 5 * ARTOSHI;
+pub const MSIG_MAX_OWNERS: usize = 20;
+pub const MSIG_MAX_PROPOSALS: usize = 50;
+pub const MAX_LOCK_BLOCKS: i128 = 525_600;
+pub const MAX_VAULTS_PER_ADDRESS: usize = 200;
 
 /// Every asset action type (`models.ASSET_ACTION_TYPES`).
-pub const ASSET_TYPES: [&str; 35] = [
+pub const ASSET_TYPES: [&str; 46] = [
     "shield_deposit", "shield_withdraw",
     "spool_deposit", "spool_withdraw", "spool_transfer",
     "token_create", "token_transfer", "token_mint", "token_burn",
@@ -88,11 +93,13 @@ pub const ASSET_TYPES: [&str; 35] = [
     "pool_create", "pool_add", "pool_remove", "pool_swap",
     "collection_sale", "public_mint", "item_mint_batch", "item_transfer_batch", "token_multisend",
     "name_register", "name_renew", "name_transfer", "name_set_primary",
+    "msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel",
+    "lock_create", "lock_claim", "htlc_create", "htlc_claim", "htlc_refund", "art_multisend",
 ];
 
 /// The batch actions (`models.BATCH_ACTION_TYPES`): they may carry a memo of up to `MAX_BATCH_MEMO` characters.
 pub fn is_batch_type(t: &str) -> bool {
-    t == "item_mint_batch" || t == "item_transfer_batch" || t == "token_multisend"
+    t == "item_mint_batch" || t == "item_transfer_batch" || t == "token_multisend" || t == "art_multisend"
 }
 
 pub fn is_asset_type(t: &str) -> bool {
@@ -274,6 +281,11 @@ pub struct AssetState {
     pub names: BTreeMap<String, Name>,
     /// address -> its primary ArtName; left out of `view()` while empty
     pub primary: BTreeMap<String, String>,
+    /// vaults (rules v9): multisigs, their open proposals, locks, HTLCs; each left out of `view()` while empty
+    pub msigs: BTreeMap<String, vaults::Rec>,
+    pub mprops: BTreeMap<String, vaults::Rec>,
+    pub locks: BTreeMap<String, vaults::Rec>,
+    pub htlcs: BTreeMap<String, vaults::Rec>,
     /// ART held by auctions (bids), buy orders (locks) and pools (ART side); not part of the UTXO set
     pub custody_art: i128,
 }
@@ -429,6 +441,13 @@ impl AssetState {
                 m.insert("primary".into(), Json::Obj(self.primary.iter().map(|(k, x)| (k.clone(), s(x))).collect()));
             }
         }
+        for (name, table) in [("msigs", &self.msigs), ("mprops", &self.mprops), ("locks", &self.locks), ("htlcs", &self.htlcs)] {
+            if !table.is_empty() {
+                if let Json::Obj(m) = &mut v {
+                    m.insert(name.into(), vaults::view_table(table));
+                }
+            }
+        }
         for (name, table) in [("shield", &self.shield), ("spool", &self.spool)] {
             if table.is_empty() {
                 continue;
@@ -569,6 +588,11 @@ impl AssetState {
                 }
             }
         }
+        for (name, table) in [("msigs", &mut a.msigs), ("mprops", &mut a.mprops), ("locks", &mut a.locks), ("htlcs", &mut a.htlcs)] {
+            if let Some(tv) = m.get(name) {
+                *table = vaults::table_from_view(tv)?;
+            }
+        }
         if let Some(nv) = m.get("names") {
             for (k, v) in nv.as_obj().ok_or("snapshot: assets names is not an object")? {
                 let r = rec(v)?;
@@ -609,7 +633,8 @@ impl AssetState {
             + self.orders.values().map(|o| o.locked_art).sum::<i128>()
             + self.pools.values().map(|p| p.art).sum::<i128>()
             + shield::custody_total(self)
-            + spool::custody_total(self);
+            + spool::custody_total(self)
+            + vaults::custody_art(self);
         shield::check_invariants(self, &mut errs);
         spool::check_invariants(self, &mut errs);
         if art != self.custody_art {
@@ -1359,6 +1384,7 @@ pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>
         "item_mint" | "item_mint_batch" => ITEM_MINT_FEE,
         "public_mint" => return public_mint_amount(st, d),
         "name_register" | "name_renew" => return names::name_amount(d),
+        t if vaults::TYPES.contains(&t) => return vaults::vault_amount(t, d, max_supply),
         "shield_deposit" => return shield::deposit_amount(d),
         "spool_deposit" => return spool::deposit_amount(st, d),
         "listing_buy" => return market::buy_amount(st, d),
@@ -1405,6 +1431,7 @@ pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
         "item_mint_batch" => item_mint_batch(st, tx, d),
         "item_transfer_batch" => item_transfer_batch(st, tx, d),
         "token_multisend" => token_multisend(st, tx, d),
+        t if vaults::TYPES.contains(&t) => vaults::apply(st, tx, t, d, out),
         "name_register" => names::name_register(st, tx, d, out),
         "name_renew" => names::name_renew(st, tx, d, out),
         "name_transfer" => names::name_transfer(st, tx, d),

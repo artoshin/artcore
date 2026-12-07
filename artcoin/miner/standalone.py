@@ -11,7 +11,7 @@ Usage:
   python miner_standalone.py --restore              # restore from a seed phrase
 """
 
-import sys, os, hashlib, math, time, json, argparse, threading
+import sys, os, hashlib, math, time, json, argparse, threading, itertools
 
 # Run as a script (`python3 artcoin/validator/standalone.py ...`) only this folder is on sys.path: put the project root on it,
 # so that `import artcoin.*` (the banner, the shared constants) works from any working directory.
@@ -532,8 +532,78 @@ def build_candidate_local(node_url, miner_addr, stats):
         return None
 
 # ── Main ─────────────────────────────────────────────────────────
+def pool_mine(host, port, address, rig="", workers=1, max_shares=None, quiet=False):
+    """Mine for a pool (docs/30-mining-pool.md): the pool sends jobs (the header JSON around the nonce), this miner
+    sends back every nonce whose hash is below the pool's share target. The ART reward is paid by the pool; the
+    ArtNFT of a block this miner completes comes straight to `address`. Returns the number of accepted shares."""
+    import socket, queue
+    sock = socket.create_connection((host, port), timeout=30)
+    sock.settimeout(None)
+    rf = sock.makefile("r")
+    lock = threading.Lock()
+    msgs = queue.Queue()
+    ids = itertools.count(1)
+
+    def send(method, params):
+        with lock:
+            sock.sendall((json.dumps({"id": next(ids), "method": method, "params": params}) + "\n").encode())
+
+    def reader():
+        for line in rf:
+            try:
+                msgs.put(json.loads(line))
+            except ValueError:
+                pass
+        msgs.put(None)
+    threading.Thread(target=reader, daemon=True).start()
+    send("mining.subscribe", ["artcoin-standalone/1"])
+    send("mining.authorize", [address + (("." + rig) if rig else ""), "x"])
+    target, job, start, nonce, accepted, step = None, None, 0, 0, 0, max(1, workers)
+    started, hashes = time.time(), 0
+    while max_shares is None or accepted < max_shares:
+        while True:                                       # handle everything the pool sent
+            try:
+                m = msgs.get(timeout=0 if (job and target) else 30)
+            except queue.Empty:
+                break
+            if m is None:
+                print(f"{RD}pool closed the connection{RS}")
+                return accepted
+            meth = m.get("method")
+            if meth == "mining.set_target":
+                target = int(m["params"][0], 16)
+            elif meth == "mining.notify":
+                jid, pre, suf, clean = m["params"]
+                job = (jid, bytes.fromhex(pre), bytes.fromhex(suf))
+                if clean or not nonce:
+                    nonce = start
+            elif isinstance(m.get("result"), dict) and "nonce_start" in m["result"]:
+                start = nonce = m["result"]["nonce_start"]
+            elif m.get("error"):
+                if not quiet:
+                    print(f"{YL}pool: {m['error']}{RS}")
+            elif m.get("result") is True and m.get("id", 0) > 2:
+                accepted += 1
+            if msgs.empty():
+                break
+        if not (job and target):
+            continue
+        jid, pre, suf = job
+        res = search_range(pre, suf, target, nonce, nonce + CHUNK)
+        hashes += (res[0] - nonce + 1) if res else CHUNK
+        nonce = (res[0] + 1) if res else nonce + CHUNK
+        if res:
+            send("mining.submit", [address, jid, res[0]])
+            if not quiet:
+                print(f"  share {res[1][:16]}...  {hashes / max(time.time() - started, 1e-9):,.0f} H/s")
+    sock.close()
+    return accepted
+
+
 def main():
     parser = argparse.ArgumentParser(description="ArtCoin Standalone Miner")
+    parser.add_argument("--pool", default="", help="mine for a pool: host:port (stratum); --node is then not used")
+    parser.add_argument("--rig", default="", help="rig name shown by the pool (with --pool)")
     parser.add_argument("--wallet",  help="Wallet JSON file")
     parser.add_argument("--node",    default="http://localhost:5000",
                         help="Node URL; several separated by commas give failover (http://localhost:5001,http://other:5001)")
@@ -587,6 +657,16 @@ def main():
 
     if not wallet:
         print(f"{RD}No wallet found{RS}"); sys.exit(1)
+
+    if args.pool:
+        host, _, port = args.pool.replace("stratum+tcp://", "").rpartition(":")
+        print(f"Mining for the pool {host}:{port} as {wallet['address']}  (block ArtNFTs come to this address)")
+        while True:
+            try:
+                pool_mine(host, int(port), wallet["address"], args.rig, args.workers)
+            except (OSError, ValueError) as e:
+                print(f"{YL}pool connection: {e}; reconnecting in 10 s{RS}")
+            time.sleep(10)
 
     # Check the node connection
     if REQUESTS_OK:

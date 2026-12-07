@@ -4,6 +4,22 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Consensus changes (rules version 9): vaults and ART multisend.
+
+- **Multisig** (`msig_create`, `msig_deposit`, `msig_propose`, `msig_approve`, `msig_cancel`): m-of-n accounts with
+  2–20 owners holding ART and tokens; a payment leaves when the threshold of owners approved it.
+- **Vesting and time locks** (`lock_create`, `lock_claim`): ART or tokens released linearly between two heights after
+  an optional cliff, or all at once.
+- **HTLC** (`htlc_create`, `htlc_claim`, `htlc_refund`): hash time-locked payments for atomic swaps with other chains.
+- **`art_multisend`**: one transaction pays up to 100 addresses.
+- New consensus constants `MSIG_MAX_OWNERS`, `MSIG_MAX_PROPOSALS`, `MAX_LOCK_BLOCKS`, `MAX_VAULTS_PER_ADDRESS`. Python and
+  Rust agree on the extended golden chain (69 blocks, 79 invalid variants).
+- **Mining pool** (not consensus): `GET /mine/candidate` takes `payout`, so a pool keeps the ART reward while each
+  block's ArtNFT goes to the member who found it. Reference pool `python -m artcoin.pool.server` (Stratum-style jobs,
+  vardiff, PPLNS, payouts with `art_multisend`) and `--pool host:port` in the standalone miner. See
+  docs/30-mining-pool.md.
+- REST `GET /vault/<id>`, `GET /vaults?address=`; asset command line `msig-*`, `lock-*`, `htlc-*`, `multisend-art`.
+
 Consensus changes (rules version 8): ArtNames.
 
 - **ArtNames (`name_register`, `name_renew`, `name_transfer`, `name_set_primary`).** Names such as `alice.art`

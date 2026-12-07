@@ -811,16 +811,18 @@ class Blockchain:
         CLI still call it purely for informational display."""
         return True, 'Mining permissionless -- no NFT license required'
 
-    def create_candidate(self, miner_addr: str, signal: Optional[str] = None) -> Block:
-        """`signal`: comma separated governance proposal ids this miner signals for (None = ARTCOIN_SIGNAL of this node)."""
+    def create_candidate(self, miner_addr: str, signal: Optional[str] = None, payout: Optional[str] = None) -> Block:
+        """`signal`: comma separated governance proposal ids this miner signals for (None = ARTCOIN_SIGNAL of this node).
+        `payout`: address of the coinbase (the ART reward) when it differs from `miner_addr`, which receives the block's
+        ArtNFT. A mining pool sets payout = the pool and miner = the member whose share finds the block."""
         with self._lock:
             self._signal_override = signal
             try:
-                return self._create_candidate(miner_addr)
+                return self._create_candidate(miner_addr, payout)
             finally:
                 self._signal_override = None
 
-    def _create_candidate(self, miner_addr: str) -> Block:
+    def _create_candidate(self, miner_addr: str, payout: Optional[str] = None) -> Block:
         next_idx     = len(self.chain)
         reward       = self.block_reward(next_idx)
         miner_reward = self.miner_base_reward(next_idx)
@@ -901,7 +903,7 @@ class Blockchain:
         miner_reward += selected_fees
 
         coinbase = Transaction(
-            sender="0"*64, recipient=miner_addr,
+            sender="0"*64, recipient=payout or miner_addr,
             # (BIP34-style) nonce=block height, NEVER a fixed 0.
             # Two coinbase tx to the same miner for the same reward amount
             # in the same wall-clock second (trivial with regtest instant

@@ -18,10 +18,11 @@ Batch files (mint-batch, transfer-batch, multisend): one entry per line, fields 
 Up to 100 entries go into one transaction; a longer file is sent as several transactions in a row.
 
 Read commands (no wallet needed): info, tokens, token, balance, collections, collection, items, listings, auctions,
-book, pools, pool, quote, name, names.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
+book, pools, pool, quote, name, names, vault, vaults.   Write commands: token-create, token-transfer, token-mint, token-burn, collection-create,
 item-mint, item-transfer, item-burn, list-item, list-token, listing-cancel, buy, auction-create, bid, settle,
 auction-cancel, list-nft, auction-nft, name-register, name-renew, name-transfer, name-primary, list-name, auction-name,
-order, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
+order, msig-create, msig-deposit, msig-propose, msig-approve, msig-cancel, lock-create, lock-claim, htlc-secret,
+htlc-create, htlc-claim, htlc-refund, multisend-art, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
 mint-batch, transfer-batch, multisend.
 """
 import argparse
@@ -33,7 +34,8 @@ from decimal import Decimal, InvalidOperation
 ARTOSHI = 100_000_000
 # actions that create a record whose id is the first 16 hex characters of the transaction hash (docs/21-assets.md)
 NEW_RECORD = {"token_create": "token", "collection_create": "collection", "listing_create": "listing",
-              "auction_create": "auction", "order_place": "order"}
+              "auction_create": "auction", "order_place": "order", "msig_create": "multisig",
+              "msig_propose": "proposal", "lock_create": "lock", "htlc_create": "htlc"}
 
 
 def _api():
@@ -246,6 +248,31 @@ def build_parser():
     lnm.add_argument("--expires", type=int, required=True, help="block height; must be before the name expires")
     anm = cmd("auction-name", "name", "reserve", "duration")
     anm.add_argument("--increment-bps", type=int, default=500)
+    # vaults (rules v9). AMOUNT is ART, or whole tokens with --asset (smallest units with --units)
+    cmd("vault", "id")
+    cmd("vaults", "address")
+    mc = sub.add_parser("msig-create")
+    mc.add_argument("owners", nargs="+")
+    mc.add_argument("--threshold", type=int, required=True)
+    for name, extra in (("msig-deposit", ("msig", "amount")), ("msig-propose", ("msig", "to", "amount")),
+                        ("lock-create", ("to", "amount")), ("htlc-create", ("to", "amount"))):
+        sp = cmd(name, *extra)
+        sp.add_argument("--asset", default="", help="token id (default: ART)")
+        sp.add_argument("--units", action="store_true")
+        if name == "lock-create":
+            sp.add_argument("--start", type=int, required=True, help="block height vesting starts")
+            sp.add_argument("--end", type=int, required=True, help="block height everything is free (= start: a time lock)")
+            sp.add_argument("--cliff", type=int, default=None, help="nothing is free before this height (default: start)")
+        if name == "htlc-create":
+            sp.add_argument("--hash", required=True, help="sha256 of the secret, 64 lower-case hex (see htlc-secret)")
+            sp.add_argument("--timeout", type=int, required=True, help="block height from which the creator can refund")
+    cmd("msig-approve", "proposal")
+    cmd("msig-cancel", "proposal")
+    cmd("lock-claim", "lock")
+    cmd("htlc-secret")
+    cmd("htlc-claim", "htlc", "preimage")
+    cmd("htlc-refund", "htlc")
+    cmd("multisend-art", "file")
     cmd("bid", "auction", "amount")
     cmd("settle", "auction")
     cmd("auction-cancel", "auction")
@@ -295,12 +322,13 @@ def read_lines(path):
     return out
 
 
-def send_batches(c, tx_type, entries, make, max_items):
-    """Send `entries` in chunks of `max_items`; `make(chunk)` builds the memo. Stops at the first refusal."""
+def send_batches(c, tx_type, entries, make, max_items, amount=None):
+    """Send `entries` in chunks of `max_items`; `make(chunk)` builds the memo (`amount(chunk)` the ART it carries).
+    Stops at the first refusal."""
     for i in range(0, len(entries), max_items):
         chunk = entries[i:i + max_items]
         print(f"entries {i + 1}-{i + len(chunk)} of {len(entries)}")
-        rc = c.tx(tx_type, make(chunk))
+        rc = c.tx(tx_type, make(chunk), amount(chunk) if amount else 0)
         if rc:
             return rc
     return 0
@@ -321,6 +349,15 @@ def run(a) -> int:
         print(json.dumps(c.token(a.asset), indent=2))
     elif n == "name":
         print(json.dumps(c.get(f"/name/{_nm(a.name)}"), indent=2))
+    elif n == "vault":
+        print(json.dumps(c.get(f"/vault/{a.id}"), indent=2))
+    elif n == "vaults":
+        print(json.dumps(c.get(f"/vaults?address={a.address}"), indent=2))
+    elif n == "htlc-secret":
+        import hashlib as _h, secrets as _s
+        sec = _s.token_bytes(32)
+        print(f"secret (keep it private until you claim): {sec.hex()}\nhash (give this to the other side):   "
+              f"{_h.sha256(sec).hexdigest()}")
     elif n == "names":
         r = c.get(f"/names?limit={a.limit}" + (f"&owner={a.owner}" if a.owner else ""))
         for x in r["names"]:
@@ -451,6 +488,46 @@ def run(a) -> int:
     elif n == "auction-name":
         return c.tx("auction_create", {"name": _nm(a.name), "reserve": parse_art(a.reserve), "duration": int(a.duration),
                                        "min_increment_bps": a.increment_bps})
+    elif n in ("msig-deposit", "msig-propose", "lock-create", "htlc-create"):
+        amount = parse_units(a.amount, c.token(a.asset)["decimals"], a.units) if a.asset else parse_art(a.amount)
+        art = 0 if a.asset else amount
+        p = {"amount": amount}
+        if a.asset:
+            p["asset"] = a.asset
+        if n == "msig-deposit":
+            p["msig"] = a.msig
+            return c.tx("msig_deposit", p, art)
+        if n == "msig-propose":
+            p.update(msig=a.msig, to=resolve_to(c, a.to))
+            return c.tx("msig_propose", p)
+        p["to"] = resolve_to(c, a.to)
+        if n == "lock-create":
+            p.update(start=a.start, end=a.end)
+            if a.cliff is not None:
+                p["cliff"] = a.cliff
+            return c.tx("lock_create", p, art)
+        p.update(hash=a.hash, timeout=a.timeout)
+        return c.tx("htlc_create", p, art)
+    elif n == "msig-create":
+        return c.tx("msig_create", {"owners": [resolve_to(c, o) for o in a.owners], "threshold": a.threshold})
+    elif n in ("msig-approve", "msig-cancel"):
+        return c.tx(n.replace("-", "_"), {"proposal": a.proposal})
+    elif n == "lock-claim":
+        return c.tx("lock_claim", {"lock": a.lock})
+    elif n == "htlc-claim":
+        return c.tx("htlc_claim", {"htlc": a.htlc, "preimage": a.preimage.lower()})
+    elif n == "htlc-refund":
+        return c.tx("htlc_refund", {"htlc": a.htlc})
+    elif n == "multisend-art":
+        lim = int(c.params.get("MAX_BATCH_ITEMS", 100))
+
+        def art_out(e):
+            if len(e) != 2:
+                raise SystemExit(f"multisend-art line needs: address amount: {' '.join(e)}")
+            return {"to": resolve_to(c, e[0]), "amount": parse_art(e[1])}
+        entries = [art_out(e) for e in read_lines(a.file)]
+        return send_batches(c, "art_multisend", entries, lambda ch: {"outputs": ch}, lim,
+                            amount=lambda ch: sum(o["amount"] for o in ch))
     elif n == "bid":
         amt = parse_art(a.amount)
         return c.tx("auction_bid", {"auction": a.auction, "amount": amt}, amt)
