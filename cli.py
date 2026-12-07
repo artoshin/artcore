@@ -587,9 +587,8 @@ def build_node_app(port, peer_list, no_mine, testnet=False,
         sync_fn()
 
     if not no_mine:
-        mining_state["active"] = True
-        threading.Thread(target=mining_loop, daemon=True).start()
-        print("Mining started...")
+        mining_state["_start"]()       # the miner waits until this node has the network's chain (network/sync.py MiningGate)
+        print("Mining started (waits until the node is synced)...")
 
     # Validator node: sign every block this validator can still be paid for.
     if attest_wallet:

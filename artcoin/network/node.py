@@ -11,7 +11,7 @@ from ..core.blockchain import ATTEST_NEW
 from ..core.security import derive_address, verify_signature
 from ..explorer.server import create_explorer, install_chain_lock
 from .p2p import P2PNetwork
-from .sync import ChainSync
+from .sync import ChainSync, MiningGate
 from ..core.constants import DEFAULT_PORT, TESTNET_PORT
 from ..core.difficulty import difficulty_bits
 
@@ -207,10 +207,27 @@ def create_node(chain_ref: list, peers: Set[str],
                 p2p_net.connect(parts[0], int(parts[1]) + 1000)
         syncer.start_sync()
 
+    # Do not mine before this node has the network's chain (network/sync.py MiningGate). "Solo" = started without
+    # any peer or seed: the first node of a new network may mine on its own.
+    gate = MiningGate(chain_ref, p2p_net, solo=not peers)
+    app.config["MINING_GATE"] = gate
+
     def mining_loop():
         last_reject = ["", 0.0]          # (message, time) -> log a repeated rejection at most every 30 s
+        last_wait   = ["", 0.0]          # same for "mining paused: syncing ..."
         while mining_state["active"]:
             c    = chain_ref[0]
+            ready, why = gate.check()
+            if not ready:
+                _now = time.time()
+                if why.split(":")[0] != last_wait[0].split(":")[0] or _now - last_wait[1] > 30:
+                    print(f"  ⏳ Mining paused: {why}")
+                    last_wait[0], last_wait[1] = why, _now
+                time.sleep(1)
+                continue
+            if last_wait[0]:
+                print(f"  ⛏  Synced at block {c.height}: mining")
+                last_wait[0] = ""
 
             # (design decision, resolved) mining license
             # requirement removed -- mining is permissionless at every
@@ -249,6 +266,16 @@ def create_node(chain_ref: list, peers: Set[str],
                             print(f"  🧹 mining: dropped {_n} pending item(s) {_m.group(1)} that made our blocks invalid", flush=True)
                     time.sleep(1.0)
             time.sleep(0.1)
+
+    def start_mining():
+        """Switch mining on and make sure the mining thread runs (a node started with --no-mine has none yet)."""
+        mining_state["active"] = True
+        t = mining_state.get("_thread")
+        if t is None or not t.is_alive():
+            t = threading.Thread(target=mining_loop, daemon=True)
+            mining_state["_thread"] = t
+            t.start()
+    mining_state["_start"] = start_mining
 
     return app, p2p_net, syncer, sync_fn, mining_loop
 
@@ -389,9 +416,14 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
     @app.route("/node/mine/start", methods=["POST"])  # POST: a GET could be fired by any web page (CSRF)
     @_local_only
     def mine_start():
-        if mining_state["active"]:
+        t = mining_state.get("_thread")
+        if mining_state["active"] and (t is None or t.is_alive()):
             return jsonify({"msg": "Mining already running"})
-        mining_state["active"] = True
+        start = mining_state.get("_start")
+        if start is not None:
+            start()                      # also starts the mining thread of a node launched with --no-mine
+        else:
+            mining_state["active"] = True
         return jsonify({"ok": True, "msg": "Mining started"})
 
     @app.route("/node/mine/stop", methods=["POST"])  # POST: a GET could be fired by any web page (CSRF)
@@ -592,6 +624,11 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         sig = request.args.get("signal")                 # governance ids this miner signals for (else the node's ARTCOIN_SIGNAL)
         if sig is not None and (len(sig) > 1100 or not all(c in "0123456789abcdefABCDEF," for c in sig)):
             return jsonify({"error": "?signal= must be comma separated hex proposal ids"}), 400
+        gate = app.config.get("MINING_GATE")
+        if gate is not None:
+            ready, why = gate.check()
+            if not ready:            # a candidate on a stale tip would only make the miner fork off the network
+                return jsonify({"error": f"Node is not synced yet ({why}); try again shortly", "_retry": 10}), 503
         cand = chain_ref[0].create_candidate(miner_addr, signal=sig)
         return jsonify(cand.to_dict())
 

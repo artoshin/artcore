@@ -23,6 +23,11 @@ python cli.py rotate --testnet --wallet my_wallet.json         # move everything
 python cli.py node --testnet --peer seed1.artcoin.network:5001 --payout ART1...   # mine to an address (no key on the server)
 python cli.py node --testnet --peer seed1.artcoin.network:5001 --no-mine         # relay and verify only
 ```
+
+A node that mines downloads the network's chain first: until no connected peer is ahead of it, its miner prints
+`Mining paused: syncing: block N of M` and `/mine/candidate` answers `503`. A node given `--peer` (or seeds) never mines
+without a connected peer; only a node started with no peer at all mines on its own.
+
 | Option | Meaning |
 |---|---|
 | `--testnet` | testnet (REST 5001, P2P 6001); without it mainnet (REST 5000, P2P 6000) |

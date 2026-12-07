@@ -36,6 +36,9 @@ systemctl stop "$SERVICE"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 unzip -q "$ZIP" -d "$TMP"
 SRC="$TMP/project"; [ -d "$SRC" ] || SRC="$TMP"
+# a release zip (artcore-<ver>.zip) holds one top-level folder: use its contents, not the folder itself
+if [ "$SRC" = "$TMP" ] && [ "$(ls -A "$TMP" | wc -l)" = 1 ] && [ -d "$TMP/$(ls -A "$TMP")" ]; then SRC="$TMP/$(ls -A "$TMP")"; fi
+[ -f "$SRC/cli.py" ] || { echo "no cli.py in $ZIP: not an ArtCore project zip" >&2; systemctl start "$SERVICE"; exit 1; }
 EXCL=(--exclude /testnet_data --exclude /data --exclude /venv)
 rsync -a "${EXCL[@]}" "$SRC"/ "$APP"/
 chown -R artcoin:artcoin "$APP" --no-dereference

@@ -117,6 +117,9 @@ class PeerConnection:
         # blocks still are. `sync_until` = highest height of the batch in flight.
         self.expected_blocks = 0
         self.sync_until      = None
+        # highest block this peer has announced (version/verack height, inv, a block it sent us); -1 = unknown.
+        # The node's MiningGate does not mine while a peer is ahead (network/sync.py).
+        self.best_height     = -1
         if autostart:
             self.start()
 
@@ -386,6 +389,7 @@ class P2PNetwork:
             return
         if not self._same_chain(peer, data):
             return
+        self._note_height(peer, data.get("height"))
         if not self.REQUIRE_AUTH:                             # conformance-vector mode only (see REQUIRE_AUTH)
             peer.version, peer.node_id = their_ver, data.get("node_id")
             if not self._identify(peer, data.get("addr")) or not self._dedupe(peer):
@@ -504,6 +508,7 @@ class P2PNetwork:
         # Compare the peer's chain height
         their_height = data.get("height", 0)
         our_height   = self.chain_ref[0].height
+        self._note_height(peer, their_height)
         if their_height > our_height:
             # Start a headers-first sync
             peer.send("getblocks", {
@@ -536,6 +541,7 @@ class P2PNetwork:
                 h = item["height"]
                 if h < 0 or h > len(chain.chain) + 600:      # a lying peer cannot make us expect blocks from the far future
                     continue
+                self._note_height(peer, h)
                 if h >= len(chain.chain) or (
                         item.get("hash") and chain.chain[h].hash != item["hash"]
                         and item["hash"] not in chain.side_blocks):
@@ -574,6 +580,7 @@ class P2PNetwork:
             return
         chain = self.chain_ref[0]
         if 0 <= block.index < len(chain.chain) and chain.chain[block.index].hash == block.hash:
+            self._note_height(peer, block.index)
             # Already have this exact block (overlapping sync batches, or a
             # re-announce). That is not misbehavior -- resubmitting it would be
             # rejected ("timestamp went backwards") and wrongly penalized.
@@ -585,6 +592,7 @@ class P2PNetwork:
             self._penalize(peer, 20, "block validation crashed")
             return
         if ok:
+            self._note_height(peer, block.index)
             peer._fork_back = self.FORK_LOOKBACK            # back on a branch we can connect: next search starts shallow again
             # Blocks fetched during sync are not re-flooded to our other peers.
             if not solicited:
@@ -1131,6 +1139,17 @@ class P2PNetwork:
                     self._try_connect(addr[4][0], self.port)
             except Exception:
                 pass
+
+    @staticmethod
+    def _note_height(peer, h):
+        if isinstance(h, int) and not isinstance(h, bool) and h > getattr(peer, "best_height", -1):
+            peer.best_height = h
+
+    def best_peer_height(self):
+        """(highest block announced by a connected, handshaked peer, number of such peers); (-1, 0) with none."""
+        with self._lock:
+            live = [p for p in self.peers.values() if p.connected and p.handshaked]
+        return max((getattr(p, "best_height", -1) for p in live), default=-1), len(live)
 
     def peer_count(self) -> int:
         with self._lock:

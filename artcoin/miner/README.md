@@ -25,4 +25,5 @@ python miner.py --wallet my_wallet.json --node http://seed1.artcoin.network --wo
 Set `ARTCOIN_SIGNAL=<proposal id>` to signal for a governance proposal in the blocks you mine.
 
 Each block pays 50 ART plus fees and its ArtNFT to your address. Newly mined ART can be spent after 100 blocks.
+While the node is still downloading the chain it answers "Node is not synced yet"; the miner waits and starts by itself.
 Running your own node (`artcoin-node`) and pointing the miner at `http://localhost:5001` means you verify every block yourself.

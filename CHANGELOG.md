@@ -27,6 +27,16 @@ wallets. Both chain ids are unchanged. Upgrade every node, seeds included, at th
   codes only, never an address); `GET /network/map` adds the reported country pairs as `edges`. Country lookup uses the
   offline `geoip2fast` package (new in requirements, about 35 MB of memory; `ARTCOIN_NO_GEO=1` turns it off). Older nodes
   ignore the message. No consensus change.
+- **Node mining waits for sync.** A node started with an empty database (or behind the network) used to start mining half a
+  second after it began syncing: from genesis the difficulty is at its floor, so it found hundreds of easy blocks of its own,
+  forked deeper than 144 blocks and could never rejoin the real chain (seen on the public testnet). The node's miner and
+  `GET /mine/candidate` (external miners) now wait until no connected peer has announced a higher block (`503` with a
+  reason meanwhile; the standalone miner waits and retries). A node started with `--peer` or seeds never mines without a
+  connected peer; a node started with no peer at all (the first node of a network) mines on its own. A peer that announces
+  more but sends nothing for 3 minutes no longer holds mining back. `POST /node/mine/start` now also starts mining on a node
+  launched with `--no-mine`. No consensus change.
+- **Server update script:** `deploy/update.sh` now accepts the release zip `artcore-<ver>.zip` (one top-level folder) and
+  refuses a zip without `cli.py` instead of copying it into a subfolder.
 - **Repository:** the block explorer pages, ArtStats and the website are no longer part of this repository. The node's `/`
   returns a short JSON description of its API; the REST API and the web wallet at `/wallet` are unchanged.
 - **Mainnet launch time** set to 2027-01-03 18:15:05 UTC (`LAUNCH_TIMESTAMP`); the genesis memo is still to be finalised.
