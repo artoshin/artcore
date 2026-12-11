@@ -591,7 +591,10 @@ def build_node_app(port, peer_list, no_mine, testnet=False,
     if peers:
         print("Syncing peers...")
         time.sleep(0.5)
-        sync_fn()
+    # always: a node started without peers (the seed) is dialled BY others and must still ask them for their blocks
+    # every few seconds. Testnet: the seed asked only once per connection, kept a stale "block 499" for its only
+    # peer and mined its own fork while that peer was 70 blocks ahead.
+    sync_fn()
 
     if not no_mine:
         mining_state["_start"]()       # the miner waits until this node has the network's chain (network/sync.py MiningGate)

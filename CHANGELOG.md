@@ -4,6 +4,22 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Network fixes (no consensus change), found on the testnet when two miners found the same block height seconds apart:
+
+- **The seed node now asks its peers for blocks continuously.** The sync loop ran only on nodes started with `--peer`;
+  a node without configured peers (the seed) asked once per connection, kept a stale height for its peer and mined
+  its own fork while that peer was far ahead.
+- **A stalled sync searches for the fork before mining.** When peers announce a higher block but none arrive for
+  180 s, the node first asks them for their branch from 480 blocks below its tip and waits 60 s more; the log shows
+  the last refusal reason.
+- **No more stuck batches.** A block batch whose last block never came blocked every later fork search for that
+  peer; it now expires after 60 s.
+- **Dead links are dropped.** A peer that sends nothing for 190 s (not even a pong) is disconnected, TCP keepalive is
+  on, and a silent peer no longer holds mining back.
+- **Test tools:** `tools/artcoin_e2e.sh` (end-to-end check of every feature on a running node, compared with the
+  seed) and `tools/stress_assets.py` (load test: 10,000 addresses, every transaction type, verified afterwards).
+  `GET /assets/params` lists the v10 parameters (activation heights, name prices, fee split, grants address).
+
 Consensus changes (rules version 10): activation heights, ArtName economics, allowlist mints.
 
 - **Activation per feature.** ArtNames (and name sales) from block 3,282, ArtNFT transfers / sales from 6,562, tokens,

@@ -194,3 +194,28 @@ def test_fresh_node_syncs_before_it_mines_and_never_forks():
                 n._server.close()
             except Exception:
                 pass
+
+
+def test_a_stall_first_asks_for_a_deep_fork_search_then_mines():
+    """Testnet block 219: two miners found a block in the same second; the peers' heavier branch never connected and
+    the node mined on its own fork after every stall. A stall now first asks the peers for their branch from far below
+    the tip and waits FORK_SEARCH_SECS more before it mines on its own chain."""
+    class SearchNet(FakeNet):
+        calls = 0
+
+        def request_fork_search(self):
+            SearchNet.calls += 1
+            return "block #226: Orphan block"
+    c, net = FakeChain(226), SearchNet(best=336, n=1)
+    g = MiningGate([c], net, solo=False)
+    g._last_progress -= MiningGate.STALL_SECS + 1
+    ready, why = g.check()
+    assert not ready and "fork" in why and SearchNet.calls == 1
+    assert not g.check()[0]                                        # still within the search window
+    g._last_progress -= MiningGate.FORK_SEARCH_SECS + 1
+    assert g.check() == (True, "") and SearchNet.calls == 1        # one search per stall, then mine
+    c.height = 336                                                 # the branch arrived: a new stall searches again
+    net.best = 400
+    assert not g.check()[0]                                        # progress: the stall clock starts again
+    g._last_progress -= MiningGate.STALL_SECS + 1
+    assert not g.check()[0] and SearchNet.calls == 2

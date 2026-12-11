@@ -23,6 +23,19 @@ PROTOCOL_VERSION = 3                # authenticated handshake (network/auth.py);
 MAGIC            = b"ART2"          # 4-byte network magic marker
 MAX_MSG_SIZE     = 4 * 1024 * 1024  # 4 MB
 PING_INTERVAL    = 60               # seconds
+IDLE_LIMIT       = 3 * PING_INTERVAL + 10   # nothing received for this long: the link is dead, drop it
+
+
+def _keepalive(sock) -> None:
+    """TCP keepalive (60 s idle, 20 s apart, 3 probes): the kernel also notices a link a router silently dropped."""
+    import socket as _s
+    try:
+        sock.setsockopt(_s.SOL_SOCKET, _s.SO_KEEPALIVE, 1)
+        for opt, val in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 20), ("TCP_KEEPCNT", 3)):
+            if hasattr(_s, opt):
+                sock.setsockopt(_s.IPPROTO_TCP, getattr(_s, opt), val)
+    except OSError:
+        pass
 CONNECT_TIMEOUT  = 10
 MAINTAIN_SECS    = 5.0     # peer-maintenance tick: redial seeds / fill free slots / gossip / persist
 TARGET_PEERS     = 8       # try to keep at least this many connections
@@ -120,6 +133,7 @@ class PeerConnection:
         # highest block this peer has announced (version/verack height, inv, a block it sent us); -1 = unknown.
         # The node's MiningGate does not mine while a peer is ahead (network/sync.py).
         self.best_height     = -1
+        self.last_recv       = time.time()
         if autostart:
             self.start()
 
@@ -145,6 +159,7 @@ class PeerConnection:
                 chunk = self.sock.recv(65536)
                 if not chunk:
                     self._disconnect(); return
+                self.last_recv = time.time()
                 self._buf += chunk
                 # If the buffer exceeds 2x MAX_MSG_SIZE, treat it as a hostile peer and disconnect
                 if len(self._buf) > MAX_MSG_SIZE * 2:
@@ -185,8 +200,15 @@ class PeerConnection:
     def _ping_loop(self):
         while self.connected:
             time.sleep(PING_INTERVAL)
-            if self.connected:
-                self.send("ping", {"nonce": int(time.time())})
+            if not self.connected:
+                return
+            # A peer that sent nothing (not even the pong to our last ping) for IDLE_LIMIT is a dead link: a home router
+            # or NAT that dropped the TCP mapping leaves both ends "connected" for ever. Testnet: the seed kept such a
+            # link with a stale "block 499" for minutes, waited for blocks that never came and then mined a fork.
+            if time.time() - getattr(self, "last_recv", time.time()) > IDLE_LIMIT:
+                self._disconnect()
+                return
+            self.send("ping", {"nonce": int(time.time())})
 
     def _disconnect(self):
         self.connected = False
@@ -554,6 +576,7 @@ class P2PNetwork:
             needed = needed[:500]
             peer.expected_blocks = min(getattr(peer, "expected_blocks", 0) + len(needed), 1000)
             peer.sync_until = max(i["height"] for i in needed)
+            peer._sync_since = time.time()
             for k in range(0, len(needed), 50):
                 peer.send("getdata", {"items": needed[k:k + 50]})
 
@@ -591,6 +614,8 @@ class P2PNetwork:
         except Exception:
             self._penalize(peer, 20, "block validation crashed")
             return
+        if not ok:
+            peer.last_refusal = f"block #{block.index}: {msg}"      # shown by the mining gate when sync stalls
         if ok:
             self._note_height(peer, block.index)
             peer._fork_back = self.FORK_LOOKBACK            # back on a branch we can connect: next search starts shallow again
@@ -1023,6 +1048,7 @@ class P2PNetwork:
                 continue
             try:
                 sock.settimeout(30)
+                _keepalive(sock)
                 self._add_peer(sock, addr)
             except Exception:
                 try: sock.close()
@@ -1043,6 +1069,7 @@ class P2PNetwork:
             sock.settimeout(CONNECT_TIMEOUT)
             sock.connect((host, port))
             sock.settimeout(None)
+            _keepalive(sock)
         except Exception:
             return False
         try:
@@ -1145,10 +1172,32 @@ class P2PNetwork:
         if isinstance(h, int) and not isinstance(h, bool) and h > getattr(peer, "best_height", -1):
             peer.best_height = h
 
+    def request_fork_search(self) -> str:
+        """Ask every peer that announced a higher block than ours for its blocks from FORK_LOOKBACK_MAX below our tip
+        (MiningGate calls this when sync has stalled: a competing branch whose fork point we never asked for).
+        Returns the last refusal reason one of those peers' blocks got ("" if none)."""
+        chain = self.chain_ref[0]
+        with self._lock:
+            ahead = [p for p in self.peers.values() if p.connected and p.handshaked
+                     and getattr(p, "best_height", -1) > chain.height]
+        why = ""
+        for p in ahead:
+            p.sync_until = None
+            p._fork_back = self.FORK_LOOKBACK
+            p._fork_req = time.time()
+            why = why or getattr(p, "last_refusal", "")
+            try:
+                p.send("getblocks", {"from_height": max(0, chain.height - self.FORK_LOOKBACK_MAX), "limit": 500})
+            except Exception:
+                pass
+        return why
+
     def best_peer_height(self):
         """(highest block announced by a connected, handshaked peer, number of such peers); (-1, 0) with none."""
         with self._lock:
-            live = [p for p in self.peers.values() if p.connected and p.handshaked]
+            now = time.time()
+            live = [p for p in self.peers.values() if p.connected and p.handshaked
+                    and now - getattr(p, "last_recv", now) <= IDLE_LIMIT]          # a silent link holds nothing back
         return max((getattr(p, "best_height", -1) for p in live), default=-1), len(live)
 
     def peer_count(self) -> int:
