@@ -58,6 +58,12 @@ pub struct Params {
     /// first block index at which the native asset actions (tokens, collections, market, order book, pools) are
     /// valid (`C.ASSETS_ACTIVATION_HEIGHT`): block 105,000 on mainnet
     pub assets_activation_height: u64,
+    /// first block of the ArtName actions and of name listings / auctions (`C.ARTNAMES_ACTIVATION_HEIGHT`, rules v10)
+    pub artnames_activation_height: u64,
+    /// first block in which ArtNFTs may be sent, listed or auctioned (`C.ARTNFT_TRANSFER_HEIGHT`, rules v10)
+    pub artnft_transfer_height: u64,
+    /// Community Grants address ("" = none: its share of ArtName payments goes to the validator pool); `C.GRANTS_ADDRESS`
+    pub grants_address: String,
     /// first block index at which the shield pool actions are valid (`C.SHIELD_ACTIVATION_HEIGHT`; v5: the EARLIEST height, 210,000 on mainnet; plus the governance switch)
     pub shield_activation_height: u64,
     /// cap on the unspent shield notes, in basis points of the supply at the end of the current halving cycle (`C.SHIELD_CAP_BPS`; 0 = no cap)
@@ -131,7 +137,10 @@ impl Params {
             max_side_blocks: 2_048,
             max_orphans: 256,
             validator_share_bps: 5_000,
-            assets_activation_height: 105_000, // fixed height (~2 years), not governed
+            assets_activation_height: 52_500, // fixed height (~1 year), not governed
+            artnames_activation_height: 3_282,
+            artnft_transfer_height: 6_562,
+            grants_address: String::new(),
             shield_activation_height: 210_000, // EARLIEST height; the pool also needs governance (feature_governance)
             shield_cap_bps: 500,
             spool_cap_bps: 500,
@@ -156,6 +165,8 @@ impl Params {
             halving_interval: 200,
             validator_phase_start: 5,
             assets_activation_height: 1,
+            artnames_activation_height: 1,
+            artnft_transfer_height: 1,
             launch_timestamp: 0,
             unshield_delay: 1,
             shield_activation_height: 1,
@@ -175,7 +186,7 @@ impl Params {
 }
 
 /// The consensus rules this binary implements. A parameter file written for another rule set (`C.RULES_VERSION`) is refused.
-pub const RULES_VERSION: i128 = 9;
+pub const RULES_VERSION: i128 = 10;
 /// address format this binary implements (`C.ADDRESS_VERSION`, docs/29-address-v1.md)
 pub const ADDRESS_VERSION: i128 = 1;
 
@@ -245,6 +256,9 @@ impl Params {
             max_orphans: g("MAX_ORPHANS")? as usize,
             // optional: parameter files written before the native assets do not have it (= the first halving)
             assets_activation_height: get("ASSETS_ACTIVATION_HEIGHT").map_or(g("HALVING_INTERVAL")? as u64, |v| v as u64),
+            artnames_activation_height: get("ARTNAMES_ACTIVATION_HEIGHT").map_or(1, |v| v as u64),
+            artnft_transfer_height: get("ARTNFT_TRANSFER_HEIGHT").map_or(1, |v| v as u64),
+            grants_address: grants_address_from([0, 1, 2, 3, 4, 5].map(|i| get(&format!("GRANTS_ADDR_{i}")).unwrap_or(0))),
             // optional: parameter files written before the shield pool do not have it (= live from block 1)
             shield_activation_height: get("SHIELD_ACTIVATION_HEIGHT").map_or(1, |v| v as u64),
             // one cap per product (older files: no cap; an older-rules file is refused anyway by RULES_VERSION)
@@ -268,3 +282,13 @@ impl Params {
 pub const TESTNET_GENESIS_MEMO: &str = "ArtCoin testnet 2";
 /// Mainnet genesis message (`C.MAINNET_GENESIS_MEMO`): part of the genesis coinbase, so of the genesis hash and the chain id.
 pub const MAINNET_GENESIS_MEMO: &str = "ART is money. NFT is art. Tokens are economies. DEX is the market. Shield is privacy. Work becomes art, art becomes value. Hold is not enough: mine, collect, create, trade. The early ones shape the new system. 02/Jan/2027";
+
+/// The Community Grants address from its six parameter integers (`consensus_params.grants_address_ints`): 12 hex digits
+/// each after "ART1"; all zero = none.
+pub fn grants_address_from(parts: [i128; 6]) -> String {
+    if parts.iter().all(|p| *p == 0) {
+        return String::new();
+    }
+    let hex: String = parts.iter().map(|p| format!("{p:012x}")).collect();
+    format!("ART1{hex}")
+}

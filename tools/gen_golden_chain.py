@@ -92,6 +92,7 @@ def main(seed=424242, n_blocks=240, write=True):
     C.STAKE_CAP_PCT = 0.5
     C.STAKE_CAP_MIN_VALIDATORS = 3
     C.EPOCH_BLOCKS = 12
+    C.ARTNAMES_ACTIVATION_HEIGHT = 1; C.ARTNFT_TRANSFER_HEIGHT = 1     # (rules v10; the vectors move ArtNFTs early)
     C.VALIDATOR_UNBONDING = 8
     registry_mod.MIN_ACTIVE_BLOCKS = 10
     # v5 feature-switch governance (docs/28-governance.md), compact periods so the chain runs several whole proposals
@@ -812,6 +813,7 @@ def attest_scenario():
     C.VALIDATOR_PHASE_START = 5
     C.VALIDATOR_STAKE_MIN = 100 * 10 ** 8
     C.EPOCH_BLOCKS = 12
+    C.ARTNAMES_ACTIVATION_HEIGHT = 1; C.ARTNFT_TRANSFER_HEIGHT = 1     # (rules v10; the vectors move ArtNFTs early)
     registry_mod.MIN_ACTIVE_BLOCKS = 5
     bc = Blockchain(testnet=True)
     w = Wallet("att", _entropy=hashlib.sha256(b"att").digest()[:16])
@@ -919,6 +921,7 @@ def _claim_cap_chain(max_supply, mode):
     C.VALIDATOR_PHASE_START = 5
     C.VALIDATOR_STAKE_MIN = 100 * 10 ** 8
     C.EPOCH_BLOCKS = 12
+    C.ARTNAMES_ACTIVATION_HEIGHT = 1; C.ARTNFT_TRANSFER_HEIGHT = 1     # (rules v10; the vectors move ArtNFTs early)
     registry_mod.MIN_ACTIVE_BLOCKS = 5
     if max_supply is not None:
         C.MAX_SUPPLY = max_supply

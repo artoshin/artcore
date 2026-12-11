@@ -14,7 +14,9 @@ alias art-assets="python -m artcoin.assets_cli"
 | | |
 |---|---|
 | characters | 3–32 of `a-z 0-9 -`, not starting or ending with `-` (`.art` is added for display) |
-| price per year | 3 characters 100 ART · 4 characters 25 ART · 5 or more 5 ART (to the validator pool) |
+| price per year | 3 characters 10 ART · 4 characters 7 ART · 5 characters 5 ART · 6 or more 3 ART |
+| where it goes | 50 % miners of the last 100 blocks (by blocks found) · 12 % Community Grants · 38 % validators |
+| available from | block 3,282 on mainnet (330 on testnet) |
 | term | 1–10 years per payment; one year = 52,560 blocks; at most 10 years paid ahead |
 | after expiry | 90 days (12,960 blocks) in which only a renewal is possible, then anyone may register it |
 

@@ -41,12 +41,17 @@ def build():
     C.LAUNCH_TIMESTAMP = 0
     C.COINBASE_MATURITY = 1      # (the vectors spend a coinbase right after mining it; tools/gen_maturity_golden.py covers the rule)   # golden vectors use fixed old timestamps
     C.ASSETS_ACTIVATION_HEIGHT = 6
+    C.ARTNAMES_ACTIVATION_HEIGHT = 5      # rules v10: own activation heights (mainnet 3,282 / 6,562)
+    C.ARTNFT_TRANSFER_HEIGHT = 5
     C.MIN_AUCTION_BLOCKS = 6
     bc = Blockchain(testnet=True)
     alice, bob, carol, dave = (wallet(n) for n in ("alice", "bob", "carol", "dave"))
+    C.GRANTS_ADDRESS = dave.address        # rules v10: ArtName payments give 12 % to the grants address
     wallets = {w.address: w for w in (alice, bob, carol, dave)}
     nonce = {w.address: 0 for w in wallets.values()}
-    out = {"stage": "assets", "params": base_params() | {"ASSETS_ACTIVATION_HEIGHT": C.ASSETS_ACTIVATION_HEIGHT},
+    out = {"stage": "assets", "params": base_params() | {"ASSETS_ACTIVATION_HEIGHT": C.ASSETS_ACTIVATION_HEIGHT,
+                                                          "ARTNAMES_ACTIVATION_HEIGHT": C.ARTNAMES_ACTIVATION_HEIGHT,
+                                                          "ARTNFT_TRANSFER_HEIGHT": C.ARTNFT_TRANSFER_HEIGHT},
            "testnet": True, "chain_id": bc.chain_id, "genesis_hash": bc.chain[0].hash, "blocks": [], "rejects": []}
     clock = {"ts": 1_700_000_000}
     miners = [alice, bob, carol]
@@ -114,6 +119,15 @@ def build():
         good_block([])
     bad_block("assets_before_activation", [], act(alice, "token_create", {
         "name": "Gold", "symbol": "GLD", "decimals": 2, "supply": 1000, "mintable": False}, C.TOKEN_CREATE_FEE), alice)
+    bad_block("artname_before_activation", [], act(alice, "name_register", {"name": "early", "years": 1},
+                                                   C.ARTNAME_PRICE_5), alice, "not active before")
+    first_nft = next(n.nft_id for n in bc.nfts.values() if n.owner == alice.address)
+    early = Transaction(sender=alice.address, recipient=bob.address, amount=0, fee=FEE, nonce=1, timestamp=clock["ts"] + 20,
+                        tx_type="nft_transfer", memo=first_nft, public_key=alice.public_key_hex, chain_id=bc.chain_id)
+    early.signature = alice.sign(early.tx_hash())
+    bad_block("artnft_transfer_before_height", [], early, alice, "cannot be transferred")
+    bad_block("artnft_listing_before_height", [], act(alice, "listing_create", {"kind": "artnft", "nft": first_nft,
+                                                                               "price": ART}), alice, "not active before")
     good_block([])
     good_block([])
     # bob and carol need ART to trade: transfers from the miners
@@ -338,7 +352,7 @@ def build():
     Y = C.ARTNAME_YEAR_BLOCKS
     good_block([act(alice, "name_register", {"name": "alice", "years": 2}, 2 * C.ARTNAME_PRICE_5),
                 act(bob, "name_register", {"name": "bobs", "years": 1}, C.ARTNAME_PRICE_4),
-                act(carol, "name_register", {"name": "art-gallery-01", "years": 1}, C.ARTNAME_PRICE_5)])
+                act(carol, "name_register", {"name": "art-gallery-01", "years": 1}, C.ARTNAME_PRICE_6)])
     assert bc.assets.t["names"]["alice"]["owner"] == alice.address
     bad_block("name_register_taken", [], act(bob, "name_register", {"name": "alice", "years": 1}, C.ARTNAME_PRICE_5), alice,
               "taken")
@@ -437,6 +451,27 @@ def build():
                 act(alice, "htlc_claim", {"htlc": ht.tx_hash()[:16], "preimage": secret.hex()}),
                 act(carol, "htlc_refund", {"htlc": ht2.tx_hash()[:16]})])
     assert bc.assets.t["locks"][lk.tx_hash()[:16]]["claimed"] == 5 * ART
+
+    # ---- rules v10: allowlist mint; ArtName payments split over recent miners / grants / validators
+    from artcoin.assets_cli import allowlist_tree
+    wl = act(carol, "collection_create", {"name": "Allow", "symbol": "ALW", "max_supply": 10, "base_uri": "ipfs://alw/"},
+             C.COLLECTION_CREATE_FEE)
+    good_block([wl])
+    wid = wl.tx_hash()[:16]
+    root, proofs = allowlist_tree([alice.address, bob.address, dave.address])
+    sale = {"collection": wid, "open": True, "price": ART, "start": 0, "end": 0, "per_address": 0, "per_tx": 2}
+    bad_block("sale_bad_allowlist", [], act(carol, "collection_sale", dict(sale, allowlist="AB" * 32)), alice, "allowlist")
+    good_block([act(carol, "collection_sale", dict(sale, allowlist=root))])
+    bad_block("allowlist_mint_no_proof", [], act(carol, "public_mint", {"collection": wid, "qty": 1}, ART), alice,
+              "allowlist")
+    bad_block("allowlist_mint_other_proof", [], act(carol, "public_mint", {"collection": wid, "qty": 1,
+                                                                           "proof": proofs[bob.address]}, ART), alice,
+              "allowlist")
+    g0 = bc.get_balance(dave.address)
+    good_block([act(bob, "public_mint", {"collection": wid, "qty": 2, "proof": proofs[bob.address]}, 2 * ART),
+                act(alice, "name_register", {"name": "abc", "years": 2}, 2 * C.ARTNAME_PRICE_3)], miner=carol)
+    assert bc.assets.t["items"][f"{wid}:2"]["owner"] == bob.address
+    assert bc.get_balance(dave.address) - g0 == 2 * C.ARTNAME_PRICE_3 * C.NAME_FEE_GRANTS_BPS // 10_000
     out["final_state_hash"] = state_hash(bc)
     out["final_state_hash"] = state_hash(bc)
     out["final_state_view"] = state_view(bc)

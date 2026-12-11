@@ -88,6 +88,8 @@ pub struct Chain {
     genesis: Block,
     /// the last ATTEST_WINDOW+1 blocks: `(height, hash)`
     recent: VecDeque<(i128, String)>,
+    /// `miner` of the last NAME_FEE_WINDOW blocks (genesis excluded), oldest first: the ArtName fee split (rules v10)
+    recent_miners: Vec<String>,
     confirmed: HashSet<String>,
     confirmed_order: VecDeque<String>,
 }
@@ -151,7 +153,7 @@ impl Chain {
         let mut state = state;
         state.utxo.set_maturity(p.coinbase_maturity);
         state.utxo.set_unshield_delay(p.unshield_delay);
-        Chain { p, testnet, ctx, state, genesis: g, recent, confirmed: HashSet::new(), confirmed_order: VecDeque::new() }
+        Chain { p, testnet, ctx, state, genesis: g, recent, recent_miners: Vec::new(), confirmed: HashSet::new(), confirmed_order: VecDeque::new() }
     }
 
     /// Continue from a snapshot instead of replaying the chain. `tail` = the last blocks (consecutive, ending at
@@ -163,7 +165,7 @@ impl Chain {
             return Err("snapshot belongs to a different chain".into());
         }
         let height = state.tip_height as i128;
-        let need = ((height + 1) as usize).min(11usize.max(p.attest_window as usize + 1));
+        let need = ((height + 1) as usize).min(11usize.max(p.attest_window as usize + 1).max(assets::NAME_FEE_WINDOW + 1));
         if tail.len() < need {
             return Err(format!("snapshot needs the last {need} blocks, got {}", tail.len()));
         }
@@ -190,11 +192,39 @@ impl Chain {
         };
         let recent: VecDeque<(i128, String)> =
             tail.iter().rev().take(p.attest_window as usize + 1).rev().map(|b| (b.index, b.hash.clone())).collect();
-        let mut c = Chain { p, testnet, ctx, state, genesis: fresh.genesis.clone(), recent, confirmed: HashSet::new(), confirmed_order: VecDeque::new() };
+        let all: Vec<String> = tail.iter().filter(|b| b.index >= 1).map(|b| b.miner.clone()).collect();
+        let recent_miners: Vec<String> = all[all.len().saturating_sub(assets::NAME_FEE_WINDOW)..].to_vec();
+        let mut c = Chain { p, testnet, ctx, state, genesis: fresh.genesis.clone(), recent, recent_miners, confirmed: HashSet::new(), confirmed_order: VecDeque::new() };
         c.state.utxo.set_maturity(c.p.coinbase_maturity);
         c.state.utxo.set_unshield_delay(c.p.unshield_delay);
         c.remember(confirmed);
         Ok(c)
+    }
+
+    /// First block an asset action is valid in (`actions.activation_height`, rules v10).
+    fn activation_height(&self, t: &str, d: Option<&BTreeMap<String, PyJson>>) -> u64 {
+        const NAMES: [&str; 4] = ["name_register", "name_renew", "name_transfer", "name_set_primary"];
+        const FOLLOW: [&str; 5] = ["listing_buy", "listing_cancel", "auction_bid", "auction_settle", "auction_cancel"];
+        let p = &self.p;
+        if t == "art_multisend" {
+            return 1;
+        }
+        if NAMES.contains(&t) {
+            return p.artnames_activation_height;
+        }
+        if let (true, Some(d)) = (t == "listing_create" || t == "auction_create", d) {
+            let kind = d.get("kind").and_then(|v| v.as_str());
+            if (t == "listing_create" && kind == Some("name")) || (t == "auction_create" && d.contains_key("name") && !d.contains_key("nft")) {
+                return p.artnames_activation_height;
+            }
+            if (t == "listing_create" && kind == Some("artnft")) || (t == "auction_create" && d.contains_key("nft")) {
+                return p.artnft_transfer_height;
+            }
+        }
+        if FOLLOW.contains(&t) {
+            return p.assets_activation_height.min(p.artnames_activation_height).min(p.artnft_transfer_height);
+        }
+        p.assets_activation_height
     }
 
     pub fn genesis(&self) -> &Block {
@@ -502,14 +532,20 @@ impl Chain {
                     if let Some(e) = crate::governance::feature_problem(&self.p, &sc.gov, t, sc.block_index) {
                         return bad(&e);
                     }
-                } else if sc.block_index < self.p.assets_activation_height as i128 {
-                    return bad(&format!("{t} is not active before block {}", self.p.assets_activation_height));
+                } else {
+                    let h = self.activation_height(t, Self::memo_obj(tx).as_ref()) as i128;
+                    if sc.block_index < h {
+                        return bad(&format!("{t} is not active before block {h}"));
+                    }
                 }
                 let st = sc.assets.as_ref().unwrap_or(&self.state.assets);
                 assets::required_amount(st, self.p.max_supply as i128, t, Self::memo_obj(tx).as_ref())
             }
             _ => Some(0),
         };
+        if t == "nft_transfer" && sc.block_index < self.p.artnft_transfer_height as i128 {
+            return bad(&format!("ArtNFTs cannot be transferred before block {}", self.p.artnft_transfer_height));
+        }
         let want = match want {
             Some(w) => w,
             None => return bad("Invalid action payload"),
@@ -556,6 +592,8 @@ impl Chain {
                 // the ArtNFT a listing / auction puts up for sale (market.py `_artnft_problem`)
                 nft: d.get("nft").and_then(|v| v.as_str()).and_then(|id| sc.nfts.get(id))
                     .map(|n| (n.owner.clone(), !n.staked_to.is_empty())),
+                recent_miners: &self.recent_miners,
+                grants: &self.p.grants_address,
             };
             let a = sc.assets.get_or_insert_with(|| self.state.assets.clone());
             let res = assets::apply(a, &at, t, &d, &mut sc.out).map_err(BlockError::Invalid);
@@ -854,6 +892,12 @@ impl Chain {
         self.remember(txs.iter().map(|t| t.tx_hash()).collect());
         self.ctx.advance(&self.p, idx, block.timestamp, block.hash.clone());
         self.recent.push_back((block.index, block.hash.clone()));
+        if block.index >= 1 {
+            self.recent_miners.push(block.miner.clone());
+            if self.recent_miners.len() > assets::NAME_FEE_WINDOW {
+                self.recent_miners.remove(0);
+            }
+        }
         while self.recent.len() > self.p.attest_window as usize + 1 {
             self.recent.pop_front();
         }

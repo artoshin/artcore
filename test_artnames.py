@@ -29,10 +29,10 @@ def test_name_rules(name, ok):
 
 
 def test_prices_by_length_and_years(env):
-    assert N.yearly_price("abc") == 100 * ARTOSHI and N.yearly_price("abcd") == 25 * ARTOSHI
-    assert N.yearly_price("abcde") == N.yearly_price("x" * 32) == 5 * ARTOSHI
+    assert N.yearly_price("abc") == 10 * ARTOSHI and N.yearly_price("abcd") == 7 * ARTOSHI
+    assert N.yearly_price("abcde") == 5 * ARTOSHI and N.yearly_price("abcdef") == N.yearly_price("x" * 32) == 3 * ARTOSHI
     a = env.alice
-    env.reject(_act(env, a, "name_register", {"name": "abcd", "years": 2}, 25 * ARTOSHI))     # must be 2 x 25
+    env.reject(_act(env, a, "name_register", {"name": "abcd", "years": 2}, 7 * ARTOSHI))      # must be 2 x 7
     env.reject(_act(env, a, "name_register", {"name": "abcde", "years": 0}, 0))
     env.reject(_act(env, a, "name_register", {"name": "abcde", "years": C.ARTNAME_MAX_YEARS + 1},
                     (C.ARTNAME_MAX_YEARS + 1) * 5 * ARTOSHI))
@@ -68,12 +68,12 @@ def test_expiry_grace_and_re_registration(env, monkeypatch):
     h = env.bc.height + 1
     assert N.resolve(env.bc.assets, "short-lived", h) is None and N.status(env.bc.assets.t["names"]["short-lived"], h) == "grace"
     assert "expired" in env.reject(_act(env, a, "name_transfer", {"name": "short-lived", "to": b.address}))
-    assert "taken" in env.reject(_act(env, b, "name_register", {"name": "short-lived", "years": 1}, 5 * ARTOSHI))
-    env.step([_act(env, c, "name_renew", {"name": "short-lived", "years": 1}, 5 * ARTOSHI)])     # anybody may renew
+    assert "taken" in env.reject(_act(env, b, "name_register", {"name": "short-lived", "years": 1}, N.yearly_price("short-lived")))
+    env.step([_act(env, c, "name_renew", {"name": "short-lived", "years": 1}, N.yearly_price("short-lived"))])     # anybody may renew
     assert env.bc.assets.t["names"]["short-lived"]["expires"] == exp + 10
     while env.bc.height + 1 < exp + 10 + 5:
         env.step([])
-    assert "register it again" in env.reject(_act(env, a, "name_renew", {"name": "short-lived", "years": 1}, 5 * ARTOSHI))
+    assert "register it again" in env.reject(_act(env, a, "name_renew", {"name": "short-lived", "years": 1}, N.yearly_price("short-lived")))
     _reg(env, b, "short-lived")
     assert env.bc.assets.t["names"]["short-lived"]["owner"] == b.address
 
@@ -104,3 +104,58 @@ def test_listing_sale_and_auction(env):
         env.step([])
     env.step([a.auction_settle_tx(env.bc, aid)])
     assert env.bc.assets.t["names"]["gallery"]["owner"] == c.address
+
+
+def test_fee_split_miners_grants_validators(env, monkeypatch):
+    """Rules v10: half to the miners of the last 100 blocks by blocks found, 12 % to Community Grants."""
+    from artcoin.wallet.wallet import Wallet
+    grants = Wallet().address
+    monkeypatch.setattr(C, "GRANTS_ADDRESS", grants)
+    a = env.alice
+    window = [b.miner for b in env.bc.chain[max(1, env.bc.height + 1 - C.NAME_FEE_WINDOW):]]
+    from collections import Counter
+    found = Counter(window)
+    before = {m: env.bc.get_balance(m) for m in found}
+    g0 = env.bc.get_balance(grants)
+    price = N.yearly_price("splitter") * 2
+    blk = env.step([_act(env, a, "name_register", {"name": "splitter", "years": 2}, price)])
+    assert env.bc.get_balance(grants) - g0 == price * 1200 // 10_000
+    reward = blk.transactions[0].amount
+    for m, n in found.items():
+        got = env.bc.get_balance(m) - before[m] - (reward if m == blk.miner else 0)
+        assert got == (price * 5000 // 10_000) * n // sum(found.values())
+
+
+def test_activation_heights(env, monkeypatch):
+    a, b = env.alice, env.bob
+    h = env.bc.height + 1
+    monkeypatch.setattr(C, "ARTNAMES_ACTIVATION_HEIGHT", h + 5)
+    monkeypatch.setattr(C, "ARTNFT_TRANSFER_HEIGHT", h + 5)
+    assert "not active before" in env.reject(_act(env, a, "name_register", {"name": "early", "years": 1}, 5 * ARTOSHI))
+    nft = next(n.nft_id for n in env.bc.nfts.values() if n.owner == env.miner.address)
+    assert "cannot be transferred" in env.reject(env.miner.nft_transfer_tx(env.bc, b.address, nft))
+    assert "not active before" in env.reject(env.miner.asset_tx(env.bc, "listing_create",
+                                                                 {"kind": "artnft", "nft": nft, "price": ARTOSHI}))
+    while env.bc.height + 1 < h + 5:
+        env.step([])
+    env.step([_act(env, a, "name_register", {"name": "early", "years": 1}, 5 * ARTOSHI)])
+    env.step([env.miner.nft_transfer_tx(env.bc, b.address, nft)])
+    assert env.bc.nfts[nft].owner == b.address
+
+
+def test_rest_name_endpoints(env):
+    """GET /name/<n>, /name/resolve/<n>, /names and /name/primary/<a> on a real node (they answered 500 in v8/v9)."""
+    from artcoin.network.node import create_node
+    a = env.alice
+    _reg(env, a, "restname")
+    env.step([_act(env, a, "name_set_primary", {"name": "restname"})])
+    out = create_node([env.bc], set(), env.miner, None, {"active": False}, testnet=True, port=0)
+    app = (out[0] if isinstance(out, tuple) else out).test_client()
+    d = app.get("/name/restname.art").get_json()
+    assert d["status"] == "active" and d["owner"] == a.address and d["resolves_to"] == a.address
+    assert app.get("/name/resolve/restname.art").get_json()["address"] == a.address
+    assert app.get(f"/name/primary/{a.address}").get_json()["primary"] == "restname"
+    lst = app.get(f"/names?owner={a.address}").get_json()
+    assert lst["primary"] == "restname" and lst["names"][0]["name"] == "restname"
+    assert app.get("/name/zzzzzz").get_json()["available"] is True
+    assert app.get(f"/address/{a.address}").get_json()["primary_name"] == "restname.art"

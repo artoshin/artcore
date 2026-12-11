@@ -352,7 +352,7 @@ def register(app, chain_ref, int_arg):
     def _name_out(name, rec, h):
         from ..core import names as N
         return {"name": name, "display": name + N.SUFFIX, "owner": rec["owner"], "expires": rec["expires"],
-                "created": rec["created"], "status": N.status(rec, h), "resolves_to": N.resolve(st(), name, h),
+                "created": rec["created"], "status": N.status(rec, h), "resolves_to": N.resolve(chain_ref[0].assets, name, h),
                 "grace_ends": rec["expires"] + C.ARTNAME_GRACE_BLOCKS}
 
     @app.route("/name/<name>")
@@ -373,7 +373,7 @@ def register(app, chain_ref, int_arg):
         """The address a payment to `name` goes to (404 while the name is free, expired or for sale)."""
         from ..core import names as N
         n = N.strip_suffix(name)
-        addr = N.resolve(st(), n, chain_ref[0].height + 1) if N.valid_artname(n) else None
+        addr = N.resolve(chain_ref[0].assets, n, chain_ref[0].height + 1) if N.valid_artname(n) else None
         return jsonify({"name": n, "address": addr}) if addr else not_found("Name")
 
     @app.route("/names")
@@ -386,13 +386,13 @@ def register(app, chain_ref, int_arg):
         rows.sort(key=lambda kv: (-kv[1]["created"], kv[0]))
         out = {"total": len(rows), "names": [_name_out(k, v, h) for k, v in rows[offset:offset + limit]]}
         if owner:
-            out["primary"] = N.primary_of(st(), owner, h)
+            out["primary"] = N.primary_of(chain_ref[0].assets, owner, h)
         return jsonify(out)
 
     @app.route("/name/primary/<addr>")
     def name_primary(addr):
         from ..core import names as N
-        return jsonify({"address": addr, "primary": N.primary_of(st(), addr, chain_ref[0].height + 1)})
+        return jsonify({"address": addr, "primary": N.primary_of(chain_ref[0].assets, addr, chain_ref[0].height + 1)})
 
     # -- marketplace ------------------------------------------------------------------------------------------
     @app.route("/market/listings")

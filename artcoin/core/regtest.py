@@ -42,6 +42,8 @@ class RegtestConfig:
         _c.SPOOL_ACTIVATION_HEIGHT = 1
         _c.LAUNCH_TIMESTAMP      = 0       # no launch-time floor on this network
         _c.ASSETS_ACTIVATION_HEIGHT = 1     # native assets are live from the first block
+        _c.ARTNAMES_ACTIVATION_HEIGHT = 1
+        _c.ARTNFT_TRANSFER_HEIGHT = 1
         _c.SHIELD_ACTIVATION_HEIGHT = 1
         _c.SHIELD_CAP_BPS        = 0       # no custody caps (tests that exercise them set them themselves)
         _c.SPOOL_CAP_BPS         = 0

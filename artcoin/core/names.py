@@ -1,7 +1,8 @@
 """ArtCoin -- ArtNames (rules v8): human-readable names such as `alice.art` that point to an address.
 
 A name is rented for 1 to ARTNAME_MAX_YEARS years (one year = ARTNAME_YEAR_BLOCKS blocks). The yearly price depends
-on the length of the name (short names cost more) and goes to the validator pool of the block. A name can be renewed
+on the length of the name (short names cost more). Since rules v10 a payment is split (split_fee): half to the miners of
+the last 100 blocks by blocks found, 12 % to the Community Grants address, the rest to the validator pool. A name can be renewed
 by anybody, transferred by its owner, and sold through the native marketplace (listing kind "name", auction with
 `name`), where it sits in custody like an item.
 
@@ -32,7 +33,33 @@ def valid_artname(name) -> bool:
 
 def yearly_price(name: str) -> int:
     n = len(name)
-    return C.ARTNAME_PRICE_3 if n == 3 else C.ARTNAME_PRICE_4 if n == 4 else C.ARTNAME_PRICE_5
+    return {3: C.ARTNAME_PRICE_3, 4: C.ARTNAME_PRICE_4, 5: C.ARTNAME_PRICE_5}.get(n, C.ARTNAME_PRICE_6)
+
+
+def recent_miners(bc, block_index: int) -> list:
+    """`miner` of the NAME_FEE_WINDOW blocks before `block_index` (genesis excluded)."""
+    return [b.miner for b in bc.chain[max(1, block_index - C.NAME_FEE_WINDOW):block_index]]
+
+
+def split_fee(bc, ctx, tx, block_index: int, amount: int) -> None:
+    """Rules v10: NAME_FEE_MINERS_BPS to the miners of the last NAME_FEE_WINDOW blocks in proportion to the blocks each
+    found (paid in address order, rounded down), NAME_FEE_GRANTS_BPS to GRANTS_ADDRESS, the rest to the validator pool."""
+    from collections import Counter
+    from .assets import pay
+    from .security import is_valid_address
+    miners_part = amount * C.NAME_FEE_MINERS_BPS // 10_000
+    grants_part = amount * C.NAME_FEE_GRANTS_BPS // 10_000
+    paid = 0
+    found = Counter(m for m in recent_miners(bc, block_index) if is_valid_address(m))
+    blocks = sum(found.values())
+    for addr in sorted(found):
+        share = miners_part * found[addr] // blocks
+        pay(ctx, tx, addr, share)
+        paid += share
+    if C.GRANTS_ADDRESS:
+        pay(ctx, tx, C.GRANTS_ADDRESS, grants_part)
+        paid += grants_part
+    pool_fee(ctx, amount - paid)
 
 
 def strip_suffix(s: str) -> str:
@@ -68,7 +95,7 @@ def name_register(bc, tx, d, ctx, block_index: int) -> Optional[str]:
             return "Name is taken"
     st.put("names", name, {"owner": tx.sender, "expires": block_index + d["years"] * C.ARTNAME_YEAR_BLOCKS,
                            "created": block_index}, u)
-    pool_fee(ctx, tx.amount)
+    split_fee(bc, ctx, tx, block_index, tx.amount)
     return None
 
 
@@ -87,7 +114,7 @@ def name_renew(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     rec = dict(rec)
     rec["expires"] = expires
     st.put("names", d["name"], rec, u)
-    pool_fee(ctx, tx.amount)
+    split_fee(bc, ctx, tx, block_index, tx.amount)
     return None
 
 

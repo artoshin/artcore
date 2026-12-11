@@ -26,7 +26,7 @@ def _shipped_constants():
 def test_shipped_defaults():
     c = _shipped_constants()
     assert c.GOVERNANCE_ENABLED is True and c.FEATURE_GOVERNANCE is True     # v5 feature-switch governance (docs/28)
-    assert c.ASSETS_ACTIVATION_HEIGHT == 105_000 and c.SHIELD_ACTIVATION_HEIGHT == c.SPOOL_ACTIVATION_HEIGHT == 210_000
+    assert c.ASSETS_ACTIVATION_HEIGHT == 52_500 and c.ARTNAMES_ACTIVATION_HEIGHT == 3_282 and c.ARTNFT_TRANSFER_HEIGHT == 6_562 and c.SHIELD_ACTIVATION_HEIGHT == c.SPOOL_ACTIVATION_HEIGHT == 210_000
     assert c.MAX_REORG_DEPTH == 144 == c.EPOCH_BLOCKS            # finality = one epoch
     assert not hasattr(c, "CHECKPOINT_INTERVAL")
     assert c.TESTNET_GENESIS_MEMO

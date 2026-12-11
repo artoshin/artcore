@@ -73,9 +73,14 @@ pub const ARTNAME_MAX_LEN: usize = 32;
 pub const ARTNAME_YEAR_BLOCKS: i128 = 52_560;
 pub const ARTNAME_GRACE_BLOCKS: i128 = 12_960;
 pub const ARTNAME_MAX_YEARS: i128 = 10;
-pub const ARTNAME_PRICE_3: i128 = 100 * ARTOSHI;
-pub const ARTNAME_PRICE_4: i128 = 25 * ARTOSHI;
+pub const ARTNAME_PRICE_3: i128 = 10 * ARTOSHI;
+pub const ARTNAME_PRICE_4: i128 = 7 * ARTOSHI;
 pub const ARTNAME_PRICE_5: i128 = 5 * ARTOSHI;
+pub const ARTNAME_PRICE_6: i128 = 3 * ARTOSHI;
+pub const NAME_FEE_MINERS_BPS: i128 = 5_000;
+pub const NAME_FEE_GRANTS_BPS: i128 = 1_200;
+pub const NAME_FEE_WINDOW: usize = 100;
+pub const MAX_ALLOWLIST_PROOF: usize = 24;
 pub const MSIG_MAX_OWNERS: usize = 20;
 pub const MSIG_MAX_PROPOSALS: usize = 50;
 pub const MAX_LOCK_BLOCKS: i128 = 525_600;
@@ -184,6 +189,8 @@ pub struct Sale {
     pub end: i128,
     pub per_address: i128,
     pub per_tx: i128,
+    /// Merkle root of the addresses allowed to mint (rules v10); "" = anybody
+    pub allowlist: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,10 +358,16 @@ impl AssetState {
                     m.insert("provenance".into(), s(&c.provenance));
                 }
                 if let Some(sa) = &c.sale {
-                    m.insert("sale".into(), Json::obj([
+                    let mut so = Json::obj([
                         ("price", Json::Int(sa.price)), ("start", Json::Int(sa.start)), ("end", Json::Int(sa.end)),
                         ("per_address", Json::Int(sa.per_address)), ("per_tx", Json::Int(sa.per_tx)),
-                    ]));
+                    ]);
+                    if !sa.allowlist.is_empty() {
+                        if let Json::Obj(om) = &mut so {
+                            om.insert("allowlist".into(), s(&sa.allowlist));
+                        }
+                    }
+                    m.insert("sale".into(), so);
                 }
             }
             (k.clone(), o)
@@ -505,7 +518,8 @@ impl AssetState {
                 Some(v) => {
                     let sm = rec(v)?;
                     Some(Sale { price: n(sm, "price")?, start: n(sm, "start")?, end: n(sm, "end")?,
-                                per_address: n(sm, "per_address")?, per_tx: n(sm, "per_tx")? })
+                                per_address: n(sm, "per_address")?, per_tx: n(sm, "per_tx")?,
+                                allowlist: if sm.contains_key("allowlist") { st(sm, "allowlist")? } else { String::new() } })
                 }
             };
             a.collections.insert(k.clone(), Collection {
@@ -685,6 +699,10 @@ pub struct Tx<'a> {
     pub private_room: Option<i128>,
     /// the ArtNFT named by the memo's `nft` key, as the NFT store holds it now: (owner, locked by a validator)
     pub nft: Option<(String, bool)>,
+    /// `miner` of the NAME_FEE_WINDOW blocks before this one, oldest first (rules v10: ArtName fee split)
+    pub recent_miners: &'a [String],
+    /// `Params.grants_address` ("" = none)
+    pub grants: &'a str,
 }
 
 pub fn pay(out: &mut Out, tx: &Tx, addr: &str, sat: i128) {
@@ -1213,7 +1231,7 @@ fn collection_sale(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     const SALE: [&str; 5] = ["price", "start", "end", "per_address", "per_tx"];
     let opening = match flag(d, "open") {
         Some(true) => {
-            if !check_keys(d, &["collection", "open", "price", "start", "end", "per_address", "per_tx"], &[]) {
+            if !check_keys(d, &["collection", "open", "price", "start", "end", "per_address", "per_tx"], &["allowlist"]) {
                 bad!("Invalid collection_sale payload");
             }
             true
@@ -1267,7 +1285,12 @@ fn collection_sale(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     if !(1..=MAX_MINT_PER_TX).contains(&per_tx) {
         bad!(format!("per_tx must be 1-{MAX_MINT_PER_TX}"));
     }
-    st.collections.get_mut(&cid).unwrap().sale = Some(Sale { price, start, end, per_address: per_addr, per_tx });
+    let allowlist = match d.get("allowlist") {
+        None => String::new(),
+        Some(PyJson::Str(a)) if a.is_empty() || is_hex64(a) => a.clone(),
+        _ => bad!("allowlist must be a Merkle root (64 lower-case hex) or empty"),
+    };
+    st.collections.get_mut(&cid).unwrap().sale = Some(Sale { price, start, end, per_address: per_addr, per_tx, allowlist });
     Ok(())
 }
 
@@ -1281,8 +1304,29 @@ fn public_mint_amount(st: &AssetState, d: &M) -> Option<i128> {
     Some(sale.price * qty) // price <= max supply, qty <= 20: no overflow
 }
 
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Root a proof leads to from `addr`'s allowlist leaf (`assets.allowlist_root_from`); None = malformed proof.
+fn allowlist_root_from(addr: &str, proof: Option<&PyJson>) -> Option<String> {
+    let list = match proof {
+        None => Vec::new(),
+        Some(PyJson::Arr(v)) if v.len() <= MAX_ALLOWLIST_PROOF => v.clone(),
+        Some(_) => return None,
+    };
+    let mut node = artcoin_crypto::sha256(format!("artcoin-allowlist:{addr}").as_bytes()).to_vec();
+    for e in &list {
+        let h = e.as_str().filter(|x| is_hex64(x))?;
+        let sib: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let (a, b) = if node <= sib { (node.clone(), sib) } else { (sib, node.clone()) };
+        node = artcoin_crypto::sha256(&[a, b].concat()).to_vec();
+    }
+    Some(node.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn public_mint(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
-    if !check_keys(d, &["collection", "qty"], &[]) {
+    if !check_keys(d, &["collection", "qty"], &["proof"]) {
         bad!("Invalid public_mint payload");
     }
     let cid = match text(d, "collection") {
@@ -1306,6 +1350,9 @@ fn public_mint(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     }
     if !(1..=sale.per_tx).contains(&qty) {
         bad!(format!("qty must be 1-{}", sale.per_tx));
+    }
+    if !sale.allowlist.is_empty() && allowlist_root_from(tx.sender, d.get("proof")).as_deref() != Some(sale.allowlist.as_str()) {
+        bad!("Not on the allowlist of this mint");
     }
     if col.minted + qty > col.max_supply {
         bad!("Not enough items left in the collection");

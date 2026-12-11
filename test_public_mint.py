@@ -192,3 +192,22 @@ def test_a_queued_action_is_checked_on_the_state_its_predecessors_leave(env):
     env.no(env.act(env.a, "item_mint", {"collection": col, "to": env.a.address, "uri": URI}), "fully minted")
     env.mine()
     assert env.bc.assets.t["collections"][col]["minted"] == 2
+
+
+def test_allowlist_mint():
+    """Rules v10: a sale with an allowlist (Merkle root) takes only addresses with a valid proof."""
+    from artcoin.assets_cli import allowlist_tree
+    from test_assets import Env
+    e = Env()
+    a, b, c = e.alice, e.bob, e.carol
+    cid = e.new_collection(a, "WL", "WL", max_supply=10, base_uri="ipfs://wl/")
+    root, proofs = allowlist_tree([b.address, a.address, e.miner.address])
+    sale = {"collection": cid, "open": True, "price": 0, "start": 0, "end": 0, "per_address": 0, "per_tx": 2}
+    e.reject(a.asset_tx(e.bc, "collection_sale", dict(sale, allowlist="AB" * 32)))
+    e.step([a.asset_tx(e.bc, "collection_sale", dict(sale, allowlist=root))])
+    assert "allowlist" in e.reject(c.asset_tx(e.bc, "public_mint", {"collection": cid, "qty": 1}))
+    assert "allowlist" in e.reject(c.asset_tx(e.bc, "public_mint", {"collection": cid, "qty": 1, "proof": proofs[b.address]}))
+    e.step([b.asset_tx(e.bc, "public_mint", {"collection": cid, "qty": 2, "proof": proofs[b.address]})])
+    assert e.bc.assets.t["items"][f"{cid}:2"]["owner"] == b.address
+    e.step([a.asset_tx(e.bc, "collection_sale", sale)])                     # public phase: no allowlist
+    e.step([c.asset_tx(e.bc, "public_mint", {"collection": cid, "qty": 1})])

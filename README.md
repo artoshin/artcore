@@ -9,7 +9,8 @@ block also paints a unique 16×16 artwork (an *ArtNFT*).
 - 21,000,000 ART maximum, 50 ART per block, halving every 210,000 blocks, no pre-mine
 - Validators stake ART and lock ArtNFTs, sign blocks and seal them with **ChainLocks**; they share half of every reward
 - On-chain governance: stake votes plus miner signalling switch features on
-- Native assets from block 105,000 (tokens, NFT collections, marketplace, order book, liquidity pools)
+- ArtNames (`name.art`) from block 3,282; ArtNFT transfers from block 6,562
+- Native assets from block 52,500 (tokens, NFT collections, marketplace, order book, liquidity pools, multisig, vesting, HTLC)
 - Optional privacy (shield pool, private staking) from block 210,000, only if governance approves
 
 White paper: [docs/whitepaper/artcoin.pdf](docs/whitepaper/artcoin.pdf)

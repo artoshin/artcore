@@ -17,6 +17,9 @@ from artcoin.core.regtest import RegtestConfig, mine_instant
 from artcoin.core import constants as C
 if ASSETS:                                # the constants gen_asset_golden.build() runs under
     C.INITIAL_DIFFICULTY = 4; C.MAX_FUTURE_DRIFT = 10 ** 9; C.LAUNCH_TIMESTAMP = 0; C.COINBASE_MATURITY = 1; C.ASSETS_ACTIVATION_HEIGHT = 6; C.MIN_AUCTION_BLOCKS = 6
+    C.ARTNAMES_ACTIVATION_HEIGHT = 5; C.ARTNFT_TRANSFER_HEIGHT = 5
+    from gen_asset_golden import wallet as _golden_wallet
+    C.GRANTS_ADDRESS = _golden_wallet("dave").address
 elif GOLDEN:                                # the constants gen_golden_chain.main() runs under
     from artcoin.validator import registry as registry_mod
     from artcoin.governance import proposals as gov_mod
@@ -24,6 +27,7 @@ elif GOLDEN:                                # the constants gen_golden_chain.mai
     C.INITIAL_DIFFICULTY = 4; C.MAX_FUTURE_DRIFT = 10 ** 9; C.LAUNCH_TIMESTAMP = 1_699_999_000; C.COINBASE_MATURITY = 1; C.VALIDATOR_PHASE_START = 10
     C.VALIDATOR_STAKE_MIN = 100 * 10 ** 8; C.STAKE_CAP_PCT = 0.5; C.STAKE_CAP_MIN_VALIDATORS = 3
     C.EPOCH_BLOCKS = 12; C.VALIDATOR_UNBONDING = 8
+    C.ARTNAMES_ACTIVATION_HEIGHT = 1; C.ARTNFT_TRANSFER_HEIGHT = 1
     registry_mod.MIN_ACTIVE_BLOCKS = 10
     # v5 governance, exactly as gen_golden_chain.main() sets it (the old v1 VOTING_PERIOD no longer exists)
     C.FEATURE_GOVERNANCE = True; C.GOV_START_HEIGHT = 10; C.GOV_VOTING_PERIOD = 24; C.GOV_SIGNAL_WINDOW = 8

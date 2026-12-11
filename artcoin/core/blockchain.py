@@ -1470,11 +1470,25 @@ class Blockchain:
             "pre_confirmed": len(self.pre_confirmed),
         }
 
+    def _user_tx_count(self) -> int:
+        """Transactions users sent (not coinbase / attestation) in the main chain; counted incrementally."""
+        cache = getattr(self, "_utx_cache", None)            # (height, tip hash, count)
+        tip = self.chain[-1]
+        if cache and cache[0] < len(self.chain) and self.chain[cache[0]].hash == cache[1]:
+            start, count = cache[0] + 1, cache[2]
+        else:
+            start, count = 0, 0
+        for b in self.chain[start:]:
+            count += sum(1 for t in b.transactions if t.tx_type not in ("coinbase", "attestation"))
+        self._utx_cache = (tip.index, tip.hash, count)
+        return count
+
     def stats(self):
         from collections import Counter
         scores    = [b.art_score.get("total",0) for b in self.chain[1:]]
         rarity_cnt= Counter(n.rarity for n in self.nfts.values())
         total_tx  = sum(len(b.transactions) for b in self.chain)
+        user_tx   = self._user_tx_count()
         block_reward = self.block_reward()
         miner_reward = block_reward - self.validator_pool_amount(self.height) \
                        if self.validator_active() else block_reward
@@ -1498,6 +1512,7 @@ class Blockchain:
             "nft_rarities":      dict(rarity_cnt),
             "pending_tx":        len(self.pending_tx),
             "total_tx":          total_tx,
+            "user_tx":           user_tx,          # without coinbases and attestations: what users sent
             "reward_pool":       self.reward_pool,
             "reward_pool_art":   artoshi_to_str(self.reward_pool),
             "avg_art":           round(sum(scores)/len(scores),4) if scores else 0,

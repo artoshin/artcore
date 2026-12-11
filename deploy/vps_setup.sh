@@ -8,8 +8,8 @@
 #   1. installs python, ufw, sqlite3, Caddy; adds a 2 GB swap file if there is none
 #   2. creates the unprivileged user `artcoin`, unpacks the code into /opt/artcoin,
 #      builds the virtualenv, installs the dependencies
-#   3. firewall: ONLY ssh (22), http (80) and https (443). The node's own ports
-#      (5001 REST, 6001 P2P) stay closed -- Caddy is the only way in.
+#   3. firewall: ssh (22), http (80), https (443) and the P2P port (6001 testnet / 6000 mainnet) that other nodes
+#      sync from. The REST port (5001 / 5000) stays closed -- Caddy is the only way to the API.
 #   4. installs + starts the systemd service (artcoin-testnet / artcoin-mainnet; restarts on crash/reboot)
 #   5. installs Caddy's config (HTTPS when you pass a domain, plain HTTP otherwise)
 #   6. cron: a consistent chain.db backup every 30 minutes
@@ -56,6 +56,12 @@ mkdir -p "$APP"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 unzip -q "$ZIP" -d "$TMP"
 SRC="$TMP/project"; [ -d "$SRC" ] || SRC="$TMP"
+# a release / GitHub zip holds one top folder (artcore-1.01/): use it
+if [ ! -f "$SRC/cli.py" ]; then
+    one="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d)"
+    [ "$(printf '%s\n' "$one" | wc -l)" = 1 ] && [ -f "$one/cli.py" ] && SRC="$one"
+fi
+[ -f "$SRC/cli.py" ] || { echo "no cli.py in $ZIP: not an ArtCoin source zip" >&2; exit 1; }
 rsync -a --exclude /testnet_data --exclude /data "$SRC"/ "$APP"/
 mkdir -p "$APP/$DATA_SUBDIR" /var/backups/artcoin
 python3 -m venv "$APP/venv"
@@ -63,13 +69,14 @@ python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install -q --require-hashes -r "$APP/requirements.lock"   # hashed, pinned (requirements.lock)
 chown -R artcoin:artcoin "$APP" /var/backups/artcoin
 
-echo "== 3/6 firewall (ssh + http + https only)"
+echo "== 3/6 firewall (ssh, http, https and the P2P port)"
 ufw --force reset >/dev/null
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow 22/tcp comment 'ssh'
 ufw allow 80/tcp comment 'http (caddy)'
 ufw allow 443/tcp comment 'https (caddy)'
+ufw allow "$((PORT + 1000))"/tcp comment 'artcoin p2p (other nodes sync from this one)'
 ufw --force enable
 ufw status verbose
 

@@ -15,8 +15,32 @@ pub fn yearly_price(name: &str) -> i128 {
     match name.chars().count() {
         3 => ARTNAME_PRICE_3,
         4 => ARTNAME_PRICE_4,
-        _ => ARTNAME_PRICE_5,
+        5 => ARTNAME_PRICE_5,
+        _ => ARTNAME_PRICE_6,
     }
+}
+
+/// Rules v10 (`names.split_fee`): miners of the recent blocks by blocks found (address order, rounded down), the grants
+/// address, the rest to the validator pool.
+fn split_fee(tx: &Tx, out: &mut Out, amount: i128) {
+    let miners_part = amount * NAME_FEE_MINERS_BPS / 10_000;
+    let grants_part = amount * NAME_FEE_GRANTS_BPS / 10_000;
+    let mut found: BTreeMap<&str, i128> = BTreeMap::new();
+    for m in tx.recent_miners.iter().filter(|m| is_valid_address(m)) {
+        *found.entry(m.as_str()).or_insert(0) += 1;
+    }
+    let blocks: i128 = found.values().sum();
+    let mut paid = 0;
+    for (addr, n) in &found {
+        let share = miners_part * n / blocks;
+        pay(out, tx, addr, share);
+        paid += share;
+    }
+    if !tx.grants.is_empty() {
+        pay(out, tx, tx.grants, grants_part);
+        paid += grants_part;
+    }
+    pool_fee(out, amount - paid);
 }
 
 fn years(d: &M) -> Option<i128> {
@@ -45,7 +69,7 @@ pub fn name_register(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     }
     let expires = tx.block_index + years(d).unwrap() * ARTNAME_YEAR_BLOCKS;
     st.names.insert(name, Name { owner: tx.sender.to_string(), expires, created: tx.block_index });
-    pool_fee(out, tx.amount);
+    split_fee(tx, out, tx.amount);
     Ok(())
 }
 
@@ -66,7 +90,7 @@ pub fn name_renew(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
         bad!("A name can be paid at most ARTNAME_MAX_YEARS years ahead");
     }
     st.names.get_mut(&name).unwrap().expires = expires;
-    pool_fee(out, tx.amount);
+    split_fee(tx, out, tx.amount);
     Ok(())
 }
 

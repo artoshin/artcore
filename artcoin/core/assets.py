@@ -42,6 +42,7 @@ ctx["assets"]; AssetState.rollback() restores them (the same key-level copy-on-w
 """
 import copy
 import hashlib
+import re
 from typing import Optional
 
 from . import constants as C
@@ -613,13 +614,33 @@ def _token_multisend(bc, tx, d, ctx) -> Optional[str]:
 # -- public mint: a collection's creator opens a sale, buyers mint and pay in one transaction ---------------------------
 
 SALE_KEYS = ("price", "start", "end", "per_address", "per_tx")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def allowlist_leaf(addr: str) -> bytes:
+    """Rules v10: leaf of an allowlist Merkle tree (docs/21-assets.md section 5a)."""
+    return hashlib.sha256(("artcoin-allowlist:" + addr).encode()).digest()
+
+
+def allowlist_root_from(addr: str, proof) -> Optional[str]:
+    """Root that `proof` (sibling hashes, 64 lower-case hex each) leads to from `addr`'s leaf; None = malformed proof.
+    Each step hashes the two children in byte order, so a proof needs no left / right flags."""
+    if not isinstance(proof, list) or len(proof) > C.MAX_ALLOWLIST_PROOF:
+        return None
+    node = allowlist_leaf(addr)
+    for s in proof:
+        if not isinstance(s, str) or not _HEX64.fullmatch(s):
+            return None
+        sib = bytes.fromhex(s)
+        node = hashlib.sha256(min(node, sib) + max(node, sib)).digest()
+    return node.hex()
 
 
 def _collection_sale(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     st = bc.assets
     opening = d.get("open")
     if opening is True:
-        if not check_keys(d, ("collection", "open") + SALE_KEYS):
+        if not check_keys(d, ("collection", "open") + SALE_KEYS, ("allowlist",)):
             return "Invalid collection_sale payload"
     elif opening is False:
         if not check_keys(d, ("collection", "open")):
@@ -653,7 +674,12 @@ def _collection_sale(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         return "Invalid per_address limit"
     if not (1 <= per_tx <= C.MAX_MINT_PER_TX):
         return f"per_tx must be 1-{C.MAX_MINT_PER_TX}"
+    al = d.get("allowlist", "")
+    if not isinstance(al, str) or (al and not _HEX64.fullmatch(al)):
+        return "allowlist must be a Merkle root (64 lower-case hex) or empty"
     col["sale"] = {k: d[k] for k in SALE_KEYS}
+    if al:
+        col["sale"]["allowlist"] = al
     st.put("collections", d["collection"], col, ctx["assets"])
     return None
 
@@ -671,7 +697,7 @@ def public_mint_amount(bc, d) -> Optional[int]:
 
 def _public_mint(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     st = bc.assets
-    if not check_keys(d, ("collection", "qty")):
+    if not check_keys(d, ("collection", "qty"), ("proof",)):
         return "Invalid public_mint payload"
     cid, qty = d["collection"], d["qty"]
     col = st.get("collections", cid)               # required_amount() already found the collection and its sale
@@ -684,6 +710,8 @@ def _public_mint(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         return "The public mint has ended"
     if not (1 <= qty <= sale["per_tx"]):
         return f"qty must be 1-{sale['per_tx']}"
+    if sale.get("allowlist") and allowlist_root_from(tx.sender, d.get("proof", [])) != sale["allowlist"]:
+        return "Not on the allowlist of this mint"
     if col["minted"] + qty > col["max_supply"]:
         return "Not enough items left in the collection"
     mkey = f"{cid}:{tx.sender}"

@@ -20,7 +20,8 @@ LOCAL_ONLY = (
     "MAX_PENDING_PER_SENDER", "ACTION_FAIL_LIMIT", "MAX_RESYNC_BYTES", "MAX_SIDE_BLOCK_TXS", "MINING_POOL_ENABLED",
     "SNAPSHOT_INTERVAL", "TESTNET_PORT",
 )
-DERIVED = ("SHIELD_DENOMS", "SHIELD_DENOMS_ART", "SPOOL_DENOMS", "STAKE_CAP_PCT", "UPTIME_THRESHOLD", "VALIDATOR_SHARE", "TESTNET_GENESIS_MEMO", "MAINNET_GENESIS_MEMO")
+DERIVED = ("SHIELD_DENOMS", "SHIELD_DENOMS_ART", "SPOOL_DENOMS", "STAKE_CAP_PCT", "UPTIME_THRESHOLD", "VALIDATOR_SHARE", "TESTNET_GENESIS_MEMO", "MAINNET_GENESIS_MEMO",
+           "GRANTS_ADDRESS")   # GRANTS_ADDRESS: exported as GRANTS_ADDR_0..5
 # consensus constants that the Rust core has compiled in (it does not read them) but that must still be part of the hash
 EXTRA_CONSENSUS = (
     "RULES_VERSION", "ADDRESS_VERSION", "COINBASE_MATURITY", "UNSHIELD_DELAY", "SPOOL_INITIAL_PRICE", "ARTOSHI", "MAX_BLOCK_BYTES", "AMM_FEE_BPS", "AMM_MINIMUM_LIQUIDITY", "MARKET_FEE_BPS", "ORDERBOOK_FEE_BPS",
@@ -30,9 +31,21 @@ EXTRA_CONSENSUS = (
     "MIN_FILL_QUOTE", "NAME_MAX", "SYMBOL_MAX", "URI_MAX", "VALIDATOR_NFT_MIN", "SHIELD_RING_SIZE",
     "MAX_BATCH_ITEMS", "MAX_BATCH_MEMO", "MAX_MINT_PER_TX",
     "ARTNAME_MIN_LEN", "ARTNAME_MAX_LEN", "ARTNAME_YEAR_BLOCKS", "ARTNAME_GRACE_BLOCKS", "ARTNAME_MAX_YEARS",
-    "ARTNAME_PRICE_3", "ARTNAME_PRICE_4", "ARTNAME_PRICE_5",
+    "ARTNAME_PRICE_3", "ARTNAME_PRICE_4", "ARTNAME_PRICE_5", "ARTNAME_PRICE_6",
+    "NAME_FEE_MINERS_BPS", "NAME_FEE_GRANTS_BPS", "NAME_FEE_WINDOW", "MAX_ALLOWLIST_PROOF",
     "MSIG_MAX_OWNERS", "MSIG_MAX_PROPOSALS", "MAX_LOCK_BLOCKS", "MAX_VAULTS_PER_ADDRESS",
 )
+
+
+def grants_address_ints(addr: str) -> dict:
+    """The Community Grants address as six integers (parameter files hold integers that fit 64 bits): the 72 hex digits
+    after "ART1" in six parts of 12 digits; all zero = no grants address."""
+    if not addr:
+        return {f"GRANTS_ADDR_{i}": 0 for i in range(6)}
+    h = addr[4:]
+    if not (addr.startswith("ART1") and len(h) == 72 and all(c in "0123456789abcdef" for c in h)):
+        raise ValueError("GRANTS_ADDRESS must be ART1 + 72 lower-case hex digits")
+    return {f"GRANTS_ADDR_{i}": int(h[12 * i:12 * (i + 1)], 16) for i in range(6)}
 
 
 def consensus_params() -> dict:
@@ -57,6 +70,8 @@ def consensus_params() -> dict:
         "MAX_REORG_DEPTH": C.MAX_REORG_DEPTH, "MAX_SIDE_BLOCKS": C.MAX_SIDE_BLOCKS,
         "MAX_ORPHANS": sys.modules["artcoin.core.blockchain"].MAX_ORPHANS,
         "ASSETS_ACTIVATION_HEIGHT": C.ASSETS_ACTIVATION_HEIGHT,
+        "ARTNAMES_ACTIVATION_HEIGHT": C.ARTNAMES_ACTIVATION_HEIGHT, "ARTNFT_TRANSFER_HEIGHT": C.ARTNFT_TRANSFER_HEIGHT,
+        **grants_address_ints(C.GRANTS_ADDRESS),
         "SHIELD_ACTIVATION_HEIGHT": C.SHIELD_ACTIVATION_HEIGHT, "SPOOL_ACTIVATION_HEIGHT": C.SPOOL_ACTIVATION_HEIGHT,
         "SHIELD_CAP_BPS": C.SHIELD_CAP_BPS, "SPOOL_CAP_BPS": C.SPOOL_CAP_BPS,
         "CHAINLOCK_MIN_VALIDATORS": C.CHAINLOCK_MIN_VALIDATORS, "CHAINLOCK_DEPTH": C.CHAINLOCK_DEPTH, "SLASH_BPS": C.SLASH_BPS,

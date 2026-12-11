@@ -276,7 +276,7 @@ impl PersistentChain {
         if blocks.len() as i128 != snap.height + 1 {
             return Err("stored blocks do not reach the snapshot height".into());
         }
-        let keep = 12usize.max(p.attest_window as usize + 1);
+        let keep = 12usize.max(p.attest_window as usize + 1).max(artcoin_consensus::assets::NAME_FEE_WINDOW + 1);
         let tail = &blocks[blocks.len().saturating_sub(keep)..];
         let chain = Chain::resume(p.clone(), testnet, state, tail, tx_hashes(&blocks))?;
         let fork = ForkChain::from_parts(p.clone(), testnet, chain, blocks, sizes)?;

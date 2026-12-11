@@ -39,7 +39,8 @@ LAUNCH_WINDOW       = 6 * 3600
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
 ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
                                  #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
-RULES_VERSION       = 9          # v9: vaults (vaults.py): multisig, time locks / vesting, HTLC.
+RULES_VERSION       = 10         # v10: per-feature activation heights, ArtName prices and fee split, allowlist mints.
+                                 # v9: vaults (vaults.py): multisig, time locks / vesting, HTLC.
                                  # v8: ArtNames (names.py) and name listings / auctions.
                                  # v7: ArtNFTs in fixed-price listings and auctions (market.py).
                                  # v6: public mint, batch mint, batch item transfer, token multisend (docs/21-assets.md section 5-6).
@@ -174,7 +175,11 @@ GOV_MAX_OPEN          = 8          # proposals voting / signalling / scheduled a
 # (docs/21-assets.md). Everything is a signed on-chain action (core/actions.py) applied by the block state transition;
 # there is no virtual machine and no user code. All money is integer artoshi, all token amounts are integers.
 # Activation: block 105,000 on mainnet (set to a low height on testnet / regtest by their config classes).
-ASSETS_ACTIVATION_HEIGHT = 105_000          # fixed height, ~2 years (was the first halving); not governed
+ASSETS_ACTIVATION_HEIGHT = 52_500           # tokens, NFT collections, market, order book, pools, vaults (~1 year); not governed
+ARTNAMES_ACTIVATION_HEIGHT = 3_282          # ArtNames (name_register ... and name listings / auctions)
+ARTNFT_TRANSFER_HEIGHT   = 6_562            # ArtNFTs may be sent, listed or auctioned from here on: before it, the early
+                                            # miners keep their ArtNFTs, which favours them as the first validators
+# art_multisend is live from block 1 (pools pay their members with it)
 
 # -- Native shield pool (docs/22-shield-pool.md) --------------------------------------------------------------------
 # Fixed-denomination pool: `shield_deposit` locks one denomination of ART in custody and publishes a one-time public
@@ -223,9 +228,17 @@ ARTNAME_MAX_LEN             = 32
 ARTNAME_YEAR_BLOCKS         = 52_560              # one year of 10-minute blocks (the same number on testnet)
 ARTNAME_GRACE_BLOCKS        = 12_960              # 90 days after expiry: only a renewal is possible
 ARTNAME_MAX_YEARS           = 10
-ARTNAME_PRICE_3             = 100 * ARTOSHI       # per year, 3 characters
-ARTNAME_PRICE_4             = 25 * ARTOSHI        # per year, 4 characters
-ARTNAME_PRICE_5             = 5 * ARTOSHI         # per year, 5 characters or more
+ARTNAME_PRICE_3             = 10 * ARTOSHI        # per year, 3 characters
+ARTNAME_PRICE_4             = 7 * ARTOSHI         # per year, 4 characters
+ARTNAME_PRICE_5             = 5 * ARTOSHI         # per year, 5 characters
+ARTNAME_PRICE_6             = 3 * ARTOSHI         # per year, 6 characters or more
+# where an ArtName payment goes (rules v10): miners of the last NAME_FEE_WINDOW blocks by blocks found, the Community
+# Grants address, the rest to the validator pool (also the miners' and grants' part when there are none)
+NAME_FEE_MINERS_BPS         = 5_000
+NAME_FEE_GRANTS_BPS         = 1_200
+NAME_FEE_WINDOW             = 100
+GRANTS_ADDRESS              = ""                  # Community Grants address (mainnet: set before launch; "" = to validators)
+MAX_ALLOWLIST_PROOF         = 24                  # sibling hashes in a public_mint allowlist proof (2^24 addresses)
 # Vaults (rules v9, vaults.py)
 MSIG_MAX_OWNERS             = 20
 MSIG_MAX_PROPOSALS          = 50                  # open payment proposals per multisig

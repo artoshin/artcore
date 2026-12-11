@@ -18,8 +18,18 @@ Status: current. Python reference `artcoin/core/assets.py`, `market.py`, `orderb
 
 ## 2. Activation, transaction form and fees
 
-* Active from block `ASSETS_ACTIVATION_HEIGHT`: **105,000 on mainnet** (about two years), **1,100 on testnet**. Before that every
-  asset action is refused. `GET /assets/stats` reports `active`.
+* Activation (rules v10), per feature; before its height an action is refused. `GET /assets/stats` reports `active`.
+
+  | Feature | Constant | Mainnet | Testnet |
+  |---|---|---|---|
+  | `art_multisend` (pool payouts) | — | block 1 | block 1 |
+  | ArtNames, and listing / auctioning names | `ARTNAMES_ACTIVATION_HEIGHT` | 3,282 | 330 |
+  | sending ArtNFTs (`nft_transfer`), listing / auctioning them | `ARTNFT_TRANSFER_HEIGHT` | 6,562 | 660 |
+  | tokens, collections, market, order book, pools, vaults | `ASSETS_ACTIVATION_HEIGHT` | 52,500 | 1,100 |
+
+  Before `ARTNFT_TRANSFER_HEIGHT` the miners keep the ArtNFTs they mine (they can still merge them and lock them to become
+  validators), which favours the early miners as the first validators. Buying, bidding, settling and cancelling work from
+  the lowest of the three heights, since they only act on something already offered.
 * An action is a transaction ([TX_HASH_SPEC.md](TX_HASH_SPEC.md)) with `tx_type` = the action name, `recipient` = the zero address
   (`"0" × 64`), `memo` = a JSON object with exactly the keys listed below (optional keys may be left out, no other key is
   allowed) and `amount` = exactly the artoshi the action requires (section 9 lists which actions carry ART). A memo is at
@@ -93,9 +103,15 @@ The creator opens a sale; anyone then mints items for themselves and pays the cr
 
 | Action | memo | amount | Rules |
 |---|---|---|---|
-| `collection_sale` | `collection`, `open`: true, `price`, `start`, `end`, `per_address`, `per_tx` | 0 | creator only; the collection must be mintable and have a `base_uri`; `price` 0–21,000,000 ART (artoshi, 0 = free mint); `start` ≥ 0; `end` 0 (no end) or greater than both `start` and the current block; `per_address` 0 (no limit) to 100,000; `per_tx` 1–20. Sending it again replaces the settings |
+| `collection_sale` | `collection`, `open`: true, `price`, `start`, `end`, `per_address`, `per_tx`, optional `allowlist` | 0 | creator only; the collection must be mintable and have a `base_uri`; `price` 0–21,000,000 ART (artoshi, 0 = free mint); `start` ≥ 0; `end` 0 (no end) or greater than both `start` and the current block; `per_address` 0 (no limit) to 100,000; `per_tx` 1–20. Sending it again replaces the settings |
 | `collection_sale` | `collection`, `open`: false | 0 | creator only; closes the sale (refused when none is open) |
-| `public_mint` | `collection`, `qty` | = `price × qty` | the sale is open at this block (`start ≤ height`, and `height < end` when `end` > 0); `1 ≤ qty ≤ per_tx`; `minted + qty ≤ max_supply`; with `per_address` > 0, the buyer's earlier public mints of this collection plus `qty` ≤ `per_address` |
+| `public_mint` | `collection`, `qty`, optional `proof` | = `price × qty` | the sale is open at this block (`start ≤ height`, and `height < end` when `end` > 0); `1 ≤ qty ≤ per_tx`; with an `allowlist`, `proof` must lead from the buyer to it; `minted + qty ≤ max_supply`; with `per_address` > 0, the buyer's earlier public mints of this collection plus `qty` ≤ `per_address` |
+
+**Allowlist (rules v10).** `allowlist` is the root of a Merkle tree of addresses (64 lower-case hex; "" or absent = anyone).
+Leaf = sha256(`"artcoin-allowlist:" + address`); a parent = sha256 of its two children concatenated in byte order (so a
+proof needs no left / right flags); `proof` = the sibling hashes from the leaf up, at most 24 (16 million addresses). The
+chain stores only the root. A whitelist phase followed by a public phase is two `collection_sale` calls: first with the
+root, then again without it. `art-assets allowlist FILE` builds the root and every address's proof.
 
 Items minted this way belong to the buyer, get the next numbers, the uri `base_uri + n + ".json"` and an empty `sha256`
 (the collection's `provenance` covers the whole set). The whole payment goes to the creator, with no protocol fee. The
@@ -109,8 +125,12 @@ be renewed, transferred and sold. The chain stores the name without the `.art` s
 
 * **Name:** 3–32 characters `a-z`, `0-9` and `-`, not starting or ending with `-`. Wallets lower-case what the user types and
   strip `.art`; the chain refuses anything else.
-* **Yearly price** (goes to the validator pool of the block; burned when no validator is active): 3 characters 100 ART,
-  4 characters 25 ART, 5 or more characters 5 ART. One year is 52,560 blocks (the same number on testnet).
+* **Yearly price:** 3 characters 10 ART, 4 characters 7 ART, 5 characters 5 ART, 6 or more characters 3 ART. One year is
+  52,560 blocks (the same number on testnet).
+* **Where the payment goes (rules v10):** 50 % to the miners of the last 100 blocks in proportion to the blocks each found
+  (the `miner` field, so pool members, not the pool; paid in address order, rounded down); 12 % to the Community Grants
+  address (`GRANTS_ADDRESS`); the rest (38 % plus rounding) to the validator pool. With no grants address, or no miner
+  yet, those parts go to the validator pool too, which is burned when no validator is active.
 
 | Action | memo | amount | Rules |
 |---|---|---|---|

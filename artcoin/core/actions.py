@@ -221,6 +221,29 @@ def slash_evidence_problem(bc, chain_id: str, d) -> Optional[str]:
     return None
 
 
+_NAME_TYPES = ("name_register", "name_renew", "name_transfer", "name_set_primary")
+_SALE_FOLLOWUPS = ("listing_buy", "listing_cancel", "auction_bid", "auction_settle", "auction_cancel")
+
+
+def activation_height(t: str, d) -> int:
+    """First block an asset action is valid in (rules v10): ArtNames and the sale of names from
+    ARTNAMES_ACTIVATION_HEIGHT, the sale of ArtNFTs from ARTNFT_TRANSFER_HEIGHT, art_multisend from block 1, the rest
+    (tokens, collections, market, order book, pools, vaults) from ASSETS_ACTIVATION_HEIGHT. Buying, bidding on, settling
+    and cancelling work as soon as anything can be offered (they need an existing listing / auction anyway)."""
+    if t == "art_multisend":
+        return 1
+    if t in _NAME_TYPES:
+        return C.ARTNAMES_ACTIVATION_HEIGHT
+    if t in ("listing_create", "auction_create") and isinstance(d, dict):
+        if (t == "listing_create" and d.get("kind") == "name") or (t == "auction_create" and "name" in d and "nft" not in d):
+            return C.ARTNAMES_ACTIVATION_HEIGHT
+        if (t == "listing_create" and d.get("kind") == "artnft") or (t == "auction_create" and "nft" in d):
+            return C.ARTNFT_TRANSFER_HEIGHT
+    if t in _SALE_FOLLOWUPS:
+        return min(C.ASSETS_ACTIVATION_HEIGHT, C.ARTNAMES_ACTIVATION_HEIGHT, C.ARTNFT_TRANSFER_HEIGHT)
+    return C.ASSETS_ACTIVATION_HEIGHT
+
+
 def check_apply(bc, tx, ctx, block_index: int, block_ts: int, bal_fn) -> Optional[str]:
     """Validate and apply one action. `bal_fn(addr)` -> spendable ART (float)
     AFTER this tx's burn and fee. Returns an error string or None."""
@@ -233,8 +256,12 @@ def check_apply(bc, tx, ctx, block_index: int, block_ts: int, bal_fn) -> Optiona
             err = feature_problem(bc.governance, t, block_index)       # earliest height + the governance switch
             if err:
                 return err
-        elif block_index < C.ASSETS_ACTIVATION_HEIGHT:
-            return f"{t} is not active before block {C.ASSETS_ACTIVATION_HEIGHT}"
+        else:
+            h = activation_height(t, _json(tx))
+            if block_index < h:
+                return f"{t} is not active before block {h}"
+    if t == "nft_transfer" and block_index < C.ARTNFT_TRANSFER_HEIGHT:
+        return f"ArtNFTs cannot be transferred before block {C.ARTNFT_TRANSFER_HEIGHT}"
     want = required_amount(bc, tx)
     if want is None:
         return f"Invalid {t} payload"

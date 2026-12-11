@@ -19,8 +19,8 @@ There is no contract to write or audit and no indexer to run.
 
 ## What to know first
 
-* **Activation.** Native assets switch on at block **1,100 on testnet** and block **105,000 on mainnet**. `GET /assets/stats`
-  says whether they are active on the node you use.
+* **Activation.** ArtNames switch on at block **3,282**, ArtNFT transfers at **6,562**, tokens / collections / market /
+  vaults at **52,500** on mainnet (330 / 660 / 1,100 on testnet). `GET /assets/stats` says whether assets are active.
 * **Everything is an action.** Each operation is one transaction with a `tx_type` (for example `token_create`) and its
   parameters as JSON in `memo`. It costs the normal network fee (a few thousand artoshi), paid to the miner. Creating a
   token, a collection or an item costs nothing more.

@@ -559,11 +559,13 @@ def pool_mine(host, port, address, rig="", workers=1, max_shares=None, quiet=Fal
     send("mining.subscribe", ["artcoin-standalone/1"])
     send("mining.authorize", [address + (("." + rig) if rig else ""), "x"])
     target, job, start, nonce, accepted, step = None, None, 0, 0, 0, max(1, workers)
+    sent, refused = 0, 0
     started, hashes = time.time(), 0
     while max_shares is None or accepted < max_shares:
         while True:                                       # handle everything the pool sent
             try:
-                m = msgs.get(timeout=0 if (job and target) else 30)
+                full = max_shares is not None and sent >= max_shares     # wait for the answers to what was sent
+                m = msgs.get(timeout=30 if (full or not (job and target)) else 0)
             except queue.Empty:
                 break
             if m is None:
@@ -580,13 +582,16 @@ def pool_mine(host, port, address, rig="", workers=1, max_shares=None, quiet=Fal
             elif isinstance(m.get("result"), dict) and "nonce_start" in m["result"]:
                 start = nonce = m["result"]["nonce_start"]
             elif m.get("error"):
+                refused += 1
+                if max_shares is not None and sent >= max_shares:
+                    sent -= 1                                       # a refused share does not count: mine another
                 if not quiet:
                     print(f"{YL}pool: {m['error']}{RS}")
             elif m.get("result") is True and m.get("id", 0) > 2:
                 accepted += 1
             if msgs.empty():
                 break
-        if not (job and target):
+        if not (job and target) or (max_shares is not None and sent >= max_shares):
             continue
         jid, pre, suf = job
         res = search_range(pre, suf, target, nonce, nonce + CHUNK)
@@ -594,6 +599,7 @@ def pool_mine(host, port, address, rig="", workers=1, max_shares=None, quiet=Fal
         nonce = (res[0] + 1) if res else nonce + CHUNK
         if res:
             send("mining.submit", [address, jid, res[0]])
+            sent += 1
             if not quiet:
                 print(f"  share {res[1][:16]}...  {hashes / max(time.time() - started, 1e-9):,.0f} H/s")
     sock.close()

@@ -168,6 +168,31 @@ def resolve_to(c, to: str) -> str:
     return to
 
 
+def allowlist_tree(addresses):
+    """(root, {address: proof}) of an allowlist (rules v10): leaves sha256("artcoin-allowlist:" + address), each parent
+    sha256 of its two children in byte order; an odd node is carried up unchanged."""
+    import hashlib as _h
+    addrs = sorted(set(addresses))
+    if not addrs:
+        raise SystemExit("allowlist is empty")
+    level = [(_h.sha256(("artcoin-allowlist:" + a).encode()).digest(), [a]) for a in addrs]
+    proofs = {a: [] for a in addrs}
+    while len(level) > 1:
+        nxt = []
+        for i in range(0, len(level), 2):
+            if i + 1 == len(level):
+                nxt.append(level[i])
+                continue
+            (x, ax), (y, ay) = level[i], level[i + 1]
+            for a in ax:
+                proofs[a].append(y.hex())
+            for a in ay:
+                proofs[a].append(x.hex())
+            nxt.append((_h.sha256(min(x, y) + max(x, y)).digest(), ax + ay))
+        level = nxt
+    return level[0][0].hex(), proofs
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="assets_cli", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--node", default=os.environ.get("ARTCOIN_NODE", "http://localhost:5001"))
@@ -300,8 +325,12 @@ def build_parser():
     so.add_argument("--end", type=int, default=0, help="block at which the sale ends (default 0: no end)")
     so.add_argument("--per-address", type=int, default=0, help="most items one address may mint (0: no limit)")
     so.add_argument("--per-tx", type=int, default=5, help="most items per public-mint transaction (1-20)")
+    so.add_argument("--allowlist", default="", help="Merkle root from `allowlist FILE`: only those addresses may mint")
     cmd("sale-close", "collection")
-    cmd("public-mint", "collection", "qty")
+    pm = cmd("public-mint", "collection", "qty")
+    pm.add_argument("--proofs", default="", help="proofs JSON from `allowlist FILE --out` (allowlist mints)")
+    al = cmd("allowlist", "file")
+    al.add_argument("--out", default="allowlist_proofs.json", help="where to write every address's proof")
     cmd("mint-batch", "collection", "file")
     cmd("transfer-batch", "file")
     ms = cmd("multisend", "asset", "file")
@@ -349,6 +378,12 @@ def run(a) -> int:
         print(json.dumps(c.token(a.asset), indent=2))
     elif n == "name":
         print(json.dumps(c.get(f"/name/{_nm(a.name)}"), indent=2))
+    elif n == "allowlist":
+        addrs = [e[0] for e in read_lines(a.file)]
+        root, proofs = allowlist_tree(addrs)
+        with open(a.out, "w") as f:
+            json.dump({"root": root, "proofs": proofs}, f, indent=1)
+        print(f"allowlist of {len(proofs)} addresses\nroot: {root}\nproofs written to {a.out} (give each minter the file)")
     elif n == "vault":
         print(json.dumps(c.get(f"/vault/{a.id}"), indent=2))
     elif n == "vaults":
@@ -565,16 +600,31 @@ def run(a) -> int:
         return c.tx("pool_swap", {"asset": a.asset, "dir": a.dir, "amount_in": amount_in, "min_out": min_out},
                     amount_in if a.dir == "buy" else 0)
     elif n == "sale-open":
-        return c.tx("collection_sale", {"collection": a.collection, "open": True, "price": parse_art(a.price),
-                                        "start": a.start, "end": a.end, "per_address": a.per_address, "per_tx": a.per_tx})
+        p = {"collection": a.collection, "open": True, "price": parse_art(a.price), "start": a.start, "end": a.end,
+             "per_address": a.per_address, "per_tx": a.per_tx}
+        if a.allowlist:
+            p["allowlist"] = a.allowlist.lower()
+        return c.tx("collection_sale", p)
     elif n == "sale-close":
         return c.tx("collection_sale", {"collection": a.collection, "open": False})
     elif n == "public-mint":
         col = c.get(f"/collection/{a.collection}")
         if not col.get("sale"):
-            raise SystemExit("this collection has no public mint")
+            raise SystemExit("error: this collection has no open public mint")
         qty = int(a.qty)
-        return c.tx("public_mint", {"collection": a.collection, "qty": qty}, col["sale"]["price"] * qty)
+        p = {"collection": a.collection, "qty": qty}
+        if col["sale"].get("allowlist"):
+            if not a.proofs:
+                raise SystemExit("error: this mint has an allowlist: pass --proofs <file from `allowlist`>")
+            with open(a.proofs) as f:
+                proofs = json.load(f)
+            me = c.w["address"] if c.w else ""
+            if me not in proofs.get("proofs", {}):
+                raise SystemExit(f"error: {me} is not in {a.proofs}")
+            if proofs.get("root") != col["sale"]["allowlist"]:
+                raise SystemExit("error: the proofs file was made for a different allowlist")
+            p["proof"] = proofs["proofs"][me]
+        return c.tx("public_mint", p, col["sale"]["price"] * qty)
     elif n == "mint-batch":
         lim = int(c.params.get("MAX_BATCH_ITEMS", 100))
 

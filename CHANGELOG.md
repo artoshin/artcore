@@ -4,6 +4,20 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Consensus changes (rules version 10): activation heights, ArtName economics, allowlist mints.
+
+- **Activation per feature.** ArtNames (and name sales) from block 3,282, ArtNFT transfers / sales from 6,562, tokens,
+  collections, market, order book, pools and vaults from 52,500 (testnet 330 / 660 / 1,100); `art_multisend` from block 1.
+  Until 6,562 miners keep their ArtNFTs, which favours the early miners as the first validators.
+- **ArtName prices** per year: 10 / 7 / 5 / 3 ART for 3 / 4 / 5 / 6+ characters (1-10 years as before).
+- **ArtName payments are split:** 50 % to the miners of the last 100 blocks by blocks found, 12 % to the Community Grants
+  address (`GRANTS_ADDRESS`, exported as `GRANTS_ADDR_0..5`), the rest to the validator pool. The Rust core keeps the last
+  100 miners itself; a snapshot resume now needs the last 101 blocks.
+- **Allowlist mints:** `collection_sale` takes an optional Merkle root `allowlist`, `public_mint` an optional `proof`;
+  `art-assets allowlist FILE`, `sale-open --allowlist`, `public-mint --proofs`.
+- Fixed: the REST name endpoints (`/name/<n>`, `/name/resolve/<n>`, `/names`, `/name/primary/<a>`) answered 500.
+- The pool miner stops at its share limit (no stray shares after `max_shares`).
+
 Consensus changes (rules version 9): vaults and ART multisend.
 
 - **Multisig** (`msig_create`, `msig_deposit`, `msig_propose`, `msig_approve`, `msig_cancel`): m-of-n accounts with

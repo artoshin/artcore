@@ -2,7 +2,7 @@
 
 How to get a new collection or token into people's hands with the native tools: a public mint where buyers mint for
 themselves, batch minting, auctions, a token market and airdrops. Everything below works on testnet now (from block 1,100)
-and on mainnet from block 105,000. Exact rules: [21-assets.md](../21-assets.md).
+and on mainnet from block 52,500. Exact rules: [21-assets.md](../21-assets.md).
 
 ```sh
 export ARTCOIN_NODE=http://localhost:5001 ARTCOIN_WALLET=creator.json
@@ -45,6 +45,23 @@ The buyer pays and receives the item in one transaction; the price goes straight
 
 The creator can still mint with `item-mint` / `mint-batch` during a sale (for example a reserve for the team); all items
 share one numbering and the max supply.
+
+### Whitelist (allowlist) phase
+
+Put the allowed addresses in a file, one per line, and build the allowlist:
+
+```sh
+art-assets allowlist whitelist.txt --out wl_proofs.json      # prints the root; wl_proofs.json holds every address's proof
+art-assets --wait sale-open a8956cc89eb8fa57 1 --per-address 2 --per-tx 2 --allowlist <root> --end 130000
+```
+
+Publish `wl_proofs.json` (it contains only addresses and hashes). An allowed buyer mints with
+`art-assets --wait public-mint a8956cc89eb8fa57 2 --proofs wl_proofs.json`; anybody else is refused. For the public phase run
+`sale-open` again without `--allowlist`. The chain keeps only the 64-hex root, however long the list is (up to 16 million
+addresses); a minting site can build proofs in the browser the same way (rules in [21-assets.md](../21-assets.md) section 5a).
+
+Fungible tokens have no public mint of their own: sell an allowlisted token sale through an allowlisted collection drop, or
+distribute tokens with `multisend` / `lock-create` (vesting) to the allowed addresses.
 
 ## Creator-minted drop (batch mint, then list)
 

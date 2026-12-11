@@ -38,7 +38,8 @@ rule applies, as before.
 `spool_transfer` are never paused.
 
 Native assets (tokens, collections, market, auctions, order book, AMM) are **not** governed: they switch on at the fixed
-`ASSETS_ACTIVATION_HEIGHT` = **105,000** on mainnet (1,100 on testnet, 1 on regtest).
+`ASSETS_ACTIVATION_HEIGHT` = **52,500** on mainnet (1,100 on testnet, 1 on regtest); ArtNames from 3,282 and ArtNFT
+transfers from 6,562 (330 / 660 on testnet), see [21-assets.md](21-assets.md) section 2.
 
 ## 3. Parameters
 
