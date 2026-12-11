@@ -109,3 +109,5 @@ label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin:14p
 .menu button:hover{background:var(--soft)}
 .toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:8px 14px;font-size:12px;opacity:0;transition:.2s;pointer-events:none;z-index:20}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.site-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.site-row span{word-break:break-all}

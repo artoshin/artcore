@@ -4,6 +4,24 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Apps for developers (no consensus change):
+
+- **JavaScript SDK (`apps/sdk`, npm package `artcoin-sdk`).** Seed phrases and accounts, addresses, transaction hashing
+  and signing, the minimum fee, builders for every transaction type a wallet can send (ART, ArtNFTs, validators,
+  staking, governance, ArtNames, tokens, collections, marketplace, auctions, order book, AMM, vaults), a node client
+  that reads prices and decimals for you, checks the chain id, sends up to 25 transactions back to back and waits for
+  confirmations, and message signing for logins. Checked against the Python wallet and the golden vectors, and against
+  a live node with every common action. TypeScript types included; `dist/artcoin-sdk.js` is a single-file browser build.
+- **Wallet connect.** The Chrome extension (0.3.0) gives web pages `window.artcoin`: a site asks to connect, then asks
+  the wallet to send a transaction or sign a message. Each request opens an approval window that shows the site, what
+  the transaction does and what it costs; nothing is signed without the user's click, a locked wallet asks for its
+  password there, and keys never leave the extension. Connected sites are listed in Settings and can be disconnected.
+  Example dApp: `apps/sdk/examples/demo-dapp`. Docs: `docs/developers/sdk.md`, `docs/developers/wallet-connect.md`.
+- **Wallets: 1 transaction in 256 was refused as "Invalid signature".** Nodes read a signature whose first byte is
+  0x30 as DER; the web wallet and the extension send raw r||s signatures, and a raw one that happened to start with
+  0x30 was refused. The wallets now sign such a transaction again one second later. The node rule is unchanged.
+- Node: the ArtName, vault and governance endpoints allow cross-origin reads (CORS), so dApps can call them.
+
 Network fixes (no consensus change), found on the testnet when two miners found the same block height seconds apart:
 
 - **Reorgs work again with real proof-of-work (root cause of the testnet forks).** The in-memory state copy a node keeps

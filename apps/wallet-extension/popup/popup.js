@@ -28,7 +28,14 @@ const err = (id, m) => { $(id).textContent = m || ''; };
 function busy(btn, on, label) { btn.disabled = on; if (on) { btn.dataset.l = btn.textContent; btn.textContent = label || '…'; } else if (btn.dataset.l) btn.textContent = btn.dataset.l; }
 
 /* ---------- session (kept in memory-only chrome.storage.session, so closing the popup does not lock) ---------- */
-async function saveSession() { if (hasChrome) await chrome.storage.session.set({ s: { ...S, until: Date.now() + LOCK_MS } }); }
+async function saveSession() { if (hasChrome) { await chrome.storage.session.set({ s: { ...S, until: Date.now() + LOCK_MS } }); await syncDappState(S.address); } }
+/* what connected websites may read (background.js / content.js): the selected address and the network, never a key */
+async function syncDappState(address) {
+  if (!hasChrome || !chrome.storage.local) return;
+  const want = expectedChain(), next = { address: address || null, network: want.network, chainId: want.chainId || null, node: getNodeUrl() };
+  const cur = (await chrome.storage.local.get('aw_state')).aw_state || {};
+  if (JSON.stringify(cur) !== JSON.stringify(next)) await chrome.storage.local.set({ aw_state: next });
+}
 async function loadSession() {
   if (!hasChrome) return null;
   const r = (await chrome.storage.session.get('s')).s;
@@ -43,7 +50,9 @@ async function start() {
   const idx = getIndex();
   if (!idx.length) return show('welcome', false);
   const last = localStorage.getItem('aw_popup_last');
-  askUnlock(idx.includes(last) ? last : idx[0]);
+  const pick = idx.includes(last) ? last : idx[0];
+  await syncDappState(pick);
+  askUnlock(pick);
 }
 function askUnlock(addr) {
   unlockAddr = addr; const rec = getWalletRec(addr);
@@ -207,8 +216,8 @@ async function signAndSend(txType, recipient, amount, fee, memo) {
   assertPinnedChain(chainId);
   const timestamp = Math.floor(Date.now() / 1000);
   const f = { sender: S.address, recipient, amount: amount.toString(), fee: fee.toString(), nonce: String(nonce), timestamp: String(timestamp), tx_type: txType, memo, chain_id: chainId };
-  const signature = signMessage(S.privHex, txHash(f));
-  const body = { sender: S.address, recipient, amount: Number(amount), fee: Number(fee), nonce, timestamp, tx_type: txType, memo, signature, public_key: S.pubHex, chain_id: chainId };
+  const sg = signTx(S.privHex, f);
+  const body = { sender: S.address, recipient, amount: Number(amount), fee: Number(fee), nonce, timestamp: sg.timestamp, tx_type: txType, memo, signature: sg.signature, public_key: S.pubHex, chain_id: chainId };
   const res = await fetch(`${getNodeUrl()}/tx/receive`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const out = await res.json();
   if (!out.ok) throw new Error(out.error || out.msg || 'The node refused the transaction');
@@ -266,12 +275,27 @@ function renderAccounts() {
 }
 
 /* ---------- settings ---------- */
-function openSettings() { $('st-net').value = currentNetwork() === 'mainnet' ? 'mainnet' : 'testnet'; $('st-node').value = getNodeUrl(); err('st-err'); }
+function openSettings() { $('st-net').value = currentNetwork() === 'mainnet' ? 'mainnet' : 'testnet'; $('st-node').value = getNodeUrl(); err('st-err'); renderSites(); }
+/* websites connected through window.artcoin (background.js keeps the list) */
+async function renderSites() {
+  const box = $('st-sites'); box.innerHTML = '';
+  if (!hasChrome || !chrome.storage.local) return;
+  const conn = (await chrome.storage.local.get('aw_connected')).aw_connected || {};
+  const sites = Object.keys(conn).sort();
+  if (!sites.length) { box.innerHTML = '<p class="muted small">No websites are connected.</p>'; return; }
+  for (const o of sites) {
+    const d = document.createElement('div'); d.className = 'site-row';
+    const n = document.createElement('span'); n.textContent = o.replace(/^https?:\/\//, '');
+    const b = document.createElement('button'); b.className = 'link'; b.textContent = 'Disconnect';
+    b.onclick = async () => { const c = (await chrome.storage.local.get('aw_connected')).aw_connected || {}; delete c[o]; await chrome.storage.local.set({ aw_connected: c }); renderSites(); };
+    d.append(n, b); box.append(d);
+  }
+}
 function saveSettings() {
   const u = $('st-node').value.trim().replace(/\/+$/, '');
   if (!/^https?:\/\/[^\s]+$/.test(u)) return err('st-err', 'Enter a URL that starts with https://');
   localStorage.setItem('aw_node_url', u); localStorage.setItem('aw_network', $('st-net').value);
-  info = null; toastMsg('Saved'); home();
+  info = null; syncDappState(S ? S.address : localStorage.getItem('aw_popup_last')); toastMsg('Saved'); home();
 }
 
 /* ---------- wiring ---------- */

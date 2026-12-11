@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ArtCoin dApp example</title>
+<style>
+  body{font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;color:#151515}
+  h1{font-size:22px;font-weight:600}
+  button{font:inherit;padding:9px 14px;border:1px solid #151515;background:#151515;color:#fff;cursor:pointer;margin:4px 6px 4px 0}
+  button.ghost{background:#fff;color:#151515}
+  input{font:inherit;padding:8px 10px;border:1px solid #ccc;width:100%;box-sizing:border-box;margin:4px 0 8px}
+  fieldset{border:1px solid #ddd;padding:12px 16px;margin:18px 0}
+  legend{font-weight:600;padding:0 6px}
+  pre{background:#f4f4f4;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:12px;min-height:40px}
+  .muted{color:#77777a;font-size:13px}
+</style>
+</head>
+<body>
+<h1>ArtCoin dApp example</h1>
+<p class="muted">Connects to the ArtCoin Wallet extension. Every transaction and signature is approved in the wallet; this page never sees a key.</p>
+
+<button id="connect">Connect wallet</button>
+<button id="disconnect" class="ghost">Disconnect</button>
+<p>Address: <b id="addr">not connected</b> <span class="muted" id="net"></span></p>
+
+<fieldset>
+  <legend>Send ART</legend>
+  <input id="to" placeholder="ART1… recipient">
+  <input id="amt" placeholder="Amount in ART, e.g. 1.5">
+  <button id="send">Send</button>
+</fieldset>
+
+<fieldset>
+  <legend>Register an ArtName</legend>
+  <input id="name" placeholder="name (3+ characters), e.g. mygallery">
+  <button id="reg">Register for 1 year</button>
+</fieldset>
+
+<fieldset>
+  <legend>Sign in with ArtCoin</legend>
+  <button id="sign">Sign a login message</button>
+</fieldset>
+
+<pre id="out"></pre>
+
+<script type="module">
+  import { connect, actions, toArtoshi, verifyMessage, ArtcoinClient } from '../../dist/artcoin-sdk.js';
+  const $ = (id) => document.getElementById(id);
+  const log = (x) => { $('out').textContent = typeof x === 'string' ? x : JSON.stringify(x, null, 2); };
+  let s = null;
+  const show = () => { $('addr').textContent = s && s.address ? s.address : 'not connected'; $('net').textContent = s ? `(${s.network})` : ''; };
+  const guard = (fn) => async () => { try { await fn(); } catch (e) { log(`Error ${e.code ?? ''}: ${e.message}`); } };
+
+  $('connect').onclick = guard(async () => {
+    s = await connect();
+    s.on('accountsChanged', show).on('chainChanged', show).on('disconnect', () => { s = null; show(); });
+    show(); log('connected');
+  });
+  $('disconnect').onclick = guard(async () => { if (s) await s.disconnect(); s = null; show(); log('disconnected'); });
+  $('send').onclick = guard(async () => {
+    if (!s) throw new Error('Connect first');
+    log(await s.send(actions.transfer($('to').value.trim(), toArtoshi($('amt').value))));
+  });
+  $('reg').onclick = guard(async () => {
+    if (!s) throw new Error('Connect first');
+    log(await s.send(actions.nameRegister($('name').value, 1)));
+  });
+  $('sign').onclick = guard(async () => {
+    if (!s) throw new Error('Connect first');
+    const msg = `Sign in to ${location.host}\nnonce: ${crypto.randomUUID()}\nissued: ${new Date().toISOString()}`;
+    const r = await s.signMessage(msg);           // a server would check this with verifyMessage too
+    log({ verified: verifyMessage(r), ...r });
+  });
+  window.__sdk = { actions, toArtoshi, ArtcoinClient, verifyMessage };
+</script>
+</body>
+</html>

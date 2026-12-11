@@ -134,7 +134,10 @@ class Node:
 
     def build(self, w, tx_type, payload=None, amount=0, recipient=None):
         memo = "" if payload is None else j(payload)
-        return self.s.build_action(w, self.chain_id, self.next_nonce(w["address"]), tx_type, recipient, int(amount), memo)
+        nonce = self.next_nonce(w["address"])          # first: on a resumed run this is what reads the chain id
+        if not self.chain_id:
+            self.chain_id = self.account(w["address"]).get("chain_id", "")
+        return self.s.build_action(w, self.chain_id, nonce, tx_type, recipient, int(amount), memo)
 
     def send(self, w, tx_type, payload=None, amount=0, recipient=None, label=None, tx=None):
         """Sign and submit. Returns the txid or None (refused)."""

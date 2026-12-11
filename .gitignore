@@ -7,3 +7,5 @@ __pycache__/
 dist/
 run/
 target/
+node_modules/
+!apps/sdk/dist/

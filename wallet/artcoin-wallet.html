@@ -618,6 +618,18 @@ function txHash(f){
 }
 
 // same as wallet.sign(): sha256(ascii bytes of the tx_hash) → ECDSA low-S
+// Nodes read a signature whose first byte is 0x30 as DER (core/security.py, artcoin-rs sig.rs), so a raw r||s signature that
+// happens to start with 0x30 (1 in 256) would be refused as invalid: such a transaction is signed again one second later.
+// Takes the txHash fields and returns { hash, signature, timestamp } (timestamp = the one that was signed).
+function signTx(privHex, fields){
+  const f = { ...fields };
+  for (let i = 0; i < 64; i++) {
+    const hash = txHash(f), signature = signMessage(privHex, hash);
+    if (!signature.startsWith('30')) return { hash, signature, timestamp: Number(f.timestamp) };
+    f.timestamp = String(Number(f.timestamp) + 1);
+  }
+  throw new Error('Could not produce a signature the node accepts');
+}
 function signMessage(privHex, message){
   const key = EC.keyFromPrivate(privHex, 'hex');
   const digestHex = sha256Utf8(message);
@@ -1132,9 +1144,9 @@ async function submitAction(txType, recipient, amountArtoshi, memo){
   const fields = { sender: session.address, recipient: recipient || ZERO,
     amount: String(amountArtoshi), fee: fee.toString(), nonce: String(nonce),
     timestamp: String(timestamp), tx_type: txType, memo: memo, chain_id: chainId };
-  const signature = signMessage(session.privHex, txHash(fields));
+  const sg = signTx(session.privHex, fields), signature = sg.signature;
   const body = { sender: fields.sender, recipient: fields.recipient, amount: Number(amountArtoshi),
-    fee: Number(fee), nonce, timestamp, tx_type: txType, memo, signature,
+    fee: Number(fee), nonce, timestamp: sg.timestamp, tx_type: txType, memo, signature,
     public_key: session.pubHex, chain_id: chainId };
   const r = await fetch(`${getNodeUrl()}/tx/receive`, {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
@@ -1670,8 +1682,7 @@ async function _sendArt(){
       nonce: nonce.toString(), timestamp: timestamp.toString(),
       tx_type: 'transfer', memo: memo, chain_id: chainId,
     };
-    const hash = txHash(fields);
-    const signature = signMessage(session.privHex, hash);
+    const sg = signTx(session.privHex, fields), hash = sg.hash, signature = sg.signature, timestamp = sg.timestamp;
 
     const body = {
       sender: fields.sender, recipient: fields.recipient,

@@ -1,0 +1,221 @@
+/* ArtCoin Wallet: the approval window for a dApp request (connect, send a transaction, sign a message).
+   Opened by background.js with ?id=<request id>; the request itself is in chrome.storage.session. The key is only
+   used here, after the user presses Approve, with the same signing code as the popup (core.js). */
+'use strict';
+const LOCK_MS = 15 * 60 * 1000;
+const ZERO = '0'.repeat(64);
+const MAX_MEMO = 32768;
+const MSG_PREFIX = '\x19ArtCoin Signed Message:\n';
+// what a dApp may ask the wallet to sign (shield / staking-pool privacy actions need the wallet's own note keys)
+const TX_TYPES = new Set(['transfer', 'art_multisend', 'nft_transfer', 'nft_merge', 'validator_register', 'validator_set_name',
+  'validator_exit', 'validator_commission', 'stake', 'unstake', 'claim', 'gov_propose', 'gov_vote', 'name_register',
+  'name_renew', 'name_transfer', 'name_set_primary', 'token_create', 'token_transfer', 'token_mint', 'token_burn',
+  'token_multisend', 'collection_create', 'item_mint', 'item_mint_batch', 'item_transfer', 'item_transfer_batch',
+  'item_burn', 'collection_sale', 'public_mint', 'listing_create', 'listing_cancel', 'listing_buy', 'auction_create',
+  'auction_bid', 'auction_settle', 'auction_cancel', 'order_place', 'order_cancel', 'pool_create', 'pool_add',
+  'pool_remove', 'pool_swap', 'msig_create', 'msig_deposit', 'msig_propose', 'msig_approve', 'msig_cancel',
+  'lock_create', 'lock_claim', 'htlc_create', 'htlc_claim', 'htlc_refund']);
+const TITLES = {
+  transfer: 'Send ART', art_multisend: 'Send ART to several addresses', nft_transfer: 'Send an ArtNFT', nft_merge: 'Merge ArtNFTs',
+  validator_register: 'Register as a validator', validator_set_name: 'Rename validator', validator_exit: 'Exit as a validator',
+  validator_commission: 'Change validator commission', stake: 'Stake ART', unstake: 'Unstake ART', claim: 'Claim rewards',
+  gov_propose: 'Create a governance proposal', gov_vote: 'Vote on a proposal', name_register: 'Register an ArtName',
+  name_renew: 'Renew an ArtName', name_transfer: 'Transfer an ArtName', name_set_primary: 'Set your primary ArtName',
+  token_create: 'Create a token', token_transfer: 'Send tokens', token_mint: 'Mint tokens', token_burn: 'Burn tokens',
+  token_multisend: 'Send tokens to several addresses', collection_create: 'Create an NFT collection', item_mint: 'Mint an NFT',
+  item_mint_batch: 'Mint NFTs', item_transfer: 'Send an NFT', item_transfer_batch: 'Send NFTs', item_burn: 'Burn an NFT',
+  collection_sale: 'Change a collection sale', public_mint: 'Mint from a collection sale', listing_create: 'List for sale',
+  listing_cancel: 'Cancel a listing', listing_buy: 'Buy a listing', auction_create: 'Start an auction', auction_bid: 'Bid in an auction',
+  auction_settle: 'Settle an auction', auction_cancel: 'Cancel an auction', order_place: 'Place an order', order_cancel: 'Cancel an order',
+  pool_create: 'Create a liquidity pool', pool_add: 'Add liquidity', pool_remove: 'Remove liquidity', pool_swap: 'Swap',
+  msig_create: 'Create a multisig vault', msig_deposit: 'Deposit into a multisig', msig_propose: 'Propose a multisig payment',
+  msig_approve: 'Approve a multisig payment', msig_cancel: 'Cancel a multisig proposal', lock_create: 'Create a vesting lock',
+  lock_claim: 'Claim from a vesting lock', htlc_create: 'Create a hash-locked payment', htlc_claim: 'Claim a hash-locked payment',
+  htlc_refund: 'Refund a hash-locked payment',
+};
+
+const id = new URLSearchParams(location.search).get('id');
+let REQ = null, S = null, TX = null;
+
+const short = (a) => (a && a.length > 20 ? a.slice(0, 10) + '…' + a.slice(-6) : String(a));
+const err = (m) => { $('q-err').textContent = m || ''; };
+function row(k, v, big) {
+  const d = document.createElement('div');
+  const s = document.createElement('span'); s.textContent = k;
+  const b = document.createElement('b'); b.textContent = v; if (big) b.className = 'big';
+  d.append(s, b); $('q-rows').append(d);
+}
+
+async function loadSession() {
+  const r = (await chrome.storage.session.get('s')).s;
+  if (!r || r.until < Date.now() || !getWalletRec(r.address)) return null;
+  return r;
+}
+async function saveSession() { await chrome.storage.session.set({ s: { ...S, until: Date.now() + LOCK_MS } }); }
+function selectedAddress() {
+  const idx = getIndex(), last = localStorage.getItem('aw_popup_last');
+  return idx.includes(last) ? last : idx[0] || null;
+}
+async function syncState(address) {
+  const want = expectedChain();
+  await chrome.storage.local.set({ aw_state: { address: address || null, network: want.network, chainId: want.chainId || null, node: getNodeUrl() } });
+}
+
+/* ---------- answering ---------- */
+async function answer(res) {
+  await chrome.storage.session.remove(['req_' + id]);
+  const w = await chrome.windows.getCurrent();
+  await chrome.storage.session.remove('win_' + w.id);
+  if (REQ) await chrome.tabs.sendMessage(REQ.tabId, { type: 'art-res', rid: id, ...res }, { frameId: REQ.frameId }).catch(() => {});
+  window.close();
+}
+const reject = (code = 4001, message = 'The user rejected the request') => answer({ error: { code, message } });
+
+/* ---------- checking what the dApp asked for ---------- */
+function isInt(v) { return Number.isSafeInteger(v) && v >= 0; }
+function checkTx(p) {
+  if (!p || typeof p !== 'object') throw new Error('params must be an object');
+  const t = p.tx_type || 'transfer';
+  if (!TX_TYPES.has(t)) throw new Error('This wallet does not sign "' + t + '" for websites');
+  const amount = Number(p.amount ?? 0), recipient = p.recipient || ZERO, memo = p.memo ?? '';
+  if (!isInt(amount)) throw new Error('amount must be a whole number of artoshi');
+  if (typeof memo !== 'string' || memo.length > MAX_MEMO) throw new Error('memo must be a string');
+  if (t === 'transfer' || t === 'nft_transfer') { if (!isValidAddress(recipient)) throw new Error('Invalid recipient address'); }
+  else if (recipient !== ZERO) throw new Error('Actions are sent to the zero recipient');
+  if (t === 'transfer' && amount < 10000) throw new Error('A transfer moves at least 0.0001 ART');
+  const min = calcMinFee(memo);
+  const fee = p.fee === undefined || p.fee === null ? min : Number(p.fee);
+  if (!isInt(fee) || fee < min) throw new Error('fee below the minimum of ' + min + ' artoshi');
+  return { tx_type: t, recipient, amount, memo, fee };
+}
+
+function showTx(tx) {
+  $('q-title').textContent = TITLES[tx.tx_type] || tx.tx_type;
+  $('q-lead').textContent = 'This site asks your wallet to sign and send a transaction.';
+  if (tx.recipient !== ZERO) row('To', short(tx.recipient));
+  if (tx.amount > 0) row('ART leaving your wallet', '₳' + fmtArt(tx.amount), true);
+  let d = null;
+  try { d = tx.memo && /^[{[]/.test(tx.memo) ? JSON.parse(tx.memo) : null; } catch (e) { d = null; }
+  if (d && !Array.isArray(d)) {
+    for (const [k, v] of Object.entries(d)) {
+      if (Array.isArray(v)) row(k, v.length + (v.length === 1 ? ' entry' : ' entries'));
+      else if (v && typeof v === 'object') row(k, JSON.stringify(v).slice(0, 60));
+      else if (k === 'name' && tx.tx_type.startsWith('name_')) row('ArtName', v + '.art');
+      else row(k, typeof v === 'string' && v.startsWith('ART1') ? short(v) : String(v));
+    }
+  } else if (tx.memo) row('Memo', tx.memo.length > 70 ? tx.memo.slice(0, 70) + '…' : tx.memo);
+  row('Network fee', '₳' + fmtArt(tx.fee));
+  row('Total', '₳' + fmtArt(tx.amount + tx.fee), true);
+  row('Network', expectedChain().network);
+  if (tx.memo) { $('q-raw').classList.remove('hidden'); $('q-raw-text').textContent = tx.memo; }
+  const warns = [];
+  if (tx.fee > 10 * calcMinFee(tx.memo)) warns.push('The site set a fee more than 10 times the minimum.');
+  if (tx.tx_type === 'validator_exit') warns.push('Exiting starts the unbonding of your validator stake.');
+  if (tx.tx_type === 'name_transfer' || tx.tx_type === 'nft_transfer' || tx.tx_type.endsWith('_transfer_batch'))
+    warns.push('Check the recipient: transfers cannot be undone.');
+  if (warns.length) { $('q-warn').textContent = warns.join(' '); $('q-warn').classList.remove('hidden'); }
+}
+
+/* ---------- actions ---------- */
+async function signAndSend(tx) {
+  const node = getNodeUrl();
+  const d = await (await fetch(`${node}/address/${S.address}`)).json();
+  const nonce = d.next_nonce || ((d.nonce || 0) + 1), chainId = d.chain_id || '';
+  if (!chainId) throw new Error('The node did not return a chain id');
+  assertPinnedChain(chainId);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const f = { sender: S.address, recipient: tx.recipient, amount: tx.amount, fee: tx.fee, nonce, timestamp, tx_type: tx.tx_type, memo: tx.memo, chain_id: chainId };
+  const sg = signTx(S.privHex, f), hash = sg.hash;
+  const body = { ...f, timestamp: sg.timestamp, signature: sg.signature, public_key: S.pubHex };
+  const out = await (await fetch(`${node}/tx/receive`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+  if (!out.ok) throw new Error(out.error || out.msg || 'The node refused the transaction');
+  return { hash, id: hash.slice(0, 16), nonce };
+}
+
+function messageText(m) { return MSG_PREFIX + new TextEncoder().encode(m).length + '\n' + m; }
+
+async function unlockIfNeeded() {
+  if (S) return true;
+  const addr = selectedAddress(), rec = addr && getWalletRec(addr);
+  if (!rec) throw new Error('No wallet');
+  const sec = parseSecret(await decryptSecret($('q-pass').value, rec));
+  S = { address: addr, label: rec.label, privHex: sec.priv, pubHex: rec.publicKeyHex };
+  await saveSession();
+  return true;
+}
+
+async function approve() {
+  const b = $('q-yes'); b.disabled = true; err();
+  try {
+    if (REQ.method === 'art_requestAccounts') {
+      const addr = S ? S.address : selectedAddress();
+      const conn = (await chrome.storage.local.get('aw_connected')).aw_connected || {};
+      conn[REQ.origin] = { at: Date.now() };
+      await syncState(addr);
+      await chrome.storage.local.set({ aw_connected: conn });
+      return answer({ result: [addr] });
+    }
+    try { await unlockIfNeeded(); } catch (e) { b.disabled = false; return err('Wrong password'); }
+    if (REQ.method === 'art_signMessage') {
+      const m = REQ.params.message;
+      return answer({ result: { address: S.address, public_key: S.pubHex, message: m, signature: signMessage(S.privHex, messageText(m)) } });
+    }
+    if (REQ.method === 'art_sendTransaction') {
+      $('q-yes').textContent = 'Sending…';
+      return answer({ result: await signAndSend(TX) });
+    }
+  } catch (e) {
+    err(e.message || String(e)); b.disabled = false; $('q-yes').textContent = 'Approve';
+  }
+}
+
+async function start() {
+  REQ = id ? (await chrome.storage.session.get('req_' + id))['req_' + id] : null;
+  if (!REQ) { document.body.textContent = 'This request is no longer waiting.'; return; }
+  $('q-host').textContent = new URL(REQ.origin).host;
+  $('q-page').textContent = REQ.title || REQ.origin;
+  $('q-no').onclick = () => reject();
+  $('q-yes').onclick = approve;
+  $('q-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') approve(); });
+
+  const addr = selectedAddress();
+  if (!addr) {
+    $('q-title').textContent = 'No wallet yet';
+    $('q-lead').textContent = 'Create or import a wallet in the ArtCoin Wallet extension first, then try again on the site.';
+    $('q-yes').classList.add('hidden');
+    return;
+  }
+  S = await loadSession();
+  if (S && S.address !== addr) S = null;
+  await syncState(addr);
+  const rec = getWalletRec(addr);
+  const who = (rec && rec.label ? rec.label + ' · ' : '') + short(addr);
+
+  try {
+    if (REQ.method === 'art_requestAccounts') {
+      $('q-title').textContent = 'Connect';
+      $('q-lead').textContent = 'This site wants to see your address and ask you to approve transactions. It cannot move funds without your approval.';
+      row('Account', who); row('Network', expectedChain().network);
+      $('q-yes').textContent = 'Connect';
+      return;
+    }
+    if (REQ.method === 'art_signMessage') {
+      const m = REQ.params && REQ.params.message;
+      if (typeof m !== 'string' || !m.length || m.length > 4096) throw new Error('message must be a text of 1..4096 characters');
+      $('q-title').textContent = 'Sign a message';
+      $('q-lead').textContent = 'Signing proves you own this address. It does not send a transaction or move funds.';
+      row('Account', who);
+      $('q-msg').textContent = m; $('q-msg').classList.remove('hidden');
+      $('q-yes').textContent = 'Sign';
+    } else if (REQ.method === 'art_sendTransaction') {
+      TX = checkTx(REQ.params);
+      showTx(TX);
+      row('From', who);
+      $('q-yes').textContent = 'Approve and send';
+    }
+    if (!S) { $('q-who').textContent = who; $('q-lock').classList.remove('hidden'); setTimeout(() => $('q-pass').focus(), 30); }
+  } catch (e) {
+    return reject(-32602, e.message);
+  }
+}
+start();

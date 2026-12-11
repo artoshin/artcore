@@ -1,0 +1,11 @@
+.logo{width:22px;height:22px;margin:0 4px 0 6px}
+.site{flex:none;padding:14px 18px 12px;border-bottom:1px solid var(--line);text-align:center;background:var(--soft)}
+.site-host{font-size:17px;font-weight:600;word-break:break-all}
+.site .small{margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lead{padding:14px 0 4px;font-size:13px}
+.msg{white-space:pre-wrap;word-break:break-word;font:12px/1.5 var(--mono);background:var(--soft);border:1px solid var(--line);padding:10px;max-height:220px;overflow:auto;margin-top:8px}
+.raw{margin-top:12px;font-size:12px;color:var(--muted)}
+.raw summary{cursor:pointer}
+.raw pre{white-space:pre-wrap;word-break:break-all;font:11px/1.45 var(--mono);background:var(--soft);padding:8px;margin-top:6px;max-height:160px;overflow:auto;color:var(--ink)}
+.warn{margin-top:12px;padding:9px 10px;border:1px solid var(--gold);background:#fff8e6;font-size:12px}
+.rows b.big{font-size:15px}

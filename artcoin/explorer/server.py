@@ -80,7 +80,13 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                          r"/market/*":     {"origins": "*"},
                          r"/amm/*":        {"origins": "*"},
                          r"/shield/*":     {"origins": "*"},
-                         r"/spool/*":      {"origins": "*"}})
+                         r"/spool/*":      {"origins": "*"},
+                         # ArtNames, vaults, governance (read by dApps through the SDK)
+                         r"/name/*":       {"origins": "*"},
+                         r"/names":        {"origins": "*"},
+                         r"/vault/*":      {"origins": "*"},
+                         r"/vaults":       {"origins": "*"},
+                         r"/governance*":  {"origins": "*"}})
 
     if install_lock:
         install_chain_lock(app, chain_ref)

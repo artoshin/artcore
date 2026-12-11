@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ArtCoin Wallet · Request</title>
+<link rel="stylesheet" href="popup.css">
+<link rel="stylesheet" href="approve.css">
+</head>
+<body>
+<div id="app">
+  <section class="scr on" id="s-req">
+    <div class="bar"><img src="icons/32.png" alt="" class="logo"><h2 id="q-title">Request</h2></div>
+    <div class="site">
+      <div class="site-host" id="q-host"></div>
+      <div class="muted small" id="q-page"></div>
+    </div>
+    <div class="body">
+      <p class="lead" id="q-lead"></p>
+      <div class="rows" id="q-rows"></div>
+      <pre class="msg hidden" id="q-msg"></pre>
+      <details class="raw hidden" id="q-raw"><summary>Raw data</summary><pre id="q-raw-text"></pre></details>
+      <p class="warn hidden" id="q-warn"></p>
+      <div id="q-lock" class="hidden">
+        <label for="q-pass">Password for <span id="q-who"></span></label>
+        <input id="q-pass" type="password" autocomplete="current-password">
+      </div>
+      <div class="err" id="q-err"></div>
+    </div>
+    <div class="foot two">
+      <button class="btn ghost" id="q-no">Reject</button>
+      <button class="btn primary" id="q-yes">Approve</button>
+    </div>
+  </section>
+</div>
+<script src="js/s1.js"></script>
+<script src="js/s2.js"></script>
+<script src="core.js"></script>
+<script src="approve.js"></script>
+</body>
+</html>

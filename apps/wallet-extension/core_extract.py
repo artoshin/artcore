@@ -14,7 +14,7 @@ parts = [
     cut("// ---------- localStorage wallet index ----------", "function saveNodeUrl("),
 ]
 out = "\n".join(parts)
-for name in ["deriveAddress", "txHash", "signMessage", "encryptSecret", "decryptSecret", "isValidAddress", "mnemonicToEntropy",
+for name in ["deriveAddress", "txHash", "signTx", "signMessage", "encryptSecret", "decryptSecret", "isValidAddress", "mnemonicToEntropy",
              "privFromEntropy", "parseSecret", "getWalletRec", "saveWalletRec", "assertPinnedChain", "drawGrid", "hashToGrid", "fmtArt", "rescueCommitment", "utf8Hex"]:
     assert f"function {name}(" in out, name
 open(sys.argv[2], "w", encoding="utf-8").write(out)

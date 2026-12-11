@@ -73,7 +73,8 @@ def test_extension_and_full_source_are_built(pk):
     ext = pk["out"] / f"artcoin-wallet-extension-{ver}.zip"
     assert ext.exists()
     n = zipfile.ZipFile(ext).namelist()
-    for f in ("manifest.json", "popup.html", "popup.js", "core.js", "wallet.html", "js/handlers.js", "README.md"):
+    for f in ("manifest.json", "popup.html", "popup.js", "core.js", "wallet.html", "js/handlers.js", "README.md",
+              "background.js", "content.js", "inpage.js", "approve.html", "approve.js"):
         assert f"artcoin-wallet-extension-{ver}/{f}" in n, f
     src = pk["out"] / f"artcore-{ver}.zip"
     assert src.exists() and f"artcore-{ver}/README.md" in zipfile.ZipFile(src).namelist()
