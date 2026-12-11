@@ -602,7 +602,14 @@ def cmd_validators(node):
     print(f"{'─'*78}")
     for v in vs:
         active = v.get("is_active", not v.get("exited", False))
-        status = f"{GR}Active{RS}" if active else f"{YL}Inactive/Unbonding{RS}"
+        if active:
+            status = f"{GR}Active{RS}"
+        elif v.get("exited"):
+            status = f"{YL}Exited/Unbonding{RS}"
+        elif v.get("registered_at") is not None:            # registered, inside the 100-block warm-up
+            status = f"{YL}Warming up (active from block {int(v['registered_at']) + 100}){RS}"
+        else:
+            status = f"{YL}Inactive{RS}"
         print(f"  {(v.get('name') or '-')[:18]:<18}  {short(v['address'],20):<20}  {v.get('stake',0):>10.2f}  "
               f"+{v.get('nft_boost',0):>4}%  {v.get('commission',0)*100:>4.0f}%  {v.get('reputation',100):>4.0f}  "
               f"{v.get('total_earned',0):>10.4f}  {status}")

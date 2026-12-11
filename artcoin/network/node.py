@@ -410,8 +410,11 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         if net is None:
             return jsonify({"connected": [], "seeds": [], "known": []})
         info = [i for i in net.get_peer_info() if i["connected"]]
+        bc = chain_ref[0]
         return jsonify({"node_id": net.node_id, "connected": info, "connected_count": len(info),
-                        "seeds": sorted(net.seeds), "known": sorted(net.known_peers)[:200]})
+                        "seeds": sorted(net.seeds), "known": sorted(net.known_peers)[:200],
+                        "last_reorg_error": bc.__dict__.get("last_reorg_error"),
+                        "side_blocks": len(bc.side_blocks), "bad_blocks": len(bc.__dict__.get("_bad_blocks", ()))})
 
     @app.route("/node/mine/start", methods=["POST"])  # POST: a GET could be fired by any web page (CSRF)
     @_local_only

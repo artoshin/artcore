@@ -1167,7 +1167,6 @@ class Blockchain:
         self.chain.append(block)
         self._index_block_txs(block)   # update TX index
         self._update_locks()           # on-chain attestations may complete a ChainLock
-        self._maybe_anchor()           # H5: in-memory state copy every ANCHOR_STEP blocks (bounded reorg cost)
 
         # Fee market update -- now feeds (fee, size) pairs so the
         # fee market can track a real artoshi/vB RATE (mempool.space-style),
@@ -1177,6 +1176,11 @@ class Blockchain:
         self.fee_market.update(fee_size_pairs)
 
         self._update_difficulty()
+        # H5: in-memory state copy every ANCHOR_STEP blocks (bounded reorg cost). AFTER the difficulty update: the copy
+        # must hold the target of the NEXT block. Taken before it (as it was), the copy carried this block's target, so a
+        # reorg that started from it refused the very next block ("Wrong difficulty") and the node never left its own
+        # fork -- testnet blocks 219 and 1522 (regtest has PoW off, so no test saw it).
+        self._maybe_anchor()
         self._evict_dead_pending()
 
         if self.store:
@@ -1963,7 +1967,16 @@ class Blockchain:
             return False, "fork before a hardcoded checkpoint"
         if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]) and not self._branch_lock(branch, fork_at):
             return False, "less work"
-        return self._adopt_chain(self.chain[:fork_at] + branch, fork_at)
+        ok, msg = self._adopt_chain(self.chain[:fork_at] + branch, fork_at)
+        if not ok:
+            # The caller answers "Orphan block" for every block whose branch was not adopted, so without this line a
+            # failed reorg onto a heavier branch is invisible (testnet: a node stayed on its own fork with nothing logged).
+            self.__dict__["last_reorg_error"] = f"#{block.index} (fork at {fork_at}): {msg}"
+            if self.__dict__.get("_last_reorg_logged") != msg:
+                self.__dict__["_last_reorg_logged"] = msg
+                print(f"  ⚠  reorg onto a heavier branch (fork at block {fork_at}, tip #{block.index}) failed: {msg}",
+                      flush=True)
+        return ok, msg
 
     def _branch_lock(self, branch: list, fork_at: int) -> Optional[Block]:
         """A competing branch that carries a ChainLock (validators with > 2/3 of the weight attested one of its blocks, deep

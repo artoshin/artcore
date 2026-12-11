@@ -6,6 +6,17 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 Network fixes (no consensus change), found on the testnet when two miners found the same block height seconds apart:
 
+- **Reorgs work again with real proof-of-work (root cause of the testnet forks).** The in-memory state copy a node keeps
+  every 72 blocks (to bound the cost of a reorg) was taken before the difficulty update, so it held the previous
+  block's target. A reorg started from it refused the very next block ("Wrong difficulty"), blacklisted the heavier
+  branch and the node stayed on its own fork until it was restarted. The copy is now taken after the update. Regtest
+  runs with proof-of-work off, which is why no test saw it; a new test mines with real difficulty. The Rust core was
+  not affected.
+- **A failed reorg is visible:** the node logs `reorg onto a heavier branch ... failed: <reason>` and `GET /node/p2p`
+  shows `last_reorg_error`, `side_blocks` and `bad_blocks`. `tools/diagnose_fork.py` replays a peer's branch on a copy
+  of the chain database and prints why it is not adopted.
+- Validator list: a new validator shows `Warming up (active from block N)` during its first 100 blocks.
+
 - **The seed node now asks its peers for blocks continuously.** The sync loop ran only on nodes started with `--peer`;
   a node without configured peers (the seed) asked once per connection, kept a stale height for its peer and mined
   its own fork while that peer was far ahead.

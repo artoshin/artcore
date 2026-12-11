@@ -16,7 +16,7 @@ from artcoin.core.difficulty import (
     difficulty_bits, asert_target, stall_eased_target, scale_target,
     max_target, initial_target,
 )
-from artcoin.core.models import merkle_root
+from artcoin.core.models import Block, merkle_root
 from artcoin.core.poaw import meets_difficulty
 from artcoin.core.regtest import RegtestConfig
 from artcoin.core.testnet import TestnetConfig
@@ -355,3 +355,30 @@ def test_orphan_cache_is_bounded():
         blk.hash = blk.compute_hash()
         assert bc.submit_block(blk) == (False, "Orphan block")
     assert len(bc.orphan_blocks) <= MAX_ORPHANS
+
+
+def test_a_reorg_from_an_anchor_keeps_the_difficulty_of_the_next_block():
+    """Testnet blocks 219 and 1522: two miners found the same height; the node could not adopt the heavier branch because
+    the in-memory anchor (state copy every 72 blocks) was taken BEFORE the ASERT update and carried the previous block's
+    target. The replay from that anchor refused the next (common!) block with "Wrong difficulty", the branch was
+    blacklisted and the node stayed on its own fork until a restart (which drops the anchors)."""
+    C.INITIAL_DIFFICULTY = 4
+    a, b = Blockchain(testnet=True), Blockchain(testnet=True)
+    w, other = Wallet("a"), Wallet("b")
+    t = int(time.time()) - 100_000
+    step = Blockchain.ANCHOR_STEP
+    for i in range(step + 3):
+        blk = _mine_block(a, w.address, t)
+        assert a.submit_block(blk)[0] and b.submit_block(blk)[0]
+        t += 3 + (i * 7) % 23                    # uneven gaps: ASERT changes the target at almost every block
+    assert [x[0] for x in a.__dict__["_anchors"]] == [step]
+    # the anchor holds the target of block step+1, not of block step
+    import json as _json
+    assert _json.loads(a.__dict__["_anchors"][0][2])["difficulty"] == a.chain[step + 1].difficulty
+    # race: a mines one block, b two; a must switch to b
+    assert a.submit_block(_mine_block(a, w.address, t))[0]
+    for k in range(2):
+        assert b.submit_block(_mine_block(b, other.address, t + 1 + k))[0]
+    res = [a.submit_block(Block.from_dict(blk.to_dict())) for blk in b.chain[-2:]]
+    assert a.last_block.hash == b.last_block.hash, res
+    assert not a.__dict__.get("_bad_blocks")

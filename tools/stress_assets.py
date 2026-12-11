@@ -679,7 +679,9 @@ class Stress:
         if txs:
             out["blocks_seen"], out["max_tx_in_block"], out["avg_tx_per_block"] = len(txs), max(txs), round(sum(txs) / len(txs), 1)
         if self.a.compare:
-            h = min(int(st.get("height", 0)), int(self._get(self.a.compare, "/stats").get("height", 0)))
+            # a settled block (3 below the lower tip): two miners finding the same height seconds apart is normal and
+            # leaves the two tips different for a block or two
+            h = min(int(st.get("height", 0)), int(self._get(self.a.compare, "/stats").get("height", 0))) - 3
             a1 = (nd.get(f"/block/{h}") or {}).get("hash")
             a2 = self._get(self.a.compare, f"/block/{h}").get("hash")
             out["compare"] = {"height": h, "same_hash": a1 == a2 and a1 is not None}
