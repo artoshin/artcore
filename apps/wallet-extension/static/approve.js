@@ -89,23 +89,44 @@ function checkTx(p) {
   return { tx_type: t, recipient, amount, memo, fee };
 }
 
+// memo fields that hold artoshi (shown as ART) and friendlier labels, per transaction type
+const ART_FIELDS = { stake: ['amount'], unstake: ['amount'], listing_create: ['price'], auction_create: ['reserve'], auction_bid: ['amount'],
+  pool_create: ['art'], pool_add: ['art'], msig_deposit: ['amount'], msig_propose: ['amount'], lock_create: ['amount'], htlc_create: ['amount'] };
+const FIELD_LABELS = { stake: { amount: 'Amount to stake', validator: 'Validator' }, unstake: { amount: 'Amount to unstake', validator: 'Validator' } };
+const LEADS = {
+  stake: 'This site asks your wallet to stake ART. It stays in your address, locked while staked, and earns a share of the validator rewards.',
+  unstake: 'This site asks your wallet to unstake ART. It becomes spendable after the unbonding period.',
+  claim: 'This site asks your wallet to claim your staking rewards into your balance.',
+};
+// the validator's public name, from the wallet's own node (shown next to the address)
+async function validatorName(addr) {
+  try {
+    const v = await (await fetch(`${getNodeUrl()}/validator/${addr}`)).json();
+    if (v && v.name) document.querySelectorAll('#q-rows b').forEach((b) => { if (b.textContent === short(addr)) b.textContent = v.name + ' · ' + short(addr); });
+  } catch (e) { /* the address alone is shown */ }
+}
+
 function showTx(tx) {
   $('q-title').textContent = TITLES[tx.tx_type] || tx.tx_type;
-  $('q-lead').textContent = 'This site asks your wallet to sign and send a transaction.';
+  $('q-lead').textContent = LEADS[tx.tx_type] || 'This site asks your wallet to sign and send a transaction.';
   if (tx.recipient !== ZERO) row('To', short(tx.recipient));
   if (tx.amount > 0) row('ART leaving your wallet', '₳' + fmtArt(tx.amount), true);
   let d = null;
   try { d = tx.memo && /^[{[]/.test(tx.memo) ? JSON.parse(tx.memo) : null; } catch (e) { d = null; }
   if (d && !Array.isArray(d)) {
+    const artKeys = ART_FIELDS[tx.tx_type] || [];
     for (const [k, v] of Object.entries(d)) {
-      if (Array.isArray(v)) row(k, v.length + (v.length === 1 ? ' entry' : ' entries'));
-      else if (v && typeof v === 'object') row(k, JSON.stringify(v).slice(0, 60));
+      const label = (FIELD_LABELS[tx.tx_type] || {})[k] || k;
+      if (artKeys.includes(k) && Number.isSafeInteger(v) && !(d.asset && k === 'amount')) row(label, '₳' + fmtArt(v), k === 'amount');
+      else if (k === 'validator' && typeof v === 'string') { row(label, short(v)); validatorName(v); }
+      else if (Array.isArray(v)) row(label, v.length + (v.length === 1 ? ' entry' : ' entries'));
+      else if (v && typeof v === 'object') row(label, JSON.stringify(v).slice(0, 60));
       else if (k === 'name' && tx.tx_type.startsWith('name_')) row('ArtName', v + '.art');
-      else row(k, typeof v === 'string' && v.startsWith('ART1') ? short(v) : String(v));
+      else row(label, typeof v === 'string' && v.startsWith('ART1') ? short(v) : String(v));
     }
   } else if (tx.memo) row('Memo', tx.memo.length > 70 ? tx.memo.slice(0, 70) + '…' : tx.memo);
   row('Network fee', '₳' + fmtArt(tx.fee));
-  row('Total', '₳' + fmtArt(tx.amount + tx.fee), true);
+  row('Total paid', '₳' + fmtArt(tx.amount + tx.fee), true);
   row('Network', expectedChain().network);
   if (tx.memo) { $('q-raw').classList.remove('hidden'); $('q-raw-text').textContent = tx.memo; }
   const warns = [];

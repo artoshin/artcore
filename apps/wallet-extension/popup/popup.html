@@ -75,14 +75,18 @@
       <button class="icon" id="h-menu" title="Menu">⋮</button>
     </header>
     <div class="addrline"><button class="copy" id="h-addr" title="Copy address"></button></div>
-    <div class="balance"><div class="amt" id="h-bal">—</div><div class="muted small" id="h-sub"></div></div>
+    <div class="balance">
+      <div class="muted small">Total value <button class="unit" id="h-unit" title="Show the total in ART or USD">ART ⇄ USD</button></div>
+      <div class="amt" id="h-bal">—</div><div class="muted small" id="h-sub"></div></div>
     <div class="actions">
       <button class="act" data-go="send"><span>↑</span>Send</button>
       <button class="act" data-go="receive"><span>↓</span>Receive</button>
+      <button class="act" data-go="stake"><span>◆</span>Stake</button>
       <button class="act" id="h-exp"><span>↗</span>Explorer</button>
     </div>
-    <nav class="tabs"><button class="on" data-tab="act">Activity</button><button data-tab="nft">NFTs <b id="h-nftn"></b></button></nav>
-    <div class="list" id="t-act"></div>
+    <nav class="tabs"><button class="on" data-tab="ast">Assets</button><button data-tab="act">Activity</button><button data-tab="nft">NFTs <b id="h-nftn"></b></button></nav>
+    <div class="list" id="t-ast"></div>
+    <div class="list hidden" id="t-act"></div>
     <div class="list nftgrid hidden" id="t-nft"></div>
   </section>
 
@@ -124,6 +128,59 @@
     <div class="stack"><button class="btn primary" data-home>Done</button></div>
   </section>
 
+  <!-- staking -->
+  <section class="scr" id="s-stake">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Staking</h2></div>
+    <div class="body">
+      <div class="rows" style="margin-top:6px">
+        <div><span>Staked</span><b id="k-staked">—</b></div>
+        <div><span>Unbonding</span><b id="k-unb">—</b></div>
+        <div><span>Claimable rewards</span><b><span id="k-rew">—</span> <button class="link small hidden" id="k-claim">Claim</button></b></div>
+      </div>
+      <label>Your validators</label>
+      <div id="k-list"></div>
+      <p class="muted small" style="margin-top:12px">Staked ART stays in your address, locked while staked. Rewards are paid every epoch when your validator attests at least 80% of it. Unstaking takes <span id="k-unbn">10</span> blocks.</p>
+      <div class="err" id="k-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" data-go="vpick">Stake ART</button></div>
+  </section>
+
+  <section class="scr" id="s-vpick">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Choose a validator</h2></div>
+    <div class="body" style="padding:0">
+      <div style="padding:10px 16px 4px"><input id="v-q" placeholder="Search name or address" spellcheck="false"></div>
+      <p class="muted small" style="padding:2px 16px 8px">Shown in random order. Spreading stake over several validators helps the network; full validators cannot take more stake.</p>
+      <div id="v-list"></div>
+    </div>
+  </section>
+
+  <section class="scr" id="s-stakeamt">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="sa-title">Stake</h2></div>
+    <div class="body">
+      <div class="vhead"><span class="dot-id" id="sa-ava"></span><div><b id="sa-name"></b><div class="muted small mono" id="sa-addr"></div></div></div>
+      <div class="lbl-row"><label>Amount</label><button class="link small" id="sa-max">Max</button></div>
+      <div class="amt-in"><input id="sa-amt" type="text" inputmode="decimal" placeholder="0.0"><span>ART</span></div>
+      <div class="muted small" id="sa-avail"></div>
+      <div class="rows" style="margin-top:10px" id="sa-rows"></div>
+      <div class="err" id="sa-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="sa-go">Stake</button></div>
+  </section>
+
+  <!-- token -->
+  <section class="scr" id="s-token">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="tk-title">Token</h2></div>
+    <div class="body">
+      <div class="big-amt" id="tk-bal"></div>
+      <div class="rows" id="tk-rows"></div>
+      <label>Send to</label><input id="tk-to" placeholder="ART1…" autocomplete="off" spellcheck="false">
+      <div class="lbl-row"><label>Amount</label><button class="link small" id="tk-max">Max</button></div>
+      <div class="amt-in"><input id="tk-amt" type="text" inputmode="decimal" placeholder="0.0"><span id="tk-sym"></span></div>
+      <div class="err" id="tk-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="tk-go">Send</button></div>
+  </section>
+
   <!-- receive -->
   <section class="scr" id="s-receive">
     <div class="bar"><button class="icon back" data-back>‹</button><h2>Receive</h2></div>
@@ -159,9 +216,12 @@
       <label>Network</label>
       <select id="st-net"><option value="testnet">ArtCoin Testnet</option><option value="mainnet">ArtCoin Mainnet</option></select>
       <label>Node URL</label><input id="st-node" spellcheck="false">
+      <label>USD price source <span class="muted">(optional)</span></label>
+      <input id="st-price" placeholder="https://… returns {&quot;usd&quot;: 0.12}" spellcheck="false">
+      <p class="muted small" style="margin-top:6px">ART has no market price yet. When one exists, enter a price API here to see your total in USD.</p>
       <label>Connected websites</label>
       <div id="st-sites"></div>
-      <p class="muted small" style="margin-top:14px">Staking, backups and private keys: open the full wallet.</p>
+      <p class="muted small" style="margin-top:14px">Backups, private keys and validator tools: open the full wallet.</p>
       <div class="err" id="st-err"></div>
     </div>
     <div class="foot"><button class="btn primary" id="st-save">Save</button></div>
@@ -169,7 +229,7 @@
 
   <!-- menu -->
   <div class="menu hidden" id="menu">
-    <button data-m="full">Full wallet (staking, backups…)</button>
+    <button data-m="full">Full wallet (backups, validator…)</button>
     <button data-m="settings">Settings</button>
     <button data-m="lock">Lock</button>
   </div>

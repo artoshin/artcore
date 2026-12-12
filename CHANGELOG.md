@@ -21,6 +21,16 @@ Apps for developers (no consensus change):
   0x30 as DER; the web wallet and the extension send raw r||s signatures, and a raw one that happened to start with
   0x30 was refused. The wallets now sign such a transaction again one second later. The node rule is unchanged.
 - Node: the ArtName, vault and governance endpoints allow cross-origin reads (CORS), so dApps can call them.
+- **Wallet extension 0.4.0.**
+  - **Staking in the popup:** stake, unstake and claim. Validators are listed in random order with their commission and
+    share of all stake; full ones (at the 15% cap) cannot be picked. The amount is checked against the minimum
+    (1 ART), the room left before the cap and what must stay staked (nothing or at least 1 ART).
+  - **Assets tab:** ArtCoin first (available, staked, to claim), then every native token the address holds, valued in
+    ART at its AMM pool price ("no market" without a pool). Tokens can be sent from their page.
+  - **Total value** at the top, in ART or USD (tap to switch). USD needs a price source, set in Settings; ART has no
+    market price yet, so none is built in.
+  - The approval window for websites shows stake and unstake amounts in ART and the validator's name.
+- Node: `/validators` returns `stake_room`, the artoshi a validator may still take before the 15% cap (null: no cap).
 
 Network fixes (no consensus change), found on the testnet when two miners found the same block height seconds apart:
 

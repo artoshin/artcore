@@ -412,6 +412,9 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                     "registered_at":v.registered_at,
                     "is_active":    v.address in active_set,
                     "exited":       v.exited,
+                    # artoshi it may still take before the 15% cap (None: no cap yet / exited); wallets show "full"
+                    "stake_room":   (None if v.exited or bc.registry._stake_room_sat(v.address) is None
+                                     else max(0, bc.registry._stake_room_sat(v.address))),
                 }
                 # this used to return only ACTIVE validators, so a
                 # validator that had unbonded/been slashed NEVER appeared in
