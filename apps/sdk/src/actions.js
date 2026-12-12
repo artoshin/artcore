@@ -83,6 +83,31 @@ export const actions = {
   nameTransfer: (name, to) => act('name_transfer', { name: bareName(name), to: addr(to) }),
   nameSetPrimary: (name) => act('name_set_primary', { name: bareName(name) }),
 
+  // ---- fair mint (rules v11, docs/21-assets.md section 2b): anyone mints the token in fixed lots ----
+  /**
+   * Deploy a fair-mint token. per_mint = units per lot, mints = number of lots, price = artoshi per lot (0 = free, paid to
+   * the creator less 1 % to the validator pool). Optional: premine (units to the creator, locked until premine_unlock if
+   * set), pool_tokens + pool_bps (a reserve and a share of every mint that open a pool with locked liquidity when the
+   * mint ends). premine + pool_tokens <= 50 % of the total supply.
+   */
+  fairCreate: ({ name, symbol, decimals = 0, per_mint, mints, price = 0, per_tx = 1, per_block = 10, per_address = 0,
+                 start = 0, end = 0, uri, premine, premine_unlock, pool_tokens, pool_bps }) =>
+    act('token_fair_create', opt({
+      name, symbol, decimals: int(decimals, 'decimals'), per_mint: int(per_mint, 'per_mint'), mints: int(mints, 'mints'),
+      price: int(price, 'price'), per_tx: int(per_tx, 'per_tx'), per_block: int(per_block, 'per_block'),
+      per_address: int(per_address, 'per_address'), start: int(start, 'start'), end: int(end, 'end'), uri,
+      premine: premine === undefined ? undefined : int(premine, 'premine'),
+      premine_unlock: premine_unlock === undefined ? undefined : int(premine_unlock, 'premine_unlock'),
+      pool_tokens: pool_tokens === undefined ? undefined : int(pool_tokens, 'pool_tokens'),
+      pool_bps: pool_bps === undefined ? undefined : int(pool_bps, 'pool_bps'),
+    })),
+  /** Mint `qty` lots; `price` = the token's price per lot (GET /fair/<token>), paid in the same transaction. */
+  fairMint: ({ asset, qty = 1, price = 0 }) => act('token_fair_mint', { asset, qty: int(qty, 'qty') }, int(price) * int(qty)),
+  /** Anyone: end a fair mint whose end height has passed (opens its pool, if it has a reserve). */
+  fairClose: (asset) => act('token_fair_close', { asset }),
+  /** The creator: release a locked premine once its unlock height is reached. */
+  fairUnlock: (asset) => act('token_fair_unlock', { asset }),
+
   // ---- tokens ----
   tokenCreate: ({ name, symbol, decimals, supply, mintable = false, max_supply, uri }) =>
     act('token_create', opt({ name, symbol, decimals: int(decimals, 'decimals'), supply: int(supply, 'supply'), mintable,
@@ -165,6 +190,28 @@ export const actions = {
   htlcRefund: (htlc) => act('htlc_refund', { htlc }),
 };
 
+/** Actions that may carry an app fee (`assets.APP_FEE_TYPES`). */
+export const APP_FEE_TYPES = [
+  'token_create', 'token_fair_create', 'token_fair_mint', 'collection_create', 'item_mint', 'item_mint_batch',
+  'public_mint', 'listing_create', 'listing_buy', 'auction_create', 'auction_bid', 'order_place',
+  'pool_create', 'pool_add', 'pool_swap', 'name_register', 'name_renew',
+];
+export const APP_FEE_MAX = 1000 * ART;
+
+/**
+ * Add an app fee to an action: `amount` artoshi to `to` (your app's address), paid in the same transaction and shown
+ * to the user in the wallet's approval window. Rules v11 (testnet from block 20,000, mainnet with the assets).
+ *   client.send(withAppFee(actions.fairMint({ asset, qty: 2, price }), { to: APP, amount: 5_000_000 }))
+ */
+export function withAppFee(action, { to, amount }) {
+  if (!APP_FEE_TYPES.includes(action.tx_type)) throw new Error(`${action.tx_type} cannot carry an app fee`);
+  const a = int(amount, 'app fee');
+  if (a < 1 || a > APP_FEE_MAX) throw new Error('The app fee must be 1 artoshi to 1,000 ART');
+  const memo = JSON.parse(action.memo);
+  memo.app_fee = { to: addr(to, 'app fee recipient'), amount: a };
+  return { ...action, amount: toInt(action.amount) + a, memo: canonicalJson(memo) };
+}
+
 /** Every tx_type the builders cover (shield and staking-pool privacy actions need ring signatures: use the wallet). */
 export const SUPPORTED_TX_TYPES = [
   'transfer', 'art_multisend', 'nft_transfer', 'nft_merge', 'validator_register', 'validator_set_name', 'validator_exit',
@@ -175,4 +222,5 @@ export const SUPPORTED_TX_TYPES = [
   'auction_settle', 'auction_cancel', 'order_place', 'order_cancel', 'pool_create', 'pool_add', 'pool_remove',
   'pool_swap', 'msig_create', 'msig_deposit', 'msig_propose', 'msig_approve', 'msig_cancel', 'lock_create',
   'lock_claim', 'htlc_create', 'htlc_claim', 'htlc_refund',
+  'token_fair_create', 'token_fair_mint', 'token_fair_close', 'token_fair_unlock',
 ];

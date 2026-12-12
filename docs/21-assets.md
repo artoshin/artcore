@@ -73,6 +73,45 @@ Symbols are **not unique**: two tokens may both be called `GOLD`. The id is what
 
 Amounts are in smallest units: 12.5 tokens of a token with 8 decimals is `1250000000`.
 
+### 4a. Fair mint (rules v11)
+
+A token that **anyone** mints in fixed lots, like an inscription token: the creator sets the rules once and cannot
+mint it afterwards. Active from `FAIR_MINT_ACTIVATION_HEIGHT` (mainnet 52,500 with the other assets; testnet 20,000).
+
+**State** the token is an ordinary `tokens[id]` record with `mintable` false and `max_supply` = its total; the mint is in
+`fair[id] = {per_mint, mints, minted, price, per_tx, per_block, per_address, start, end, pool_tokens, pool_bps,
+pool_art, locked, unlock, blk, blk_n, done}`, and `fmints["id:holder"]` = lots that address took.
+
+| Action | memo | ART | Rules |
+|---|---|---|---|
+| `token_fair_create` | `name`, `symbol`, `decimals`, `per_mint`, `mints`, `price`, `per_tx`, `per_block`, `per_address`, `start`, `end`; optional `uri`, `premine`, `premine_unlock`, `pool_tokens`, `pool_bps` | 0 | `per_mint` 1–10^30 units per lot; `mints` 1–10,000,000 lots; `price` 0–21,000,000 ART per lot (artoshi, 0 = free); `per_tx` 1–20; `per_block` 1–1,000 (lots all mints of this token in one block may take together); `per_address` 0 (no limit) to `mints`; `end` 0 or after both `start` and the current block. Total = `per_mint × mints + premine + pool_tokens` ≤ 10^30, and `premine + pool_tokens` ≤ 50 % of it. `premine_unlock` 0 (the premine goes to the creator now) or a future height (it is held by `custody:<id>` until then; needs a premine). `pool_tokens` > 0, `pool_bps` 1–10,000 and `price` > 0 go together. Counts against the 20 tokens per creator |
+| `token_fair_mint` | `asset`, `qty` | `price × qty` | the mint is not over, `start ≤ height`, `height < end` when `end` > 0; `1 ≤ qty ≤ per_tx`; lots left; this block's lots of this token + `qty` ≤ `per_block` (a mint that does not fit waits in the mempool for the next block); with `per_address` > 0 the sender's lots + `qty` ≤ `per_address`. The sender receives `qty × per_mint` units. Of the payment, 1 % (`FAIR_FEE_BPS`) goes to the validator pool, `pool_bps` of the rest is held for the pool, the remainder is paid to the creator in the same block |
+| `token_fair_close` | `asset` | 0 | **anybody**, once `end` > 0 is reached and the mint is not over: ends it |
+| `token_fair_unlock` | `asset` | 0 | the creator, once `height ≥ premine_unlock`: the locked premine moves to the creator |
+
+**When the mint is over** (the last lot is minted, or `token_fair_close`): `max_supply` drops by the unminted lots; the
+pool reserve is scaled to the minted share (`pool_tokens × minted ÷ mints`, the rest burned) and, with the ART held for
+it, opens the token's AMM pool. Its LP shares belong to `custody:<id>`, so **nobody can ever remove that liquidity**.
+While a token with a pool reserve is being minted, nobody may create its pool. A reserve too small for a pool
+(`isqrt(tokens × art) ≤ AMM_MINIMUM_LIQUIDITY`) is burned and its ART paid to the creator. Without a reserve no pool is
+made: the token trades on the order book, or anyone creates a pool as usual.
+
+A burn during the mint lowers `supply` and `max_supply` by the same amount, so the unminted lots stay available.
+
+### 4b. App fee (rules v11)
+
+Any app (a launchpad, a marketplace, a trading bot, a wallet) can take a fee for the action it built, paid by the user in
+the same transaction. The memo of these actions may carry `"app_fee": {"to": <address>, "amount": <artoshi>}`:
+`token_create`, `token_fair_create`, `token_fair_mint`, `collection_create`, `item_mint`, `item_mint_batch`,
+`public_mint`, `listing_create`, `listing_buy`, `auction_create`, `auction_bid`, `order_place`, `pool_create`,
+`pool_add`, `pool_swap`, `name_register`, `name_renew`.
+
+* `amount` 1 artoshi – 1,000 ART (`APP_FEE_MAX`), `to` a valid address; the action's `amount` (ART it carries) is its usual
+  amount **plus** the fee, and the fee is paid to `to` in the block when the action succeeds.
+* The fee changes nothing else: prices, royalties, protocol fees and escrows are computed without it.
+* An `app_fee` on any other action, or a malformed one, makes the action invalid; so does one before the activation height.
+* Wallets show it (the ArtCoin Wallet's approval window lists "App fee ₳x → address").
+
 ## 5. NFT collections and items
 
 **State** `collections[id] = {creator, name, symbol, max_supply, minted, royalty_bps, mintable, base_uri, created}`

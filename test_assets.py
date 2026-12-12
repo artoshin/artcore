@@ -26,6 +26,14 @@ CREATION = ("token_create", "collection_create", "item_mint")
 URI = "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
 
 
+def _app_fee(tx) -> int:
+    import json
+    try:
+        return int(json.loads(tx.memo).get("app_fee", {}).get("amount", 0))
+    except (ValueError, AttributeError):
+        return 0
+
+
 class Env:
     def __init__(self):
         RegtestConfig.apply()
@@ -74,7 +82,7 @@ class Env:
         if not added:                      # (a randomly generated batch may lose a tx that an earlier one invalidated)
             for tx in txs:
                 assert tx.tx_hash() in included, f"{tx.tx_type} was not mined"
-        burned = sum(t.amount for t in blk.transactions if t.tx_type in CREATION)
+        burned = sum(t.amount - _app_fee(t) for t in blk.transactions if t.tx_type in CREATION)   # an app fee is paid out
         burned += bc._last_ctx["undo"]["pool_fees"]               # no active validator: protocol fees are burned
         reward = blk.transactions[0].amount - sum(t.fee for t in blk.transactions[1:])   # coinbase = reward + fees
         assert self.supply() - before == reward - burned, "ART supply invariant violated"

@@ -1,7 +1,7 @@
 // The SDK against a real node: node test/live.mjs <node url> <chain id> <funder key, 128 hex>
 // Run by test_sdk_live.py (a regtest node that mines a block every second). Prints PASS lines; exits 1 on a failure.
 import { createHash } from 'node:crypto';
-import { ArtcoinClient, Wallet, actions, toArtoshi, verifyMessage, NodeError } from '../src/index.js';
+import { ArtcoinClient, Wallet, actions, withAppFee, toArtoshi, verifyMessage, NodeError } from '../src/index.js';
 
 const [url, chainId, funderKey] = process.argv.slice(2);
 const c = new ArtcoinClient({ node: url, network: 'custom', chainId });
@@ -76,6 +76,20 @@ const h2 = (await c.stats()).height;
 const lk = (await run(alice, actions.lockCreate({ to: bob.address, amount: toArtoshi(1), start: h2, end: h2 + 3 }), 'lock_create')).id;
 while ((await c.stats()).height < h2 + 4) await new Promise((r) => setTimeout(r, 300));
 await run(bob, actions.lockClaim(lk), 'lock_claim');
+
+// fair mint (rules v11) and app fees
+const app = Wallet.generate().wallet;
+const fee = { to: app.address, amount: toArtoshi('0.1') };
+const fr = (await run(alice, withAppFee(actions.fairCreate({ name: 'Fair', symbol: 'FAIR', per_mint: 1000, mints: 4, price: toArtoshi(1),
+  per_tx: 2, per_block: 4, premine: 1000, pool_tokens: 1000, pool_bps: 5000 }), fee), 'token_fair_create with an app fee')).id;
+let fi = await c.fair(fr);
+ok(fi.fair.status === 'live' && fi.fair.remaining === 4, 'GET /fair: live, 4 lots left');
+await run(bob, withAppFee(await c.actions.fairMint({ asset: fr, qty: 2 }), fee), 'token_fair_mint (price read from the node) with an app fee');
+await run(bob, c.actions.fairMint({ asset: fr, qty: 2 }), 'token_fair_mint: sold out');
+fi = await c.fair(fr);
+ok(fi.fair.status === 'done' && fi.pool && BigInt(fi.pool.token) === 1000n, 'sold out: the pool opened with the reserve');
+ok(await c.balance(app.address) === toArtoshi('0.2'), 'the app received both fees');
+ok((await c.fairs({ status: 'all' })).fairs.some((x) => x.id === fr), 'GET /fairs lists it');
 
 // several at once (consecutive nonces)
 const many = await c.sendMany(alice, [1, 2, 3, 4, 5].map((i) => actions.transfer(bob.address, i * 10000)));

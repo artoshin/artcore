@@ -222,6 +222,7 @@ def slash_evidence_problem(bc, chain_id: str, d) -> Optional[str]:
 
 
 _NAME_TYPES = ("name_register", "name_renew", "name_transfer", "name_set_primary")
+FAIR_TYPES = ("token_fair_create", "token_fair_mint", "token_fair_close", "token_fair_unlock")
 _SALE_FOLLOWUPS = ("listing_buy", "listing_cancel", "auction_bid", "auction_settle", "auction_cancel")
 
 
@@ -232,6 +233,8 @@ def activation_height(t: str, d) -> int:
     and cancelling work as soon as anything can be offered (they need an existing listing / auction anyway)."""
     if t == "art_multisend":
         return 1
+    if t in FAIR_TYPES:
+        return C.FAIR_MINT_ACTIVATION_HEIGHT
     if t in _NAME_TYPES:
         return C.ARTNAMES_ACTIVATION_HEIGHT
     if t in ("listing_create", "auction_create") and isinstance(d, dict):

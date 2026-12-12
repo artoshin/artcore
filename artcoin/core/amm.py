@@ -50,6 +50,9 @@ def pool_create(bc, tx, d, ctx) -> Optional[str]:
         return "Token not found"
     if asset in st.t["pools"]:
         return "A pool for this token already exists"
+    f = st.get("fair", asset)
+    if f is not None and f["pool_tokens"] and not f["done"]:
+        return "This token's pool opens when its fair mint ends"
     tokens, art = d["token_amount"], d["art"]
     if not _amt(tokens):
         return "Invalid token_amount"

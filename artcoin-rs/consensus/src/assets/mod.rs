@@ -85,9 +85,23 @@ pub const MSIG_MAX_OWNERS: usize = 20;
 pub const MSIG_MAX_PROPOSALS: usize = 50;
 pub const MAX_LOCK_BLOCKS: i128 = 525_600;
 pub const MAX_VAULTS_PER_ADDRESS: usize = 200;
+/// fair mint (`C.FAIR_*`, docs/21-assets.md section 2b)
+pub const FAIR_MAX_MINTS: i128 = 10_000_000;
+pub const FAIR_MAX_PER_TX: i128 = 20;
+pub const FAIR_MAX_PER_BLOCK: i128 = 1_000;
+pub const FAIR_MAX_CREATOR_BPS: i128 = 5_000;
+pub const FAIR_FEE_BPS: i128 = 100;
+/// most an app fee may be (`C.APP_FEE_MAX`): 1,000 ART
+pub const APP_FEE_MAX: i128 = 1_000 * ARTOSHI;
+/// actions that may carry an `app_fee` (`assets.APP_FEE_TYPES`)
+pub const APP_FEE_TYPES: [&str; 17] = [
+    "token_create", "token_fair_create", "token_fair_mint", "collection_create", "item_mint", "item_mint_batch",
+    "public_mint", "listing_create", "listing_buy", "auction_create", "auction_bid", "order_place",
+    "pool_create", "pool_add", "pool_swap", "name_register", "name_renew",
+];
 
 /// Every asset action type (`models.ASSET_ACTION_TYPES`).
-pub const ASSET_TYPES: [&str; 46] = [
+pub const ASSET_TYPES: [&str; 50] = [
     "shield_deposit", "shield_withdraw",
     "spool_deposit", "spool_withdraw", "spool_transfer",
     "token_create", "token_transfer", "token_mint", "token_burn",
@@ -100,7 +114,13 @@ pub const ASSET_TYPES: [&str; 46] = [
     "name_register", "name_renew", "name_transfer", "name_set_primary",
     "msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel",
     "lock_create", "lock_claim", "htlc_create", "htlc_claim", "htlc_refund", "art_multisend",
+    "token_fair_create", "token_fair_mint", "token_fair_close", "token_fair_unlock",
 ];
+
+/// The fair mint actions: own activation height (`actions.FAIR_TYPES`).
+pub fn is_fair_type(t: &str) -> bool {
+    t == "token_fair_create" || t == "token_fair_mint" || t == "token_fair_close" || t == "token_fair_unlock"
+}
 
 /// The batch actions (`models.BATCH_ACTION_TYPES`): they may carry a memo of up to `MAX_BATCH_MEMO` characters.
 pub fn is_batch_type(t: &str) -> bool {
@@ -255,6 +275,33 @@ pub struct Order {
     pub seq: i128,
 }
 
+/// A fair mint (`fair[token]`): anyone mints `per_mint` units per lot, up to `mints` lots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fair {
+    pub per_mint: i128,
+    pub mints: i128,
+    pub minted: i128,
+    pub price: i128,
+    pub per_tx: i128,
+    pub per_block: i128,
+    pub per_address: i128,
+    pub start: i128,
+    pub end: i128,
+    /// tokens reserved for the pool that opens when the mint is over (held by custody:<token>)
+    pub pool_tokens: i128,
+    /// share of every paid mint (after the 1 % fee) held for that pool
+    pub pool_bps: i128,
+    /// ART held for the pool so far (part of custody_art)
+    pub pool_art: i128,
+    /// premine held by custody:<token> until `unlock`
+    pub locked: i128,
+    pub unlock: i128,
+    /// the last block that minted, and how many lots it took
+    pub blk: i128,
+    pub blk_n: i128,
+    pub done: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pool {
     pub token: i128,
@@ -293,6 +340,10 @@ pub struct AssetState {
     pub mprops: BTreeMap<String, vaults::Rec>,
     pub locks: BTreeMap<String, vaults::Rec>,
     pub htlcs: BTreeMap<String, vaults::Rec>,
+    /// fair mints (rules v11); left out of `view()` while empty
+    pub fair: BTreeMap<String, Fair>,
+    /// "token:holder" -> lots that address took through token_fair_mint; left out of `view()` while empty
+    pub fmints: BTreeMap<String, i128>,
     /// ART held by auctions (bids), buy orders (locks) and pools (ART side); not part of the UTXO set
     pub custody_art: i128,
 }
@@ -461,6 +512,23 @@ impl AssetState {
                 }
             }
         }
+        if !self.fair.is_empty() {
+            if let Json::Obj(m) = &mut v {
+                m.insert("fair".into(), Json::Obj(self.fair.iter().map(|(k, f)| (k.clone(), Json::obj([
+                    ("per_mint", Json::Int(f.per_mint)), ("mints", Json::Int(f.mints)), ("minted", Json::Int(f.minted)),
+                    ("price", Json::Int(f.price)), ("per_tx", Json::Int(f.per_tx)), ("per_block", Json::Int(f.per_block)),
+                    ("per_address", Json::Int(f.per_address)), ("start", Json::Int(f.start)), ("end", Json::Int(f.end)),
+                    ("pool_tokens", Json::Int(f.pool_tokens)), ("pool_bps", Json::Int(f.pool_bps)),
+                    ("pool_art", Json::Int(f.pool_art)), ("locked", Json::Int(f.locked)), ("unlock", Json::Int(f.unlock)),
+                    ("blk", Json::Int(f.blk)), ("blk_n", Json::Int(f.blk_n)), ("done", Json::Bool(f.done)),
+                ]))).collect()));
+            }
+        }
+        if !self.fmints.is_empty() {
+            if let Json::Obj(m) = &mut v {
+                m.insert("fmints".into(), Json::Obj(self.fmints.iter().map(|(k, x)| (k.clone(), Json::Int(*x))).collect()));
+            }
+        }
         for (name, table) in [("shield", &self.shield), ("spool", &self.spool)] {
             if table.is_empty() {
                 continue;
@@ -623,6 +691,23 @@ impl AssetState {
                 a.pmints.insert(k.clone(), v.as_int().ok_or("snapshot: assets pmints value is not an integer")?);
             }
         }
+        if let Some(fv) = m.get("fair") {
+            for (k, v) in fv.as_obj().ok_or("snapshot: assets fair is not an object")? {
+                let r = rec(v)?;
+                a.fair.insert(k.clone(), Fair {
+                    per_mint: n(r, "per_mint")?, mints: n(r, "mints")?, minted: n(r, "minted")?, price: n(r, "price")?,
+                    per_tx: n(r, "per_tx")?, per_block: n(r, "per_block")?, per_address: n(r, "per_address")?,
+                    start: n(r, "start")?, end: n(r, "end")?, pool_tokens: n(r, "pool_tokens")?, pool_bps: n(r, "pool_bps")?,
+                    pool_art: n(r, "pool_art")?, locked: n(r, "locked")?, unlock: n(r, "unlock")?, blk: n(r, "blk")?,
+                    blk_n: n(r, "blk_n")?, done: b(r, "done")?,
+                });
+            }
+        }
+        if let Some(fv) = m.get("fmints") {
+            for (k, v) in fv.as_obj().ok_or("snapshot: assets fmints is not an object")? {
+                a.fmints.insert(k.clone(), v.as_int().ok_or("snapshot: assets fmints value is not an integer")?);
+            }
+        }
         let meta = obj(m, "meta")?;
         a.custody_art = n(meta, "custody_art")?;
         a.order_seq = n(meta, "order_seq")?;
@@ -648,7 +733,18 @@ impl AssetState {
             + self.pools.values().map(|p| p.art).sum::<i128>()
             + shield::custody_total(self)
             + spool::custody_total(self)
-            + vaults::custody_art(self);
+            + vaults::custody_art(self)
+            + self.fair.values().map(|f| f.pool_art).sum::<i128>();
+        for (tid, f) in &self.fair {
+            let want = f.locked + if f.done { 0 } else { f.pool_tokens };
+            let held = self.bal(tid, &custody_holder(tid));
+            if held != want {
+                errs.push(format!("fair {tid}: custody holds {held} != {want}"));
+            }
+            if !self.tokens.contains_key(tid) {
+                errs.push(format!("fair {tid}: unknown token"));
+            }
+        }
         shield::check_invariants(self, &mut errs);
         spool::check_invariants(self, &mut errs);
         if art != self.custody_art {
@@ -703,6 +799,8 @@ pub struct Tx<'a> {
     pub recent_miners: &'a [String],
     /// `Params.grants_address` ("" = none)
     pub grants: &'a str,
+    /// `Params.fair_mint_activation_height`: first block an `app_fee` is valid in
+    pub fair_height: i128,
 }
 
 pub fn pay(out: &mut Out, tx: &Tx, addr: &str, sat: i128) {
@@ -973,10 +1071,299 @@ fn token_burn(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     let tok = st.tokens.get_mut(&asset).unwrap();
     tok.supply -= amt;
     if !tok.mintable {
-        tok.max_supply = tok.supply; // a fixed-supply token stays fixed (max_supply == supply)
+        tok.max_supply -= amt; // a fixed-supply token stays fixed (a token in a fair mint keeps its unminted lots)
     }
     st.add_bal(&asset, tx.sender, -amt);
     Ok(())
+}
+
+
+// -- fair mint (section 2b) ---------------------------------------------------------------------------------------
+
+const FAIR_KEYS: [&str; 11] = ["name", "symbol", "decimals", "per_mint", "mints", "price", "per_tx", "per_block", "per_address", "start", "end"];
+const FAIR_OPTIONAL: [&str; 5] = ["uri", "premine", "premine_unlock", "pool_tokens", "pool_bps"];
+
+fn create_fair(st: &mut AssetState, tx: &Tx, d: &M) -> R {
+    if !check_keys(d, &FAIR_KEYS, &FAIR_OPTIONAL) {
+        bad!("Invalid token_fair_create payload");
+    }
+    let name = match text(d, "name") {
+        Some(n) if valid_name(n) => n,
+        _ => bad!("Invalid token name"),
+    };
+    let symbol = match text(d, "symbol") {
+        Some(s) if valid_symbol(s) => s,
+        _ => bad!("Invalid token symbol (1-8 characters A-Z, 0-9)"),
+    };
+    if reserved_problem(name, symbol) {
+        bad!("Name or symbol is reserved");
+    }
+    let dec = match int(d, "decimals") {
+        Some(v) if (0..=MAX_TOKEN_DECIMALS).contains(&v) => v,
+        _ => bad!("Invalid decimals"),
+    };
+    let mut nums: BTreeMap<&str, i128> = BTreeMap::new();
+    for k in &FAIR_KEYS[3..] {
+        match int(d, k) {
+            Some(v) => nums.insert(k, v),
+            None => bad!("Fair mint values must be integers"),
+        };
+    }
+    for k in &FAIR_OPTIONAL[1..] {
+        let v = if d.contains_key(*k) {
+            match int(d, k) {
+                Some(v) => v,
+                None => bad!("Fair mint values must be integers"),
+            }
+        } else {
+            0
+        };
+        nums.insert(k, v);
+    }
+    let g = |k: &str| nums[k];
+    let (per_mint, mints, price) = (g("per_mint"), g("mints"), g("price"));
+    let (premine, unlock, pool_tokens, pool_bps) = (g("premine"), g("premine_unlock"), g("pool_tokens"), g("pool_bps"));
+    if !(1..=MAX_TOKEN_SUPPLY).contains(&per_mint) || !(1..=FAIR_MAX_MINTS).contains(&mints) {
+        bad!("Invalid per_mint or mints");
+    }
+    if !(0..=tx.max_supply).contains(&price) {
+        bad!("Invalid price");
+    }
+    if !(1..=FAIR_MAX_PER_TX).contains(&g("per_tx")) {
+        bad!(format!("per_tx must be 1-{FAIR_MAX_PER_TX}"));
+    }
+    if !(1..=FAIR_MAX_PER_BLOCK).contains(&g("per_block")) {
+        bad!(format!("per_block must be 1-{FAIR_MAX_PER_BLOCK}"));
+    }
+    if !(0..=mints).contains(&g("per_address")) {
+        bad!("per_address must be 0 (no limit) to mints");
+    }
+    let (start, end) = (g("start"), g("end"));
+    if start < 0 || !(end == 0 || (end > start && end > tx.block_index)) {
+        bad!("Invalid start / end height");
+    }
+    if premine < 0 || pool_tokens < 0 {
+        bad!("Invalid premine or pool_tokens");
+    }
+    // per_mint <= 10^30 and mints <= 10^7: the product fits i128; the sums are checked
+    let total = match (per_mint * mints).checked_add(premine).and_then(|x| x.checked_add(pool_tokens)) {
+        Some(t) if t <= MAX_TOKEN_SUPPLY => t,
+        _ => bad!("Total supply above the maximum"),
+    };
+    if (premine + pool_tokens) * 10_000 > total * FAIR_MAX_CREATOR_BPS {
+        bad!("premine + pool_tokens is above the creator share");
+    }
+    if !(unlock == 0 || (premine > 0 && unlock > tx.block_index)) {
+        bad!("premine_unlock must be 0 (no lock) or a future height, and needs a premine");
+    }
+    if !(0..=10_000).contains(&pool_bps) {
+        bad!("pool_bps must be 0-10000");
+    }
+    if (pool_tokens > 0) != (pool_bps > 0) || (pool_tokens > 0 && price == 0) {
+        bad!("A pool reserve needs pool_tokens, pool_bps and a price, all above 0");
+    }
+    let uri = if d.contains_key("uri") {
+        match text(d, "uri") {
+            Some(u) if u.is_empty() || valid_uri(u) => u,
+            _ => bad!("Invalid uri"),
+        }
+    } else {
+        ""
+    };
+    if count_where(&st.tokens, |t| t.creator == tx.sender) >= MAX_TOKENS_PER_CREATOR {
+        bad!("Token limit per creator reached");
+    }
+    let tid = next_id(tx);
+    if st.tokens.contains_key(&tid) {
+        bad!("Token id collision");
+    }
+    st.tokens.insert(tid.clone(), Token {
+        creator: tx.sender.to_string(), name: name.to_string(), symbol: symbol.to_string(), decimals: dec,
+        supply: premine + pool_tokens, max_supply: total, mintable: false, uri: uri.to_string(), created: tx.block_index,
+    });
+    let locked = if unlock != 0 { premine } else { 0 };
+    if premine - locked > 0 {
+        st.add_bal(&tid, tx.sender, premine - locked);
+    }
+    if locked + pool_tokens > 0 {
+        st.add_bal(&tid, &custody_holder(&tid), locked + pool_tokens);
+    }
+    st.fair.insert(tid, Fair {
+        per_mint, mints, minted: 0, price, per_tx: g("per_tx"), per_block: g("per_block"), per_address: g("per_address"),
+        start, end, pool_tokens, pool_bps, pool_art: 0, locked, unlock, blk: 0, blk_n: 0, done: false,
+    });
+    Ok(())
+}
+
+fn fair_mint_amount(st: &AssetState, d: &M) -> Option<i128> {
+    let qty = int(d, "qty")?;
+    if !(1..=FAIR_MAX_PER_TX).contains(&qty) {
+        return None;
+    }
+    let f = st.fair.get(text(d, "asset")?)?;
+    Some(f.price * qty) // price <= max supply, qty <= 20: no overflow
+}
+
+/// The mint is over (`assets._fair_finish`): unminted lots leave max_supply, the scaled pool reserve opens the token's
+/// pool with the ART held for it (LP shares to custody:<token>, i.e. locked forever); a reserve too small for a pool is
+/// burned and its ART paid to the creator.
+fn fair_finish(st: &mut AssetState, tx: &Tx, out: &mut Out, tid: &str) {
+    let mut f = st.fair[tid].clone();
+    let mut tok = st.tokens[tid].clone();
+    tok.max_supply -= (f.mints - f.minted) * f.per_mint;
+    let give = f.pool_tokens * f.minted / f.mints;
+    let art = f.pool_art;
+    let shares = sat(&(big(give) * big(art)).sqrt());
+    let pooled = give > 0 && art > 0 && shares > AMM_MINIMUM_LIQUIDITY && !st.pools.contains_key(tid);
+    let holder = custody_holder(tid);
+    if f.pool_tokens > 0 {
+        st.add_bal(tid, &holder, -f.pool_tokens);
+    }
+    let burned = f.pool_tokens - if pooled { give } else { 0 };
+    tok.supply -= burned;
+    tok.max_supply -= burned;
+    if pooled {
+        st.pools.insert(tid.to_string(), Pool { token: give, art, lp_total: shares });
+        st.add_lp(tid, &holder, shares - AMM_MINIMUM_LIQUIDITY);
+    } else if art > 0 {
+        st.add_custody_art(-art);
+        pay(out, tx, &tok.creator, art);
+    }
+    f.pool_art = 0;
+    f.done = true;
+    st.tokens.insert(tid.to_string(), tok);
+    st.fair.insert(tid.to_string(), f);
+}
+
+fn fair_mint(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
+    if !check_keys(d, &["asset", "qty"], &[]) {
+        bad!("Invalid token_fair_mint payload");
+    }
+    let tid = match text(d, "asset") {
+        Some(a) if st.fair.contains_key(a) => a.to_string(),
+        _ => bad!("Fair mint not found"),
+    };
+    let qty = int(d, "qty").unwrap_or(0);
+    let mut f = st.fair[&tid].clone();
+    if f.done {
+        bad!("The fair mint is over");
+    }
+    if tx.block_index < f.start {
+        bad!("The fair mint has not started");
+    }
+    if f.end != 0 && tx.block_index >= f.end {
+        bad!("The fair mint has ended");
+    }
+    if !(1..=f.per_tx).contains(&qty) {
+        bad!(format!("qty must be 1-{}", f.per_tx));
+    }
+    if f.minted + qty > f.mints {
+        bad!("Not enough lots left");
+    }
+    let in_block = if f.blk == tx.block_index { f.blk_n } else { 0 };
+    if in_block + qty > f.per_block {
+        bad!("This block's mint limit for the token is reached");
+    }
+    let mkey = format!("{tid}:{}", tx.sender);
+    let had = st.fmints.get(&mkey).copied().unwrap_or(0);
+    if f.per_address != 0 && had + qty > f.per_address {
+        bad!("Mint limit per address reached");
+    }
+    f.minted += qty;
+    f.blk = tx.block_index;
+    f.blk_n = in_block + qty;
+    let paid = f.price * qty;
+    let fee = paid * FAIR_FEE_BPS / 10_000;
+    let to_pool = (paid - fee) * f.pool_bps / 10_000;
+    f.pool_art += to_pool;
+    let sold_out = f.minted == f.mints;
+    let units = qty * f.per_mint;
+    st.fair.insert(tid.clone(), f);
+    st.fmints.insert(mkey, had + qty);
+    let creator = {
+        let tok = st.tokens.get_mut(&tid).unwrap();
+        tok.supply += units;
+        tok.creator.clone()
+    };
+    st.add_bal(&tid, tx.sender, units);
+    pool_fee(out, fee);
+    if to_pool > 0 {
+        st.add_custody_art(to_pool);
+    }
+    pay(out, tx, &creator, paid - fee - to_pool);
+    if sold_out {
+        fair_finish(st, tx, out, &tid);
+    }
+    Ok(())
+}
+
+fn fair_close(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
+    if !check_keys(d, &["asset"], &[]) {
+        bad!("Invalid token_fair_close payload");
+    }
+    let tid = match text(d, "asset") {
+        Some(a) if st.fair.contains_key(a) => a.to_string(),
+        _ => bad!("Fair mint not found"),
+    };
+    let f = &st.fair[&tid];
+    if f.done {
+        bad!("The fair mint is already over");
+    }
+    if f.end == 0 || tx.block_index < f.end {
+        bad!("The fair mint has not ended");
+    }
+    fair_finish(st, tx, out, &tid);
+    Ok(())
+}
+
+fn fair_unlock(st: &mut AssetState, tx: &Tx, d: &M) -> R {
+    if !check_keys(d, &["asset"], &[]) {
+        bad!("Invalid token_fair_unlock payload");
+    }
+    let tid = match text(d, "asset") {
+        Some(a) if st.fair.contains_key(a) => a.to_string(),
+        _ => bad!("Fair mint not found"),
+    };
+    if st.tokens[&tid].creator != tx.sender {
+        bad!("Only the creator can unlock the premine");
+    }
+    let f = st.fair[&tid].clone();
+    if f.locked == 0 {
+        bad!("No locked premine");
+    }
+    if tx.block_index < f.unlock {
+        bad!("The premine is still locked");
+    }
+    st.add_bal(&tid, &custody_holder(&tid), -f.locked);
+    st.add_bal(&tid, tx.sender, f.locked);
+    st.fair.get_mut(&tid).unwrap().locked = 0;
+    Ok(())
+}
+
+// -- app fee: an optional payment to the app that built the action ---------------------------------------------
+
+/// (fee, recipient) of the memo's `app_fee` (`assets.split_app_fee`): Ok(None) = none, Err = present but not allowed.
+fn app_fee(t: &str, d: &M) -> Result<Option<(i128, String)>, ()> {
+    let af = match d.get("app_fee") {
+        None => return Ok(None),
+        Some(v) => v,
+    };
+    let o = match af.as_obj() {
+        Some(o) if APP_FEE_TYPES.contains(&t) && o.len() == 2 && o.contains_key("to") && o.contains_key("amount") => o,
+        _ => return Err(()),
+    };
+    let to = o.get("to").and_then(|v| v.as_str());
+    let amount = o.get("amount").and_then(|v| v.as_int());
+    match (to, amount) {
+        (Some(to), Some(a)) if valid_holder(Some(to)) && (1..=APP_FEE_MAX).contains(&a) => Ok(Some((a, to.to_string()))),
+        _ => Err(()),
+    }
+}
+
+fn without_app_fee(d: &M) -> M {
+    let mut rest = d.clone();
+    rest.remove("app_fee");
+    rest
 }
 
 // -- collection / item actions ---------------------------------------------------------------------------------
@@ -1371,7 +1758,7 @@ fn public_mint(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     }
     st.collections.get_mut(&cid).unwrap().minted = minted;
     st.pmints.insert(mkey, had + qty);
-    pay(out, tx, &col.creator, tx.amount); // all of it to the creator (no protocol fee)
+    pay(out, tx, &col.creator, sale.price * qty); // all of it to the creator (no protocol fee)
     Ok(())
 }
 
@@ -1425,11 +1812,21 @@ fn item_burn(st: &mut AssetState, tx: &Tx, d: &M) -> R {
 /// Artoshi that asset action `t` must carry (`assets.required_amount`). `None` = payload invalid.
 pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>) -> Option<i128> {
     let d = d?;
+    let fee = match app_fee(t, d) {
+        Ok(f) => f.map_or(0, |(a, _)| a),
+        Err(()) => return None,
+    };
+    let rest = without_app_fee(d);
+    base_amount(st, max_supply, t, &rest).map(|b| b + fee)
+}
+
+fn base_amount(st: &AssetState, max_supply: i128, t: &str, d: &M) -> Option<i128> {
     Some(match t {
         "token_create" => TOKEN_CREATE_FEE,
         "collection_create" => COLLECTION_CREATE_FEE,
         "item_mint" | "item_mint_batch" => ITEM_MINT_FEE,
         "public_mint" => return public_mint_amount(st, d),
+        "token_fair_mint" => return fair_mint_amount(st, d),
         "name_register" | "name_renew" => return names::name_amount(d),
         t if vaults::TYPES.contains(&t) => return vaults::vault_amount(t, d, max_supply),
         "shield_deposit" => return shield::deposit_amount(d),
@@ -1446,6 +1843,22 @@ pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>
 /// Validate and apply one asset action. `Err` leaves no promise about partial changes: the caller discards the
 /// scratch ledger (a block with one invalid transaction is invalid as a whole).
 pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
+    let fee = match app_fee(t, d) {
+        Ok(f) => f,
+        Err(()) => bad!("Invalid app_fee"),
+    };
+    if fee.is_some() && tx.block_index < tx.fair_height {
+        bad!(format!("app_fee is not active before block {}", tx.fair_height));
+    }
+    let rest = without_app_fee(d);
+    apply_action(st, tx, t, &rest, out)?;
+    if let Some((amount, to)) = fee {
+        pay(out, tx, &to, amount);
+    }
+    Ok(())
+}
+
+fn apply_action(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
     match t {
         "shield_deposit" => shield::shield_deposit(st, tx, d),
         "shield_withdraw" => shield::shield_withdraw(st, tx, d, out),
@@ -1483,6 +1896,10 @@ pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
         "name_renew" => names::name_renew(st, tx, d, out),
         "name_transfer" => names::name_transfer(st, tx, d),
         "name_set_primary" => names::name_set_primary(st, tx, d),
+        "token_fair_create" => create_fair(st, tx, d),
+        "token_fair_mint" => fair_mint(st, tx, d, out),
+        "token_fair_close" => fair_close(st, tx, d, out),
+        "token_fair_unlock" => fair_unlock(st, tx, d),
         _ => bad!(format!("Unknown action {t:?}")),
     }
 }

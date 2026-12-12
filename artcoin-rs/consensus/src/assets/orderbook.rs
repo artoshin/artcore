@@ -138,7 +138,7 @@ pub fn order_place(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
         st.add_bal(&asset, tx.sender, -qty);
         st.add_bal(&asset, &custody_holder(&oid), qty);
     } else {
-        locked = tx.amount;
+        locked = place_amount(st, d).unwrap_or(0); // tx.amount minus any app fee
         st.add_custody_art(locked);
     }
 

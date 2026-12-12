@@ -36,6 +36,9 @@ pub fn pool_create(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     if st.pools.contains_key(&asset) {
         bad!("A pool for this token already exists");
     }
+    if st.fair.get(&asset).map_or(false, |f| f.pool_tokens > 0 && !f.done) {
+        bad!("This token's pool opens when its fair mint ends");
+    }
     let tokens = match amt(int(d, "token_amount")) {
         Some(t) => t,
         None => bad!("Invalid token_amount"),

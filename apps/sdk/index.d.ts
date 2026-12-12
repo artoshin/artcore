@@ -91,6 +91,12 @@ export const MAX_BATCH_ITEMS: number;
 export const MAX_FILLS_PER_ORDER: number;
 export const MIN_TX_AMOUNT: number;
 export const SUPPORTED_TX_TYPES: string[];
+/** Actions that may carry an app fee (rules v11). */
+export const APP_FEE_TYPES: string[];
+/** Most an app fee may be, in artoshi (1,000 ART). */
+export const APP_FEE_MAX: number;
+/** Adds an app fee: `amount` artoshi to `to`, paid in the same transaction. */
+export function withAppFee(action: Action, fee: { to: string; amount: Int }): Action;
 export function artNamePrice(name: string, years?: number): number;
 export function bareName(name: string): string;
 
@@ -116,6 +122,12 @@ export interface Actions {
   nameRenew(name: string, years?: number): Action;
   nameTransfer(name: string, to: string): Action;
   nameSetPrimary(name: string): Action;
+  fairCreate(o: { name: string; symbol: string; decimals?: number; per_mint: Int; mints: Int; price?: Int; per_tx?: number;
+    per_block?: number; per_address?: Int; start?: number; end?: number; uri?: string; premine?: Int; premine_unlock?: number;
+    pool_tokens?: Int; pool_bps?: number }): Action;
+  fairMint(o: { asset: string; qty?: number; price?: Int }): Action;
+  fairClose(asset: string): Action;
+  fairUnlock(asset: string): Action;
   tokenCreate(o: { name: string; symbol: string; decimals: number; supply: Int; mintable?: boolean; max_supply?: Int; uri?: string }): Action;
   tokenTransfer(asset: string, to: string, amount: Int): Action;
   tokenMint(asset: string, to: string, amount: Int): Action;
@@ -187,6 +199,8 @@ export class ArtcoinClient {
   transaction(hash: string): Promise<any | null>;
   assetsOf(address: string): Promise<any>;
   token(id: string): Promise<any>;
+  fair(id: string): Promise<any>;
+  fairs(o?: { status?: 'live' | 'not started' | 'ended' | 'done' | 'all'; sort?: 'progress' | 'newest' | 'minters'; limit?: number; offset?: number }): Promise<any>;
   collection(id: string): Promise<any>;
   item(collection: string, n: number): Promise<any>;
   listing(id: string): Promise<any>;

@@ -11,7 +11,7 @@ use artcoin_primitives::json;
 pub const ZERO_ADDR: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Actions a user signs (everything except `transfer` is applied by the state machine).
-pub const ACTION_TYPES: [&str; 58] = [
+pub const ACTION_TYPES: [&str; 62] = [
     "nft_transfer",
     "nft_merge",
     "validator_register",
@@ -71,6 +71,10 @@ pub const ACTION_TYPES: [&str; 58] = [
     "htlc_claim",
     "htlc_refund",
     "art_multisend",
+    "token_fair_create",
+    "token_fair_mint",
+    "token_fair_close",
+    "token_fair_unlock",
 ];
 
 pub fn is_fee_type(t: &str) -> bool {

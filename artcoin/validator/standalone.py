@@ -98,7 +98,26 @@ def get_requirements(node):
              "burn_art": VALIDATOR_BURN, "era": None}, False)
 
 def load_wallet(path):
-    with open(path) as f: return json.load(f)
+    """A wallet file as a dict with address, public_key_hex and private_key_hex. An encrypted file (what
+    `cli.py wallet` writes by default) is opened with ARTCOIN_PASSPHRASE, or the passphrase is asked for."""
+    with open(path) as f: data = json.load(f)
+    if not data.get("encrypted"):
+        return data
+    try:
+        from artcoin.wallet.wallet import Wallet
+    except ImportError:
+        raise SystemExit("this wallet file is encrypted: run from the artcoin folder (python -m ...), or use a "
+                         "plaintext wallet file")
+    pw = os.environ.get("ARTCOIN_PASSPHRASE", "")
+    if not pw:
+        import getpass
+        pw = getpass.getpass(f"Passphrase for {os.path.basename(path)}: ")
+    try:
+        w = Wallet.load(path, pw)
+    except Exception:
+        raise SystemExit("could not open the wallet: wrong passphrase?")
+    return {"address": w.address, "public_key_hex": w.public_key_hex, "private_key_hex": w.private_key_hex,
+            "label": data.get("label", "")}
 
 def short(s, n=16): return s[:n]+"..." if s and len(s)>n else s
 

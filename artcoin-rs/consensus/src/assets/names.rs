@@ -69,7 +69,7 @@ pub fn name_register(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     }
     let expires = tx.block_index + years(d).unwrap() * ARTNAME_YEAR_BLOCKS;
     st.names.insert(name, Name { owner: tx.sender.to_string(), expires, created: tx.block_index });
-    split_fee(tx, out, tx.amount);
+    split_fee(tx, out, name_amount(d).unwrap_or(0)); // without any app fee
     Ok(())
 }
 
@@ -90,7 +90,7 @@ pub fn name_renew(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
         bad!("A name can be paid at most ARTNAME_MAX_YEARS years ahead");
     }
     st.names.get_mut(&name).unwrap().expires = expires;
-    split_fee(tx, out, tx.amount);
+    split_fee(tx, out, name_amount(d).unwrap_or(0)); // without any app fee
     Ok(())
 }
 

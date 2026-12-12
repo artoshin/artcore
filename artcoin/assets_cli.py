@@ -23,6 +23,7 @@ item-mint, item-transfer, item-burn, list-item, list-token, listing-cancel, buy,
 auction-cancel, list-nft, auction-nft, name-register, name-renew, name-transfer, name-primary, list-name, auction-name,
 order, msig-create, msig-deposit, msig-propose, msig-approve, msig-cancel, lock-create, lock-claim, htlc-secret,
 htlc-create, htlc-claim, htlc-refund, multisend-art, order-cancel, pool-create, pool-add, pool-remove, swap, sale-open, sale-close, public-mint,
+fair-create, fair-mint, fair-close, fair-unlock (and the reads fairs, fair),
 mint-batch, transfer-batch, multisend.
 """
 import argparse
@@ -35,7 +36,7 @@ ARTOSHI = 100_000_000
 # actions that create a record whose id is the first 16 hex characters of the transaction hash (docs/21-assets.md)
 NEW_RECORD = {"token_create": "token", "collection_create": "collection", "listing_create": "listing",
               "auction_create": "auction", "order_place": "order", "msig_create": "multisig",
-              "msig_propose": "proposal", "lock_create": "lock", "htlc_create": "htlc"}
+              "msig_propose": "proposal", "lock_create": "lock", "htlc_create": "htlc", "token_fair_create": "token"}
 
 
 def _api():
@@ -108,6 +109,9 @@ class Client:
     def tx(self, tx_type, payload, amount=0):
         if self.w is None:
             raise SystemExit("this command needs --wallet")
+        fee = getattr(self, "app_fee", None)
+        if fee:
+            payload, amount = dict(payload, app_fee=fee), int(amount) + fee["amount"]
         memo = json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
         info = self.s.api(self.node, f"/address/{self.w['address']}")
         if not info or "nonce" not in info:
@@ -199,6 +203,8 @@ def build_parser():
     p.add_argument("--wallet", default=os.environ.get("ARTCOIN_WALLET", ""))
     p.add_argument("--wait", action="store_true", help="after sending, wait until a block confirms the transaction")
     p.add_argument("--wait-timeout", type=int, default=1800, help="seconds --wait waits at most (default 1800)")
+    p.add_argument("--app-fee", nargs=2, metavar=("ADDRESS", "ART"), default=None,
+                   help="add an app fee (rules v11): pay ART to ADDRESS in the same transaction")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def cmd(name, *args, **flags):
@@ -335,6 +341,27 @@ def build_parser():
     cmd("transfer-batch", "file")
     ms = cmd("multisend", "asset", "file")
     ms.add_argument("--units", action="store_true")
+    # fair mint (rules v11)
+    cmd("fairs", status={"default": "live", "help": "live, not started, ended, done or all"},
+        sort={"default": "progress", "help": "progress, newest or minters"}, limit={"type": int, "default": 50})
+    cmd("fair", "asset")
+    fc = cmd("fair-create", "name", "symbol", "per_mint", "mints")
+    fc.add_argument("--decimals", type=int, default=0)
+    fc.add_argument("--price", default="0", help="ART per lot (default 0: a free mint)")
+    fc.add_argument("--per-tx", type=int, default=1, help="most lots one fair-mint may take (1-20)")
+    fc.add_argument("--per-block", type=int, default=10, help="most lots all mints in one block may take (1-1000)")
+    fc.add_argument("--per-address", type=int, default=0, help="most lots one address may mint (0: no limit)")
+    fc.add_argument("--start", type=int, default=0, help="first block of the mint")
+    fc.add_argument("--end", type=int, default=0, help="block at which the mint ends (0: until sold out)")
+    fc.add_argument("--uri", default="")
+    fc.add_argument("--premine", default="0", help="whole tokens to the creator (with the pool reserve at most 50%%)")
+    fc.add_argument("--premine-unlock", type=int, default=0, help="lock the premine until this block")
+    fc.add_argument("--pool-tokens", default="0", help="whole tokens reserved for a pool with locked liquidity")
+    fc.add_argument("--pool-bps", type=int, default=0, help="share of every paid mint held for that pool (basis points)")
+    fc.add_argument("--units", action="store_true", help="per_mint, premine and pool tokens are base units")
+    cmd("fair-mint", "asset", "qty")
+    cmd("fair-close", "asset")
+    cmd("fair-unlock", "asset")
     return p
 
 
@@ -365,6 +392,8 @@ def send_batches(c, tx_type, entries, make, max_items, amount=None):
 
 def run(a) -> int:
     c = Client(a.node, a.wallet, a.wait_timeout if a.wait else 0)
+    if getattr(a, "app_fee", None):
+        c.app_fee = {"to": a.app_fee[0], "amount": parse_art(a.app_fee[1])}
     n = a.cmd
     # ---- reads
     if n == "info":
@@ -625,6 +654,36 @@ def run(a) -> int:
                 raise SystemExit("error: the proofs file was made for a different allowlist")
             p["proof"] = proofs["proofs"][me]
         return c.tx("public_mint", p, col["sale"]["price"] * qty)
+    elif n == "fairs":
+        r = c.get(f"/fairs?status={a.status.replace(' ', '%20')}&sort={a.sort}&limit={a.limit}")
+        for f in r["fairs"]:
+            x = f["fair"]
+            print(f"{f['id']}  {f['symbol']:<8} {x['status']:<11} {x['progress_bps'] / 100:6.2f}%  "
+                  f"{x['minted']}/{x['mints']} lots  {x['minters']} minters  price {fmt_units(x['price'], 8)} ART  {f['name']}")
+        print(f"{r['total']} fair mints")
+        return 0
+    elif n == "fair":
+        print(json.dumps(c.get(f"/fair/{a.asset}"), indent=2))
+        return 0
+    elif n == "fair-create":
+        u = lambda v: parse_units(v, a.decimals, a.units)
+        p = {"name": a.name, "symbol": a.symbol, "decimals": a.decimals, "per_mint": u(a.per_mint), "mints": int(a.mints),
+             "price": parse_art(a.price), "per_tx": a.per_tx, "per_block": a.per_block, "per_address": a.per_address,
+             "start": a.start, "end": a.end}
+        for k, v in (("uri", a.uri), ("premine", u(a.premine)), ("premine_unlock", a.premine_unlock),
+                     ("pool_tokens", u(a.pool_tokens)), ("pool_bps", a.pool_bps)):
+            if v:
+                p[k] = v
+        return c.tx("token_fair_create", p)
+    elif n == "fair-mint":
+        f = c.get(f"/fair/{a.asset}")["fair"]
+        if f["status"] != "live":
+            raise SystemExit(f"error: this fair mint is {f['status']}")
+        return c.tx("token_fair_mint", {"asset": a.asset, "qty": int(a.qty)}, f["price"] * int(a.qty))
+    elif n == "fair-close":
+        return c.tx("token_fair_close", {"asset": a.asset})
+    elif n == "fair-unlock":
+        return c.tx("token_fair_unlock", {"asset": a.asset})
     elif n == "mint-batch":
         lim = int(c.params.get("MAX_BATCH_ITEMS", 100))
 

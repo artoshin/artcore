@@ -14,7 +14,8 @@ const TX_TYPES = new Set(['transfer', 'art_multisend', 'nft_transfer', 'nft_merg
   'item_burn', 'collection_sale', 'public_mint', 'listing_create', 'listing_cancel', 'listing_buy', 'auction_create',
   'auction_bid', 'auction_settle', 'auction_cancel', 'order_place', 'order_cancel', 'pool_create', 'pool_add',
   'pool_remove', 'pool_swap', 'msig_create', 'msig_deposit', 'msig_propose', 'msig_approve', 'msig_cancel',
-  'lock_create', 'lock_claim', 'htlc_create', 'htlc_claim', 'htlc_refund']);
+  'lock_create', 'lock_claim', 'htlc_create', 'htlc_claim', 'htlc_refund',
+  'token_fair_create', 'token_fair_mint', 'token_fair_close', 'token_fair_unlock']);
 const TITLES = {
   transfer: 'Send ART', art_multisend: 'Send ART to several addresses', nft_transfer: 'Send an ArtNFT', nft_merge: 'Merge ArtNFTs',
   validator_register: 'Register as a validator', validator_set_name: 'Rename validator', validator_exit: 'Exit as a validator',
@@ -32,6 +33,8 @@ const TITLES = {
   msig_approve: 'Approve a multisig payment', msig_cancel: 'Cancel a multisig proposal', lock_create: 'Create a vesting lock',
   lock_claim: 'Claim from a vesting lock', htlc_create: 'Create a hash-locked payment', htlc_claim: 'Claim a hash-locked payment',
   htlc_refund: 'Refund a hash-locked payment',
+  token_fair_create: 'Launch a fair-mint token', token_fair_mint: 'Mint from a fair launch',
+  token_fair_close: 'Close an ended fair mint', token_fair_unlock: 'Unlock your premine',
 };
 
 const id = new URLSearchParams(location.search).get('id');
@@ -116,6 +119,10 @@ function showTx(tx) {
   if (d && !Array.isArray(d)) {
     const artKeys = ART_FIELDS[tx.tx_type] || [];
     for (const [k, v] of Object.entries(d)) {
+      if (k === 'app_fee' && v && typeof v === 'object') {          // rules v11: a payment to the app, in this transaction
+        row('App fee', '₳' + fmtArt(v.amount) + ' → ' + short(v.to));
+        continue;
+      }
       const label = (FIELD_LABELS[tx.tx_type] || {})[k] || k;
       if (artKeys.includes(k) && Number.isSafeInteger(v) && !(d.asset && k === 'amount')) row(label, '₳' + fmtArt(v), k === 'amount');
       else if (k === 'validator' && typeof v === 'string') { row(label, short(v)); validatorName(v); }
@@ -131,6 +138,8 @@ function showTx(tx) {
   if (tx.memo) { $('q-raw').classList.remove('hidden'); $('q-raw-text').textContent = tx.memo; }
   const warns = [];
   if (tx.fee > 10 * calcMinFee(tx.memo)) warns.push('The site set a fee more than 10 times the minimum.');
+  if (d && d.app_fee && d.app_fee.amount > tx.amount / 2)
+    warns.push('More than half of what you pay is an app fee to the site, not the action itself.');
   if (tx.tx_type === 'validator_exit') warns.push('Exiting starts the unbonding of your validator stake.');
   if (tx.tx_type === 'name_transfer' || tx.tx_type === 'nft_transfer' || tx.tx_type.endsWith('_transfer_batch'))
     warns.push('Check the recipient: transfers cannot be undone.');

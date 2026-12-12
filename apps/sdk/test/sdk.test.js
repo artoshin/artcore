@@ -161,3 +161,22 @@ test('client.send builds, signs and posts with the next nonce', async () => {
   assert.deepEqual(posted.slice(1).map((p) => p.nonce), [7, 8, 9]);
   assert.equal(many.length, 3);
 });
+
+
+test('fair mint builders and app fees', async () => {
+  const { actions, withAppFee, ZERO_ADDRESS, Wallet } = await import('../src/index.js');
+  const app = Wallet.generate().wallet.address;
+  const c = actions.fairCreate({ name: 'Fair', symbol: 'FAIR', per_mint: 1000, mints: 10, price: 5 });
+  assert.equal(c.tx_type, 'token_fair_create');
+  assert.equal(c.amount, 0);
+  assert.equal(c.recipient, ZERO_ADDRESS);
+  assert.deepEqual(Object.keys(JSON.parse(c.memo)), ['decimals', 'end', 'mints', 'name', 'per_address', 'per_block', 'per_mint', 'per_tx', 'price', 'start', 'symbol']);
+  const m = actions.fairMint({ asset: 'aa', qty: 3, price: 5 });
+  assert.equal(m.amount, 15);
+  const f = withAppFee(m, { to: app, amount: 100 });
+  assert.equal(f.amount, 115);
+  assert.deepEqual(JSON.parse(f.memo).app_fee, { to: app, amount: 100 });
+  assert.throws(() => withAppFee(actions.tokenTransfer('aa', app, 1), { to: app, amount: 1 }), /cannot carry an app fee/);
+  assert.throws(() => withAppFee(m, { to: app, amount: 0 }), /1 artoshi/);
+  assert.throws(() => withAppFee(m, { to: 'nope', amount: 1 }), /Invalid/);
+});

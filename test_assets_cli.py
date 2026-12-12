@@ -156,3 +156,40 @@ def test_tokens_sorting_and_market_facts(srv):
     assert d["tokens"][0]["id"] == slv
     assert requests.get(f"{url}/tokens?sort=volume").status_code == 400
     assert requests.get(f"{url}/tokens").json()["sort"] == "newest"
+
+
+def test_encrypted_wallet_file(srv, tmp_path, monkeypatch):
+    """`cli.py wallet` encrypts by default; the assets CLI opens such a file with ARTCOIN_PASSPHRASE."""
+    e, url, w = srv
+    enc = str(tmp_path / "enc.json")
+    e.alice.save(enc, "correct horse")
+    monkeypatch.setenv("ARTCOIN_PASSPHRASE", "correct horse")
+    assert run(url, enc, "token-create", "Locked", "LCK", "--supply", "10")[0] == 0
+    e.step([])
+    assert any(t["symbol"] == "LCK" for t in e.bc.assets.t["tokens"].values())
+    monkeypatch.setenv("ARTCOIN_PASSPHRASE", "wrong")
+    with pytest.raises(SystemExit, match="wrong passphrase"):
+        run(url, enc, "token-create", "Locked2", "LC2", "--supply", "10")
+
+
+def test_fair_mint_commands_and_app_fee(srv):
+    import requests
+    e, url, w = srv
+    code, text = run(url, w["alice"], "fair-create", "Fair", "FAIR", "1000", "4", "--price", "1", "--per-tx", "2",
+                     "--pool-tokens", "1000", "--pool-bps", "5000", "--premine", "500")
+    assert code == 0 and "token id:" in text
+    e.step([])
+    tid = text.split("token id: ")[1].split()[0]
+    code, text = run(url, "", "fairs")
+    assert code == 0 and "FAIR" in text and "0/4 lots" in text
+    app = e.carol.address
+    before = e.bc.get_balance(app)
+    for _ in range(2):
+        assert run(url, w["bob"], "--app-fee", app, "0.5", "fair-mint", tid, "2")[0] == 0
+        e.step([])
+    assert e.bc.get_balance(app) - before == 10 ** 8
+    f = requests.get(f"{url}/fair/{tid}").json()
+    assert f["fair"]["status"] == "done" and f["pool"]["token"] == "1000" and f["fair"]["minters"] == 1
+    assert requests.get(f"{url}/fair/{tid}/minted/{e.bob.address}").json()["minted"] == 4
+    with pytest.raises(SystemExit, match="fair mint is done"):
+        run(url, w["bob"], "fair-mint", tid, "1")

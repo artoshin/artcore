@@ -29,6 +29,7 @@ ASSET_ACTION_TYPES = SHIELD_ACTION_TYPES + SPOOL_ACTION_TYPES + (
     "name_register", "name_renew", "name_transfer", "name_set_primary",
     "msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel",
     "lock_create", "lock_claim", "htlc_create", "htlc_claim", "htlc_refund", "art_multisend",
+    "token_fair_create", "token_fair_mint", "token_fair_close", "token_fair_unlock",
 )
 # batch actions may carry a longer memo (C.MAX_BATCH_MEMO instead of actions.MAX_ACTION_MEMO)
 BATCH_ACTION_TYPES = ("item_mint_batch", "item_transfer_batch", "token_multisend", "art_multisend")

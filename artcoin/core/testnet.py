@@ -64,6 +64,7 @@ class TestnetConfig:
         _c.ASSETS_ACTIVATION_HEIGHT = 1_100      # (mainnet 52,500)
         _c.ARTNAMES_ACTIVATION_HEIGHT = 330      # (mainnet 3,282)
         _c.ARTNFT_TRANSFER_HEIGHT = 660          # (mainnet 6,562)
+        _c.FAIR_MINT_ACTIVATION_HEIGHT = 20_000  # fair mint + app_fee (mainnet 52,500 with the assets)
         # testnet Community Grants address (the testnet operator's third wallet)
         _c.GRANTS_ADDRESS = "ART121fe1a36241f6308331ac8d621c924adad74343e503b3842411871d2f5a3b8fb300245c2"
         _c.SHIELD_ACTIVATION_HEIGHT = 1000    # earliest height (mainnet: 210,000); the pool is switched on by a governance vote

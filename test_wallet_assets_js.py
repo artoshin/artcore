@@ -177,6 +177,8 @@ def test_every_wallet_action_is_built_by_javascript_and_accepted_by_consensus(li
     # vaults and ART multisend (rules v9) are built by the asset command line and the pool, not the wallet (yet)
     name_types |= {"msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel", "lock_create",
                    "lock_claim", "htlc_create", "htlc_claim", "htlc_refund", "art_multisend"}
+    # fair mints (rules v11) are built by apps through the SDK and by the asset command line, not the web wallet
+    name_types |= {"token_fair_create", "token_fair_mint", "token_fair_close", "token_fair_unlock"}
     missing = set(ASSET_ACTION_TYPES) - set(SHIELD_ACTION_TYPES) - set(SPOOL_ACTION_TYPES) - name_types - set(seen)
     assert not missing, missing
 

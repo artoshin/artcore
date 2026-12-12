@@ -76,6 +76,8 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                          r"/token/*":      {"origins": "*"},
                          r"/collections":  {"origins": "*"},
                          r"/collection/*": {"origins": "*"},
+                         r"/fairs":        {"origins": "*"},
+                         r"/fair/*":       {"origins": "*"},
                          r"/item/*":       {"origins": "*"},
                          r"/market/*":     {"origins": "*"},
                          r"/amm/*":        {"origins": "*"},

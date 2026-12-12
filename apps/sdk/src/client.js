@@ -78,6 +78,12 @@ export class ArtcoinClient {
   assetsOf(address) { return this.get('/assets/address/' + address); }
   token(id) { return this.get('/token/' + id); }
   collection(id) { return this.get('/collection/' + id); }
+  /** A fair mint: the token plus `fair` {status, price, per_mint, remaining, progress_bps, minters, ...}. */
+  fair(id) { return this.get('/fair/' + id); }
+  /** Fair mints: status live | not started | ended | done | all; sort progress | newest | minters. */
+  fairs({ status = 'live', sort = 'progress', limit = 50, offset = 0 } = {}) {
+    return this.get(`/fairs?status=${encodeURIComponent(status)}&sort=${sort}&limit=${limit}&offset=${offset}`);
+  }
   item(collection, n) { return this.get(`/item/${collection}/${n}`); }
   listing(id) { return this.get('/market/listing/' + id); }
   pool(asset) { return this.get('/amm/pool/' + asset); }
@@ -145,6 +151,11 @@ export class ArtcoinClient {
         if (!c.sale || c.sale_status !== 'live') throw new Error(`This collection's sale is ${c.sale_status || 'not open'}`);
         const sale = c.sale;
         return actions.publicMint({ collection, qty, proof, price: sale.price });
+      },
+      async fairMint({ asset, qty = 1 }) {
+        const f = (await self.fair(asset)).fair;
+        if (f.status !== 'live') throw new Error(`This fair mint is ${f.status}`);
+        return actions.fairMint({ asset, qty, price: f.price });
       },
       async orderPlace(order) {
         if (order.side !== 'buy') return actions.orderPlace(order);

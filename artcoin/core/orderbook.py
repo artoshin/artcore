@@ -131,7 +131,7 @@ def order_place(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         st.add_bal(asset, custody_holder(oid), qty, u)
         locked = 0
     else:
-        locked = tx.amount
+        locked = place_amount(bc, d)               # tx.amount minus any app fee
         st.add_meta("custody_art", locked, u)
 
     # ---- execute the fills

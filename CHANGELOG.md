@@ -30,6 +30,21 @@ Apps for developers (no consensus change):
   - **Total value** at the top, in ART or USD (tap to switch). USD needs a price source, set in Settings; ART has no
     market price yet, so none is built in.
   - The approval window for websites shows stake and unstake amounts in ART and the validator's name.
+- **Fair mint and app fees (rules v11, consensus change).** Active on testnet from block 20,000 and on mainnet with the
+  other assets (block 52,500); nodes refuse peers of the old rules, so every node must update.
+  - `token_fair_create` / `token_fair_mint` / `token_fair_close` / `token_fair_unlock`: a token that anyone mints in
+    fixed lots, like an inscription token. Free or paid (the creator is paid, 1 % to the validator pool); limits per
+    transaction, per block (spreads a mint over blocks against bots) and per address; an optional premine (with the pool
+    reserve at most 50 % of the supply) that can be locked until a height; an optional pool reserve that opens an AMM
+    pool with locked liquidity when the mint ends.
+  - `app_fee`: apps (launchpads, marketplaces, bots, wallets) can take a fee on the actions they build, paid by the user
+    in the same transaction: deploys, mints, listings, purchases, bids, orders, swaps, pools and ArtNames.
+  - REST `GET /fairs`, `GET /fair/<id>`, `GET /fair/<id>/minted/<addr>`; SDK `actions.fairCreate / fairMint / fairClose /
+    fairUnlock`, `withAppFee`, `client.fair / fairs`; CLI `fair-create`, `fair-mint`, `fair-close`, `fair-unlock`, `fairs`,
+    `fair` and `--app-fee`. Wallet extension 0.5.1 shows fair-mint actions and app fees in its approval window.
+  - Python and Rust cores agree on a new golden chain (29 blocks, 22 refused variants). Guide: `docs/developers/fair-mint.md`.
+- **The assets CLI and the validator CLI open encrypted wallet files** (what `cli.py wallet` writes by default):
+  the passphrase comes from `ARTCOIN_PASSPHRASE` or is asked for. Before, they stopped with `KeyError: private_key_hex`.
 - **Tokens by holders, liquidity and market cap.** `GET /tokens?sort=holders|liquidity|market_cap|newest`; every
   token now carries its holder count, pool liquidity, pool price, market cap (only when the pool holds at least
   100 ART) and how many other tokens share its symbol. The default order is unchanged.

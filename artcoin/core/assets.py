@@ -22,6 +22,9 @@ State (class AssetState) is a set of flat tables, every value a JSON primitive o
     names        name                -> {owner, expires, created}  (ArtNames, rules v8: names.py)
     primary      address             -> name it shows as
     msigs / mprops / locks / htlcs   vaults (rules v9: vaults.py)
+    fair         token id            -> fair mint of that token (token_fair_create): lot size, lots, price, limits,
+                                        pool reserve, ART held for the pool, premine lock, progress   (section 2b)
+    fmints       "token:holder"      -> lots that address took through token_fair_mint
     meta         {order_seq, custody_art}
 
 Custody: an item or token lot that is locked by a listing / auction / order is moved to the pseudo-holder
@@ -41,6 +44,7 @@ Undo: every mutation goes through put()/drop(), which remember the first prior v
 ctx["assets"]; AssetState.rollback() restores them (the same key-level copy-on-write idea as the NFT undo).
 """
 import copy
+from math import isqrt
 import hashlib
 import re
 from typing import Optional
@@ -50,7 +54,7 @@ from . import constants as C
 CUSTODY_PREFIX = "custody:"
 MISSING = object()
 TABLES = ("tokens", "bal", "collections", "items", "listings", "auctions", "orders", "pools", "lp", "meta", "shield", "spool",
-          "pmints", "names", "primary", "msigs", "mprops", "locks", "htlcs")
+          "pmints", "names", "primary", "msigs", "mprops", "locks", "htlcs", "fair", "fmints")
 
 # Words that nobody may use as a token / collection symbol or name (compared after fold()).
 RESERVED = frozenset({
@@ -151,7 +155,7 @@ class AssetState:
     # -- (de)serialisation: the consensus view is exactly the table contents
     def view(self) -> dict:
         v = copy.deepcopy(self.t)
-        for name in ("shield", "spool", "pmints", "names", "primary", "msigs", "mprops", "locks", "htlcs"):   # keeps the state hash of a chain that never used them unchanged
+        for name in ("shield", "spool", "pmints", "names", "primary", "msigs", "mprops", "locks", "htlcs", "fair", "fmints"):   # keeps the state hash of a chain that never used them unchanged
             if not v[name]:
                 del v[name]
         return v
@@ -200,6 +204,13 @@ def check_invariants(st: AssetState) -> list:
     art += shield.custody_total(t["shield"]) + spool.custody_total(t["spool"])
     from . import vaults
     art += vaults.custody_art(t)
+    art += sum(f["pool_art"] for f in t["fair"].values())
+    for tid, f in t["fair"].items():
+        want = f["locked"] + (0 if f["done"] else f["pool_tokens"])
+        if t["bal"].get(f"{tid}:{custody_holder(tid)}", 0) != want:
+            errs.append(f"fair {tid}: custody holds {t['bal'].get(f'{tid}:{custody_holder(tid)}', 0)} != {want}")
+        if tid not in t["tokens"]:
+            errs.append(f"fair {tid}: unknown token")
     errs += shield.check_invariants(t["shield"]) + spool.check_invariants(t["spool"])
     if art != t["meta"]["custody_art"]:
         errs.append(f"custody_art {t['meta']['custody_art']} != recomputed {art}")
@@ -437,10 +448,229 @@ def _token_burn(bc, tx, d, ctx) -> Optional[str]:
     tok = dict(tok)
     tok["supply"] -= amt
     if not tok["mintable"]:
-        tok["max_supply"] = tok["supply"]          # a fixed-supply token stays fixed (max_supply == supply)
+        tok["max_supply"] -= amt                   # a fixed-supply token stays fixed (max_supply == supply; a token
+                                                   # in a fair mint keeps its unminted lots)
     st.put("tokens", d["asset"], tok, ctx["assets"])
     st.add_bal(d["asset"], tx.sender, -amt, ctx["assets"])
     return None
+
+
+# -- fair mint (section 2b): anyone mints a token in fixed lots ------------------------------------------------
+
+FAIR_KEYS = ("name", "symbol", "decimals", "per_mint", "mints", "price", "per_tx", "per_block", "per_address", "start",
+             "end")
+FAIR_OPTIONAL = ("uri", "premine", "premine_unlock", "pool_tokens", "pool_bps")
+
+
+def _create_fair(bc, tx, d, ctx, block_index: int) -> Optional[str]:
+    st, u = bc.assets, ctx["assets"]
+    if not check_keys(d, FAIR_KEYS, FAIR_OPTIONAL):
+        return "Invalid token_fair_create payload"
+    name, symbol, dec = d["name"], d["symbol"], d["decimals"]
+    if not valid_name(name):
+        return "Invalid token name"
+    if not valid_symbol(symbol):
+        return "Invalid token symbol (1-8 characters A-Z, 0-9)"
+    bad = reserved_problem(name, symbol)
+    if bad:
+        return bad
+    if not is_int(dec) or not (0 <= dec <= C.MAX_TOKEN_DECIMALS):
+        return "Invalid decimals"
+    nums = {k: d[k] for k in FAIR_KEYS[3:]}
+    for k in FAIR_OPTIONAL[1:]:
+        nums[k] = d.get(k, 0)
+    if not all(is_int(v) for v in nums.values()):
+        return "Fair mint values must be integers"
+    per_mint, mints, price = nums["per_mint"], nums["mints"], nums["price"]
+    premine, unlock, pool_tokens, pool_bps = nums["premine"], nums["premine_unlock"], nums["pool_tokens"], nums["pool_bps"]
+    if not (1 <= per_mint <= C.MAX_TOKEN_SUPPLY) or not (1 <= mints <= C.FAIR_MAX_MINTS):
+        return "Invalid per_mint or mints"
+    if not (0 <= price <= C.MAX_SUPPLY):
+        return "Invalid price"
+    if not (1 <= nums["per_tx"] <= C.FAIR_MAX_PER_TX):
+        return f"per_tx must be 1-{C.FAIR_MAX_PER_TX}"
+    if not (1 <= nums["per_block"] <= C.FAIR_MAX_PER_BLOCK):
+        return f"per_block must be 1-{C.FAIR_MAX_PER_BLOCK}"
+    if not (0 <= nums["per_address"] <= mints):
+        return "per_address must be 0 (no limit) to mints"
+    start, end = nums["start"], nums["end"]
+    if start < 0 or not (end == 0 or (end > start and end > block_index)):
+        return "Invalid start / end height"
+    if premine < 0 or pool_tokens < 0:
+        return "Invalid premine or pool_tokens"
+    total = per_mint * mints + premine + pool_tokens
+    if total > C.MAX_TOKEN_SUPPLY:
+        return "Total supply above the maximum"
+    if (premine + pool_tokens) * 10_000 > total * C.FAIR_MAX_CREATOR_BPS:
+        return f"premine + pool_tokens may be at most {C.FAIR_MAX_CREATOR_BPS // 100} % of the total supply"
+    if not (unlock == 0 or (premine > 0 and unlock > block_index)):
+        return "premine_unlock must be 0 (no lock) or a future height, and needs a premine"
+    if not (0 <= pool_bps <= 10_000):
+        return "pool_bps must be 0-10000"
+    if (pool_tokens > 0) != (pool_bps > 0) or (pool_tokens > 0 and price == 0):
+        return "A pool reserve needs pool_tokens, pool_bps and a price, all above 0"
+    uri = d.get("uri", "")
+    if uri != "" and not valid_uri(uri):
+        return "Invalid uri"
+    if count_where(st.t["tokens"], "creator", tx.sender) >= C.MAX_TOKENS_PER_CREATOR:
+        return "Token limit per creator reached"
+    tid = next_id(tx)
+    if tid in st.t["tokens"]:
+        return "Token id collision"
+    st.put("tokens", tid, {"creator": tx.sender, "name": name, "symbol": symbol, "decimals": dec,
+                           "supply": premine + pool_tokens, "max_supply": total, "mintable": False,
+                           "uri": uri, "created": bc.height + 1}, u)
+    locked = premine if unlock else 0
+    if premine - locked:
+        st.add_bal(tid, tx.sender, premine - locked, u)
+    if locked + pool_tokens:
+        st.add_bal(tid, custody_holder(tid), locked + pool_tokens, u)
+    st.put("fair", tid, {"per_mint": per_mint, "mints": mints, "minted": 0, "price": price, "per_tx": nums["per_tx"],
+                         "per_block": nums["per_block"], "per_address": nums["per_address"], "start": start, "end": end,
+                         "pool_tokens": pool_tokens, "pool_bps": pool_bps, "pool_art": 0, "locked": locked,
+                         "unlock": unlock, "blk": 0, "blk_n": 0, "done": False}, u)
+    return None
+
+
+def fair_mint_amount(bc, d) -> Optional[int]:
+    """ART a token_fair_mint carries: price x qty."""
+    if (not isinstance(d, dict) or not isinstance(d.get("asset"), str) or not is_int(d.get("qty"))
+            or not (1 <= d["qty"] <= C.FAIR_MAX_PER_TX)):
+        return None
+    f = bc.assets.get("fair", d["asset"])
+    return None if f is None else f["price"] * d["qty"]
+
+
+def _fair_finish(st, tx, ctx, tid: str) -> None:
+    """The mint is over (sold out, or its end height passed): unminted lots leave max_supply, and the pool reserve
+    (scaled to the share of lots that were minted) opens the token's pool with the ART held for it. Its LP shares
+    belong to custody:<token>, so nobody can ever withdraw that liquidity. A reserve too small for a pool is burned
+    and its ART goes to the creator."""
+    u = ctx["assets"]
+    f, tok = dict(st.get("fair", tid)), dict(st.get("tokens", tid))
+    tok["max_supply"] -= (f["mints"] - f["minted"]) * f["per_mint"]
+    give = f["pool_tokens"] * f["minted"] // f["mints"]
+    art = f["pool_art"]
+    pooled = give > 0 and art > 0 and isqrt(give * art) > C.AMM_MINIMUM_LIQUIDITY and tid not in st.t["pools"]
+    if f["pool_tokens"]:
+        st.add_bal(tid, custody_holder(tid), -f["pool_tokens"], u)
+    burned = f["pool_tokens"] - (give if pooled else 0)
+    tok["supply"] -= burned
+    tok["max_supply"] -= burned
+    if pooled:
+        shares = isqrt(give * art)
+        st.put("pools", tid, {"token": give, "art": art, "lp_total": shares}, u)
+        st.add_lp(tid, custody_holder(tid), shares - C.AMM_MINIMUM_LIQUIDITY, u)       # custody_art: stays (moves to the pool)
+    elif art:
+        st.add_meta("custody_art", -art, u)
+        pay(ctx, tx, tok["creator"], art)
+    f["pool_art"], f["done"] = 0, True
+    st.put("tokens", tid, tok, u)
+    st.put("fair", tid, f, u)
+
+
+def _fair_mint(bc, tx, d, ctx, block_index: int) -> Optional[str]:
+    st, u = bc.assets, ctx["assets"]
+    if not check_keys(d, ("asset", "qty")):
+        return "Invalid token_fair_mint payload"
+    tid, qty = d["asset"], d["qty"]
+    f = st.get("fair", tid)                        # fair_mint_amount() already found it
+    if f["done"]:
+        return "The fair mint is over"
+    if block_index < f["start"]:
+        return "The fair mint has not started"
+    if f["end"] and block_index >= f["end"]:
+        return "The fair mint has ended"
+    if not (1 <= qty <= f["per_tx"]):
+        return f"qty must be 1-{f['per_tx']}"
+    if f["minted"] + qty > f["mints"]:
+        return "Not enough lots left"
+    in_block = f["blk_n"] if f["blk"] == block_index else 0
+    if in_block + qty > f["per_block"]:
+        return "This block's mint limit for the token is reached: try the next block"
+    mkey = f"{tid}:{tx.sender}"
+    had = st.get("fmints", mkey, 0)
+    if f["per_address"] and had + qty > f["per_address"]:
+        return "Mint limit per address reached"
+    f = dict(f)
+    f["minted"] += qty
+    f["blk"], f["blk_n"] = block_index, in_block + qty
+    paid = f["price"] * qty
+    fee = paid * C.FAIR_FEE_BPS // 10_000
+    to_pool = (paid - fee) * f["pool_bps"] // 10_000
+    f["pool_art"] += to_pool
+    st.put("fair", tid, f, u)
+    st.put("fmints", mkey, had + qty, u)
+    tok = dict(st.get("tokens", tid))
+    tok["supply"] += qty * f["per_mint"]
+    st.put("tokens", tid, tok, u)
+    st.add_bal(tid, tx.sender, qty * f["per_mint"], u)
+    pool_fee(ctx, fee)
+    if to_pool:
+        st.add_meta("custody_art", to_pool, u)
+    pay(ctx, tx, tok["creator"], paid - fee - to_pool)
+    if f["minted"] == f["mints"]:
+        _fair_finish(st, tx, ctx, tid)
+    return None
+
+
+def _fair_close(bc, tx, d, ctx, block_index: int) -> Optional[str]:
+    st = bc.assets
+    if not check_keys(d, ("asset",)):
+        return "Invalid token_fair_close payload"
+    f = st.get("fair", d["asset"]) if isinstance(d["asset"], str) else None
+    if f is None:
+        return "Fair mint not found"
+    if f["done"]:
+        return "The fair mint is already over"
+    if not f["end"] or block_index < f["end"]:
+        return "The fair mint has not ended"
+    _fair_finish(st, tx, ctx, d["asset"])          # anybody may close it once its end height is reached
+    return None
+
+
+def _fair_unlock(bc, tx, d, ctx, block_index: int) -> Optional[str]:
+    st, u = bc.assets, ctx["assets"]
+    if not check_keys(d, ("asset",)):
+        return "Invalid token_fair_unlock payload"
+    tid = d["asset"]
+    f = st.get("fair", tid) if isinstance(tid, str) else None
+    if f is None:
+        return "Fair mint not found"
+    if st.get("tokens", tid)["creator"] != tx.sender:
+        return "Only the creator can unlock the premine"
+    if not f["locked"]:
+        return "No locked premine"
+    if block_index < f["unlock"]:
+        return f"The premine is locked until block {f['unlock']}"
+    st.add_bal(tid, custody_holder(tid), -f["locked"], u)
+    st.add_bal(tid, tx.sender, f["locked"], u)
+    f = dict(f)
+    f["locked"] = 0
+    st.put("fair", tid, f, u)
+    return None
+
+
+# -- app fee: an optional payment to the app that built the action ------------------------------------------
+
+APP_FEE_TYPES = frozenset({
+    "token_create", "token_fair_create", "token_fair_mint", "collection_create", "item_mint", "item_mint_batch",
+    "public_mint", "listing_create", "listing_buy", "auction_create", "auction_bid", "order_place",
+    "pool_create", "pool_add", "pool_swap", "name_register", "name_renew",
+})
+
+
+def split_app_fee(t: str, d):
+    """(memo without app_fee, fee artoshi, recipient) -- fee None when app_fee is present but malformed."""
+    if not isinstance(d, dict) or "app_fee" not in d:
+        return d, 0, None
+    af = d["app_fee"]
+    rest = {k: v for k, v in d.items() if k != "app_fee"}
+    if (t not in APP_FEE_TYPES or not isinstance(af, dict) or set(af) != {"to", "amount"}
+            or not valid_holder_address(af["to"]) or not is_int(af["amount"])
+            or not (1 <= af["amount"] <= C.APP_FEE_MAX)):
+        return rest, None, None
+    return rest, af["amount"], af["to"]
 
 
 # -- collection / item actions -----------------------------------------------------------------------------
@@ -725,7 +955,7 @@ def _public_mint(bc, tx, d, ctx, block_index: int) -> Optional[str]:
                {"owner": tx.sender, "uri": f"{col['base_uri']}{col['minted']}.json", "sha256": ""}, ctx["assets"])
     st.put("collections", cid, col, ctx["assets"])
     st.put("pmints", mkey, had + qty, ctx["assets"])
-    pay(ctx, tx, col["creator"], tx.amount)        # all of it goes to the creator (no protocol fee)
+    pay(ctx, tx, col["creator"], sale["price"] * qty)   # all of it goes to the creator (no protocol fee)
     return None
 
 
@@ -798,13 +1028,23 @@ def _handlers() -> dict:
         "collection_sale": _collection_sale, "public_mint": _public_mint,
         "item_mint_batch": _item_mint_batch, "item_transfer_batch": _item_transfer_batch,
         "token_multisend": _token_multisend,
+        "token_fair_create": _create_fair, "token_fair_mint": _fair_mint,
+        "token_fair_close": _fair_close, "token_fair_unlock": _fair_unlock,
     }
     return _HANDLERS
 
 
 def required_amount(bc, tx, d) -> Optional[int]:
     """Artoshi that asset action `tx` must carry (burned, paid out or put into custody -- see the module
-    docstring). None = the payload is invalid / not decidable here."""
+    docstring), plus its optional app fee. None = the payload is invalid / not decidable here."""
+    d, fee, _to = split_app_fee(tx.tx_type, d)
+    if fee is None:
+        return None
+    base = _base_amount(bc, tx, d)
+    return None if base is None else base + fee
+
+
+def _base_amount(bc, tx, d) -> Optional[int]:
     t = tx.tx_type
     if t == "token_create":
         return C.TOKEN_CREATE_FEE
@@ -814,6 +1054,8 @@ def required_amount(bc, tx, d) -> Optional[int]:
         return C.ITEM_MINT_FEE
     if t == "public_mint":
         return public_mint_amount(bc, d)
+    if t == "token_fair_mint":
+        return fair_mint_amount(bc, d)
     if t == "art_multisend":
         from . import vaults
         return vaults.art_multisend_amount(tx, d)
@@ -844,7 +1086,15 @@ def apply(bc, tx, d, ctx, block_index: int, block_ts: int) -> Optional[str]:
     fn = _handlers().get(tx.tx_type)
     if fn is None:
         return f"Unknown action {tx.tx_type!r}"
-    return fn(bc, tx, d, ctx) if tx.tx_type not in _NEEDS_HEIGHT else fn(bc, tx, d, ctx, block_index)
+    d, fee, to = split_app_fee(tx.tx_type, d)
+    if fee is None:
+        return "Invalid app_fee (an object {to, amount} on an action that allows it)"
+    if fee and block_index < C.FAIR_MINT_ACTIVATION_HEIGHT:
+        return f"app_fee is not active before block {C.FAIR_MINT_ACTIVATION_HEIGHT}"
+    err = fn(bc, tx, d, ctx) if tx.tx_type not in _NEEDS_HEIGHT else fn(bc, tx, d, ctx, block_index)
+    if err is None and fee:
+        pay(ctx, tx, to, fee)
+    return err
 
 
 # handlers that depend on the height of the block (expiries, auction end)
@@ -853,4 +1103,5 @@ _NEEDS_HEIGHT = frozenset({
     "collection_sale", "public_mint", "name_register", "name_renew", "name_transfer", "name_set_primary",
     "msig_create", "msig_deposit", "msig_propose", "msig_approve", "msig_cancel", "lock_create", "lock_claim",
     "htlc_create", "htlc_claim", "htlc_refund", "art_multisend",
+    "token_fair_create", "token_fair_mint", "token_fair_close", "token_fair_unlock",
 })

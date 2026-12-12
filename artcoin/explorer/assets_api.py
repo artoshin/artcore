@@ -106,9 +106,12 @@ def register(app, chain_ref, int_arg):
                  "ARTNAME_PRICE_3", "ARTNAME_PRICE_4", "ARTNAME_PRICE_5", "ARTNAME_PRICE_6", "MSIG_MAX_OWNERS",
                  "MSIG_MAX_PROPOSALS", "MAX_LOCK_BLOCKS", "MAX_VAULTS_PER_ADDRESS", "ARTNAMES_ACTIVATION_HEIGHT",
                  "ARTNFT_TRANSFER_HEIGHT", "NAME_FEE_MINERS_BPS", "NAME_FEE_GRANTS_BPS", "NAME_FEE_WINDOW",
-                 "GRANTS_ADDRESS", "MAX_ALLOWLIST_PROOF")
+                 "GRANTS_ADDRESS", "MAX_ALLOWLIST_PROOF", "FAIR_MINT_ACTIVATION_HEIGHT", "FAIR_MAX_MINTS",
+                 "FAIR_MAX_PER_TX", "FAIR_MAX_PER_BLOCK", "FAIR_MAX_CREATOR_BPS", "FAIR_FEE_BPS", "APP_FEE_MAX")
         out = {n: getattr(C, n) for n in names}
         out["MAX_TOKEN_SUPPLY"] = _q(C.MAX_TOKEN_SUPPLY)
+        from artcoin.core.assets import APP_FEE_TYPES
+        out["APP_FEE_TYPES"] = sorted(APP_FEE_TYPES)
         return jsonify(out)
 
     # -- shield pool (docs/22-shield-pool.md) ---------------------------------------------------------------
@@ -248,7 +251,7 @@ def register(app, chain_ref, int_arg):
             price = p["art"] * 10 ** v["decimals"] // p["token"] if p and p["token"] > 0 else None
             mcap = (v["supply"] * p["art"] // p["token"] if p and p["token"] > 0 and p["art"] >= MCAP_MIN_LIQUIDITY
                     else None)
-            out.update(holders=holders.get(k, 0), liquidity=p["art"] if p else 0, price=price,
+            out.update(fair=k in s["fair"], holders=holders.get(k, 0), liquidity=p["art"] if p else 0, price=price,
                        market_cap=None if mcap is None else _q(mcap), same_symbol=symbols[v["symbol"].upper()] - 1)
             rows.append((out, mcap))
         if sort == "holders":
@@ -301,6 +304,55 @@ def register(app, chain_ref, int_arg):
             "bids": [dict(v, id=k) for k, v in s["auctions"].items() if v["bidder"] == addr],
             "orders": [_order_out(k, v) for k, v in s["orders"].items() if v["owner"] == addr],
         })
+
+    # -- fair mints (rules v11, docs/21-assets.md section 2b) ---------------------------------------------------
+    def _fair_out(tid: str, height: int) -> dict:
+        s = st()
+        f, t = s["fair"][tid], s["tokens"][tid]
+        nxt = height + 1
+        status = ("done" if f["done"] else "not started" if nxt < f["start"]
+                  else "ended" if f["end"] and nxt >= f["end"] else "live")
+        total = f["mints"] * f["per_mint"]
+        minters = sum(1 for k in s["fmints"] if k.startswith(tid + ":"))
+        out = _token_out(tid, t)
+        out["fair"] = dict(f, status=status, remaining=f["mints"] - f["minted"],
+                           progress_bps=f["minted"] * 10_000 // f["mints"], minters=minters,
+                           # lots still free in the next block (others in the mempool may take them first)
+                           room_next_block=0 if status != "live" else min(f["per_block"], f["mints"] - f["minted"]),
+                           public_supply=_q(total), per_mint=_q(f["per_mint"]), pool_tokens=_q(f["pool_tokens"]),
+                           locked=_q(f["locked"]))
+        out["pool"] = _pool_out(tid, s["pools"][tid]) if tid in s["pools"] else None
+        return out
+
+    @app.route("/fairs")
+    def fairs():
+        """Fair mints. status = live (default) | not started | ended | done | all; sort = progress (default) | newest | minters."""
+        limit, offset = _page(int_arg)
+        want, sort = request.args.get("status", "live"), request.args.get("sort", "progress")
+        if sort not in ("progress", "newest", "minters"):
+            return jsonify({"error": "sort must be progress, newest or minters"}), 400
+        h = chain_ref[0].height
+        rows = [_fair_out(tid, h) for tid in st()["fair"]]
+        if want != "all":
+            rows = [r for r in rows if r["fair"]["status"] == want]
+        key = {"progress": lambda r: (-r["fair"]["progress_bps"], -r["created"], r["id"]),
+               "newest": lambda r: (-r["created"], r["id"]),
+               "minters": lambda r: (-r["fair"]["minters"], -r["created"], r["id"])}[sort]
+        rows.sort(key=key)
+        return jsonify({"total": len(rows), "fairs": rows[offset:offset + limit]})
+
+    @app.route("/fair/<tid>")
+    def fair_detail(tid):
+        if tid not in st()["fair"]:
+            return not_found("Fair mint")
+        return jsonify(_fair_out(tid, chain_ref[0].height))
+
+    @app.route("/fair/<tid>/minted/<addr>")
+    def fair_minted_by(tid, addr):
+        """How many lots `addr` took from this fair mint (counts against its per_address limit)."""
+        if tid not in st()["fair"]:
+            return not_found("Fair mint")
+        return jsonify({"asset": tid, "address": addr, "minted": st()["fmints"].get(f"{tid}:{addr}", 0)})
 
     # -- collections and items ------------------------------------------------------------------------------
     @app.route("/collections")

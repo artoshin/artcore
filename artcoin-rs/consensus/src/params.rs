@@ -62,6 +62,8 @@ pub struct Params {
     pub artnames_activation_height: u64,
     /// first block in which ArtNFTs may be sent, listed or auctioned (`C.ARTNFT_TRANSFER_HEIGHT`, rules v10)
     pub artnft_transfer_height: u64,
+    /// first block of the fair mint actions and of `app_fee` (`C.FAIR_MINT_ACTIVATION_HEIGHT`, rules v11)
+    pub fair_mint_activation_height: u64,
     /// Community Grants address ("" = none: its share of ArtName payments goes to the validator pool); `C.GRANTS_ADDRESS`
     pub grants_address: String,
     /// first block index at which the shield pool actions are valid (`C.SHIELD_ACTIVATION_HEIGHT`; v5: the EARLIEST height, 210,000 on mainnet; plus the governance switch)
@@ -140,6 +142,7 @@ impl Params {
             assets_activation_height: 52_500, // fixed height (~1 year), not governed
             artnames_activation_height: 3_282,
             artnft_transfer_height: 6_562,
+            fair_mint_activation_height: 52_500, // with the assets
             grants_address: String::new(),
             shield_activation_height: 210_000, // EARLIEST height; the pool also needs governance (feature_governance)
             shield_cap_bps: 500,
@@ -167,6 +170,7 @@ impl Params {
             assets_activation_height: 1,
             artnames_activation_height: 1,
             artnft_transfer_height: 1,
+            fair_mint_activation_height: 1,
             launch_timestamp: 0,
             unshield_delay: 1,
             shield_activation_height: 1,
@@ -186,7 +190,7 @@ impl Params {
 }
 
 /// The consensus rules this binary implements. A parameter file written for another rule set (`C.RULES_VERSION`) is refused.
-pub const RULES_VERSION: i128 = 10;
+pub const RULES_VERSION: i128 = 11;
 /// address format this binary implements (`C.ADDRESS_VERSION`, docs/29-address-v1.md)
 pub const ADDRESS_VERSION: i128 = 1;
 
@@ -258,6 +262,8 @@ impl Params {
             assets_activation_height: get("ASSETS_ACTIVATION_HEIGHT").map_or(g("HALVING_INTERVAL")? as u64, |v| v as u64),
             artnames_activation_height: get("ARTNAMES_ACTIVATION_HEIGHT").map_or(1, |v| v as u64),
             artnft_transfer_height: get("ARTNFT_TRANSFER_HEIGHT").map_or(1, |v| v as u64),
+            // optional: parameter files written before rules v11 do not have it (= never)
+            fair_mint_activation_height: get("FAIR_MINT_ACTIVATION_HEIGHT").map_or(u64::MAX, |v| v as u64),
             grants_address: grants_address_from([0, 1, 2, 3, 4, 5].map(|i| get(&format!("GRANTS_ADDR_{i}")).unwrap_or(0))),
             // optional: parameter files written before the shield pool do not have it (= live from block 1)
             shield_activation_height: get("SHIELD_ACTIVATION_HEIGHT").map_or(1, |v| v as u64),

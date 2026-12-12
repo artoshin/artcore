@@ -88,6 +88,13 @@ fn coinbase_maturity_golden_chain() {
     replay("golden_chain_maturity.json");
 }
 
+/// Rules v11: fair mints (free, paid, pool reserve, locked premine, early end, tiny reserve) and app fees, with the
+/// refused variants (before activation, limits, creator share, wrong amounts, app fees where they are not allowed).
+#[test]
+fn fair_mint_golden_chain() {
+    replay("golden_chain_fair.json");
+}
+
 #[test]
 fn native_assets_differential_fuzz() {
     replay("golden_chain_assets_fuzz.json");

@@ -11,7 +11,7 @@ export {
 } from './tx.js';
 export { Wallet, verifyMessage, messageText, messageHash } from './wallet.js';
 export {
-  actions, artNamePrice, bareName, SUPPORTED_TX_TYPES, VALIDATOR_BURN, GOV_DEPOSIT, MAX_BATCH_ITEMS, MAX_FILLS_PER_ORDER, MIN_TX_AMOUNT,
+  actions, withAppFee, APP_FEE_TYPES, APP_FEE_MAX, artNamePrice, bareName, SUPPORTED_TX_TYPES, VALIDATOR_BURN, GOV_DEPOSIT, MAX_BATCH_ITEMS, MAX_FILLS_PER_ORDER, MIN_TX_AMOUNT,
 } from './actions.js';
 export { ArtcoinClient, NodeError, CHAINS, NODES, MEMPOOL_PER_ADDRESS } from './client.js';
 export { getProvider, connect } from './connect.js';

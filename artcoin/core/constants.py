@@ -39,7 +39,7 @@ LAUNCH_WINDOW       = 6 * 3600
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
 ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
                                  #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
-RULES_VERSION       = 10         # v10: per-feature activation heights, ArtName prices and fee split, allowlist mints.
+RULES_VERSION       = 11         # v11: fair mint (token_fair_*) and app_fee. v10: per-feature activation heights, ArtName prices and fee split, allowlist mints.
                                  # v9: vaults (vaults.py): multisig, time locks / vesting, HTLC.
                                  # v8: ArtNames (names.py) and name listings / auctions.
                                  # v7: ArtNFTs in fixed-price listings and auctions (market.py).
@@ -218,6 +218,15 @@ MARKET_FEE_BPS          = 100                     # fixed-price listings and auc
 ORDERBOOK_FEE_BPS       = 10                      # order book: 0.10 % of the quote value of every fill
 AMM_FEE_BPS             = 30                      # constant-product pools: 0.30 %, stays in the pool (liquidity providers)
 AMM_MINIMUM_LIQUIDITY   = 1_000                   # LP shares locked forever by the first deposit of every pool
+# Fair mint (docs/21-assets.md section 2b): a token that anyone mints in fixed lots, like an inscription token.
+FAIR_MINT_ACTIVATION_HEIGHT = 52_500      # token_fair_* and app_fee: with the assets on mainnet (testnet / regtest lower)
+FAIR_MAX_MINTS              = 10_000_000  # most lots one fair token may offer
+FAIR_MAX_PER_TX             = 20          # most lots one token_fair_mint may take (the token may set fewer)
+FAIR_MAX_PER_BLOCK          = 1_000       # most lots of one token all blocks' mints together may take (the token sets 1..this)
+FAIR_MAX_CREATOR_BPS        = 5_000       # premine + pool reserve: at most 50 % of the token's total supply
+FAIR_FEE_BPS                = 100         # 1 % of every paid mint goes to the validator pool, the rest to the creator / pool
+# app_fee: an optional payment to the app (website, wallet, bot) that built the action, carried in the same transaction
+APP_FEE_MAX                 = 1_000 * 100_000_000      # at most 1,000 ART per action
 # Limits (state growth, DoS). Every limit is consensus: all nodes must agree.
 MAX_BATCH_ITEMS             = 100                 # entries of one item_mint_batch / item_transfer_batch / token_multisend
 MAX_BATCH_MEMO              = 32_768              # memo characters of those three batch actions (other actions: 4,096)

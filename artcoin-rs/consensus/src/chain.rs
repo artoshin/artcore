@@ -209,6 +209,9 @@ impl Chain {
         if t == "art_multisend" {
             return 1;
         }
+        if crate::assets::is_fair_type(t) {
+            return p.fair_mint_activation_height;
+        }
         if NAMES.contains(&t) {
             return p.artnames_activation_height;
         }
@@ -594,6 +597,7 @@ impl Chain {
                     .map(|n| (n.owner.clone(), !n.staked_to.is_empty())),
                 recent_miners: &self.recent_miners,
                 grants: &self.p.grants_address,
+                fair_height: self.p.fair_mint_activation_height as i128,
             };
             let a = sc.assets.get_or_insert_with(|| self.state.assets.clone());
             let res = assets::apply(a, &at, t, &d, &mut sc.out).map_err(BlockError::Invalid);

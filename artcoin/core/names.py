@@ -95,7 +95,7 @@ def name_register(bc, tx, d, ctx, block_index: int) -> Optional[str]:
             return "Name is taken"
     st.put("names", name, {"owner": tx.sender, "expires": block_index + d["years"] * C.ARTNAME_YEAR_BLOCKS,
                            "created": block_index}, u)
-    split_fee(bc, ctx, tx, block_index, tx.amount)
+    split_fee(bc, ctx, tx, block_index, name_amount(bc, tx.tx_type, d))   # without any app fee
     return None
 
 
@@ -114,7 +114,7 @@ def name_renew(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     rec = dict(rec)
     rec["expires"] = expires
     st.put("names", d["name"], rec, u)
-    split_fee(bc, ctx, tx, block_index, tx.amount)
+    split_fee(bc, ctx, tx, block_index, name_amount(bc, tx.tx_type, d))   # without any app fee
     return None
 
 
