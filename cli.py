@@ -612,7 +612,11 @@ def build_node_app(port, peer_list, no_mine, testnet=False,
         threading.Thread(target=run_attest_loop,
                          args=(chain_ref, [vw], {"active": True}),
                          kwargs={"relay": p2p_net.broadcast_attestation, "guard": guard}, daemon=True).start()
-        print(f"  Validator node: attesting blocks as {vw.address}")
+        from artcoin.network.node import run_ilock_loop
+        threading.Thread(target=run_ilock_loop,
+                         args=(chain_ref, [vw], {"active": True}),
+                         kwargs={"relay": p2p_net.broadcast_ilock, "guard": guard}, daemon=True).start()
+        print(f"  Validator node: attesting blocks and locking payments as {vw.address}")
 
     # P2P server
     p2p_net.start_server()

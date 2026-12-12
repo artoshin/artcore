@@ -101,7 +101,6 @@ class Blockchain:
         self.reward_pool   = 0      # int artoshi
         self.orphan_blocks: Dict[str, Block] = {}
         self.side_blocks: Dict[str, Block] = {}     # competing-branch blocks by hash (bounded)
-        self.pre_confirmed: dict           = {}
         self.fee_market       = FeeMarket()
         self.registry      = ValidatorRegistry()
         self.governance    = Governance()
@@ -482,6 +481,8 @@ class Blockchain:
             return self._add_transaction(tx)
 
     def _add_transaction(self, tx: Transaction, _readd: bool = False) -> Tuple[bool, str]:
+        if self.ilock_conflict(tx):            # InstantLock (D5): another transaction holds this (sender, nonce)
+            return False, "Conflicts with an InstantLock: another transaction of this sender holds this nonce"
         if len(self.pending_tx) >= C.MAX_MEMPOOL_SIZE:
             return False, "Mempool full"
 
@@ -502,9 +503,15 @@ class Blockchain:
         if tx.tx_hash() in {t.tx_hash() for t in self.pending_tx}:
             return False, "Duplicate transaction"
         self.pending_tx.append(tx)
-        # Mempool eviction
-        self.pending_tx = self.fee_market.evict_low_fee_txs(
-            self.pending_tx, C.MAX_MEMPOOL_SIZE)
+        # Mempool eviction (a transaction holding an InstantLock is never evicted)
+        if self.ilocks.locked:
+            keep = [t for t in self.pending_tx if self.is_ilocked(t)]
+            rest = self.fee_market.evict_low_fee_txs([t for t in self.pending_tx if not self.is_ilocked(t)],
+                                                     C.MAX_MEMPOOL_SIZE)
+            self.pending_tx = keep + rest
+        else:
+            self.pending_tx = self.fee_market.evict_low_fee_txs(
+                self.pending_tx, C.MAX_MEMPOOL_SIZE)
         return True, "ok"
 
     # ── Difficulty helpers ────────────────────────────────────
@@ -839,17 +846,19 @@ class Blockchain:
             queues[t.sender].append(t)
         for q in queues.values():
             q.sort(key=lambda t: t.nonce)
-        heap = [(-fee_rate(q[0]), i, snd) for i, (snd, q) in enumerate(sorted(queues.items()))]
+        # InstantLock: senders whose next transaction is locked come first, then by fee rate
+        prio = lambda t: (0 if self.is_ilocked(t) else 1, -fee_rate(t))
+        heap = [(*prio(q[0]), i, snd) for i, (snd, q) in enumerate(sorted(queues.items()))]
         heapq.heapify(heap)
         sorted_tx = []
         _tie = len(heap)
         while heap:
-            _, _, snd = heapq.heappop(heap)
+            _, _, _, snd = heapq.heappop(heap)
             t = queues[snd].pop(0)
             sorted_tx.append(t)
             if queues[snd]:
                 _tie += 1
-                heapq.heappush(heap, (-fee_rate(queues[snd][0]), _tie, snd))
+                heapq.heappush(heap, (*prio(queues[snd][0]), _tie, snd))
         selected  = []; size = C.BLOCK_BASE_BYTES
         ts = max(int(time.time()), min_next_timestamp(int(self.last_block.timestamp),
                                                       [int(t) for t in get_last_n_timestamps(self.chain, 11)])) \
@@ -1019,6 +1028,15 @@ class Blockchain:
             return False, "Orphan block"
         if block.index != len(self.chain):
             return False, "Invalid index"
+        # InstantLock fork-choice policy (D5, node-local): a block that contradicts a lock this node holds does not become our
+        # tip. It is kept as a side block, so that if its branch ever carries a ChainLock (which outranks InstantLocks) we
+        # follow it.
+        if not _trusted_replay and self.block_ilock_conflict(block):
+            sig_err = self._block_signature_problem(block)
+            if sig_err:
+                return False, sig_err
+            self._cache_put(self.side_blocks, C.MAX_SIDE_BLOCKS, block)
+            return False, "Block conflicts with an InstantLock (kept aside unless its branch is ChainLocked)"
         # audit #4: the miner and the coinbase recipient are shown by explorers and wallets: they must be real addresses
         from .security import is_valid_address as _valid_addr
         if block.index >= 1 and (not _valid_addr(block.miner) or not block.transactions
@@ -1159,14 +1177,10 @@ class Blockchain:
                            not (tx.tx_type in USER_TYPES and
                                 tx.nonce <= self.account_nonces[tx.sender])]
 
-        # Clear pre-confirm
-        self.pre_confirmed = {
-            h: d for h, d in self.pre_confirmed.items()
-            if h not in confirmed}
-
         self.chain.append(block)
         self._index_block_txs(block)   # update TX index
         self._update_locks()           # on-chain attestations may complete a ChainLock
+        self._prune_ilocks()           # mined or expired InstantLocks are forgotten
 
         # Fee market update -- now feeds (fee, size) pairs so the
         # fee market can track a real artoshi/vB RATE (mempool.space-style),
@@ -1229,6 +1243,8 @@ class Blockchain:
                     except Exception as e:
                         err = f"error: {e}"
                     if err and not err.startswith("Duplicate"):
+                        if self.is_ilocked(t):       # a locked payment is kept until its lock expires (D8)
+                            break
                         dead.update(id(x) for x in txs[i:])
                         break
             finally:
@@ -1369,27 +1385,118 @@ class Blockchain:
         payouts_art = self.mining_pool.distribute_reward(art_amount)
         return {addr: art_to_artoshi(amt) for addr, amt in payouts_art.items()}
 
-    # ── Pre-confirm ───────────────────────────────────────────
-    @_mutates_state
-    def pre_confirm_tx(self, tx_hash, validator_addr):
-        v = self.registry.get_info(validator_addr)
-        if not v or not v.is_active(self.height): return False
-        if tx_hash not in self.pre_confirmed:
-            self.pre_confirmed[tx_hash] = {"validators":{}, "weight_sum":0.0}
-        entry = self.pre_confirmed[tx_hash]
-        if validator_addr in entry["validators"]: return False
-        entry["validators"][validator_addr] = v.ema_bond
-        entry["weight_sum"] += v.ema_bond
-        total_w = sum(vv.ema_bond for vv in self.registry.get_active(self.height))
-        return entry["weight_sum"] >= total_w * 0.5
+    # ── InstantLock (rules v12, docs/31-instant-lock.md) ─────
+    @property
+    def ilocks(self):
+        """Node-local store of the ilocks this node has seen (not consensus state, never hashed or saved)."""
+        st = self.__dict__.get("_ilocks")
+        if st is None:
+            from .instantlock import ILockStore
+            st = self.__dict__["_ilocks"] = ILockStore()
+        return st
 
-    def is_pre_confirmed(self, tx_hash):
-        entry = self.pre_confirmed.get(tx_hash)
-        if not entry: return {"confirmed":False,"weight_pct":0.0,"validators":0}
-        total_w = sum(vv.ema_bond for vv in self.registry.get_active(self.height)) or 1
-        pct = entry["weight_sum"] / total_w * 100
-        return {"confirmed":pct>=50.0,"weight_pct":round(pct,1),
-                "validators":len(entry["validators"])}
+    def ilock_weights(self) -> Dict[str, int]:
+        """The ChainLock set and weights (D2), or {} when InstantLock is not active (before its height, before the validator
+        phase, or with fewer than CHAINLOCK_MIN_VALIDATORS validators)."""
+        if len(self.chain) < C.ILOCK_ACTIVATION_HEIGHT:
+            return {}
+        return self.lock_weights()
+
+    def add_ilock(self, m: dict) -> Tuple[bool, str]:
+        with self._lock:
+            return self._add_ilock(m)
+
+    def _add_ilock(self, m: dict) -> Tuple[bool, str]:
+        from .instantlock import message_problem, ilock_signature_ok
+        err = message_problem(m)
+        if err:
+            return False, err
+        if m.get("chain_id", self.chain_id) != self.chain_id:
+            return False, "Chain ID mismatch"
+        ws = self.ilock_weights()
+        if not ws:
+            return False, "InstantLock is not active"
+        if m["validator"] not in ws:
+            return False, "Not a validator of the lock set"
+        tip = self.height
+        if not (tip - C.MAX_REORG_DEPTH <= m["height"] <= tip + 2):
+            return False, "ilock height out of range"
+        if not ilock_signature_ok(self.chain_id, m["validator"], m["pk"], m["height"], m["from"], m["nonce"], m["tx"],
+                                  m["sig"]):
+            return False, "Invalid ilock signature"
+        m = {k: m[k] for k in ("validator", "pk", "height", "from", "nonce", "tx", "sig")}
+        res = self.ilocks.add(m)
+        if res == "new":
+            self.ilocks.evaluate((m["from"], m["nonce"]), ws, time.time())
+        return True, res
+
+    def ilock_conflict(self, tx: Transaction) -> Optional[str]:
+        """The hash of another transaction that holds the lock on tx's (sender, nonce), else None."""
+        h = self.ilocks.locked.get((tx.sender, tx.nonce))
+        return h if h is not None and h != tx.tx_hash() else None
+
+    def is_ilocked(self, tx: Transaction) -> bool:
+        return self.ilocks.locked.get((tx.sender, tx.nonce)) == tx.tx_hash()
+
+    def ilock_status(self, tx_hash: str) -> dict:
+        """{locked, weight_pct, validators} of an unmined transaction."""
+        for (snd, n), per_tx in self.ilocks.by_key.items():
+            if tx_hash in per_tx:
+                ws = self.ilock_weights()
+                tot = sum(ws.values()) or 1
+                w = sum(ws.get(v, 0) for v in per_tx[tx_hash])
+                return {"locked": self.ilocks.locked.get((snd, n)) == tx_hash, "weight_pct": round(w * 100 / tot, 1),
+                        "validators": len(per_tx[tx_hash])}
+        return {"locked": False, "weight_pct": 0.0, "validators": 0}
+
+    def ilock_todo(self, address: str) -> List[dict]:
+        with self._lock:
+            return self._ilock_todo(address)
+
+    def _ilock_todo(self, address: str) -> List[dict]:
+        """Mempool transactions `address` may lock now (D3, D4): lockable type, at least the minimum fee, every earlier unmined
+        nonce of the sender already locked, and no ilock of `address` yet for that (sender, nonce). [{from, nonce, tx}]."""
+        from .instantlock import LOCKABLE_TYPES
+        ws = self.ilock_weights()
+        if address not in ws:
+            return []
+        by_sender = defaultdict(list)
+        for t in self.pending_tx:
+            by_sender[t.sender].append(t)
+        out = []
+        for snd, txs in by_sender.items():
+            txs.sort(key=lambda t: t.nonce)
+            for t in txs:
+                key = (snd, t.nonce)
+                mine = any(address in sigs for sigs in self.ilocks.by_key.get(key, {}).values())
+                ok_type = t.tx_type in LOCKABLE_TYPES and t.fee >= C.MIN_TX_FEE
+                if not mine and ok_type:
+                    out.append({"from": snd, "nonce": t.nonce, "tx": t.tx_hash()})
+                if self.ilocks.locked.get(key) != t.tx_hash():
+                    break                      # later nonces wait until this one is locked
+        return out
+
+    def block_ilock_conflict(self, block: Block) -> Optional[Tuple[str, int]]:
+        """(sender, nonce) of a transaction in `block` that conflicts with a lock this node holds, else None."""
+        lk = self.ilocks.locked
+        if not lk:
+            return None
+        for t in block.transactions[1:]:
+            h = lk.get((t.sender, t.nonce))
+            if h is not None and h != t.tx_hash():
+                return (t.sender, t.nonce)
+        return None
+
+    def _branch_ilock_conflict(self, branch: list) -> Optional[Tuple[str, int]]:
+        for b in branch:
+            c = self.block_ilock_conflict(b)
+            if c:
+                return c
+        return None
+
+    def _prune_ilocks(self):
+        if self.__dict__.get("_ilocks") is not None:
+            self.ilocks.prune(lambda a: self.account_nonces.get(a, 0), self.height)
 
     # ── Validation ────────────────────────────────────────────
     def is_valid(self) -> bool:
@@ -1417,10 +1524,9 @@ class Blockchain:
                     }
         for tx in self.pending_tx:
             if tx.tx_hash().startswith(tx_hash):
-                preconf = self.is_pre_confirmed(tx.tx_hash())
                 return {'found': True, 'block': -1,
                         'status': 'pending', 'confirmations': 0,
-                        'pre_confirmed': preconf.get('confirmed', False),
+                        'instant': self.ilock_status(tx.tx_hash()),
                         'finalized': False}
         return {'found': False}
 
@@ -1471,7 +1577,7 @@ class Blockchain:
             "min_fee":       min(fees) if fees else 0,
             "max_fee":       max(fees) if fees else 0,
             "total_fees":    sum(fees),
-            "pre_confirmed": len(self.pre_confirmed),
+            "instant_locked": len(self.ilocks.locked),
         }
 
     def _user_tx_count(self) -> int:
@@ -1581,7 +1687,6 @@ class Blockchain:
         bc.pending_tx    = []
         bc.orphan_blocks = {}
         bc.side_blocks   = {}     # (was missing here: a node restarted from chain.db crashed on its first fork block)
-        bc.pre_confirmed = {}
         bc.fee_market    = FeeMarket()
         bc.store         = store
 
@@ -1669,7 +1774,6 @@ class Blockchain:
         bc.pending_tx    = []
         bc.orphan_blocks = {}
         bc.side_blocks   = {}
-        bc.pre_confirmed = {}
         bc.fee_market    = FeeMarket()
         bc.store         = None
         bc.confirmed_tx_hashes = set()
@@ -1815,7 +1919,6 @@ class Blockchain:
             bc._index_block_txs(blk)
         bc.orphan_blocks         = {}
         bc.side_blocks           = {}
-        bc.pre_confirmed         = {}
         bc.confirmed_tx_hashes   = set()
         bc.fee_market            = FeeMarket()
         # Rebuild the confirmed TX hash set
@@ -1965,8 +2068,11 @@ class Blockchain:
         hard = max(self.checkpoints.HARDCODED, default=0)
         if fork_at < hard:
             return False, "fork before a hardcoded checkpoint"
-        if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]) and not self._branch_lock(branch, fork_at):
+        branch_locked = self._branch_lock(branch, fork_at)
+        if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]) and not branch_locked:
             return False, "less work"
+        if not branch_locked and self._branch_ilock_conflict(branch):
+            return False, "branch conflicts with an InstantLock"
         ok, msg = self._adopt_chain(self.chain[:fork_at] + branch, fork_at)
         if not ok:
             # The caller answers "Orphan block" for every block whose branch was not adopted, so without this line a
@@ -2018,6 +2124,9 @@ class Blockchain:
             return False, f"Reorg rejected: block #{self.locked_height} is ChainLocked (fork at #{fork_at})"
         if fork_at < max(self.checkpoints.HARDCODED, default=0):
             return False, f"Reorg rejected: cannot roll back to before a checkpoint, to block #{fork_at}"
+        if (fork_at < len(candidate) and self._branch_ilock_conflict(candidate[fork_at:])
+                and not self._branch_lock(candidate[fork_at:], fork_at)):
+            return False, "Reorg rejected: the candidate chain conflicts with an InstantLock"
         return self._adopt_chain(candidate, fork_at)
 
     def _take_state(self, shadow: "Blockchain") -> None:

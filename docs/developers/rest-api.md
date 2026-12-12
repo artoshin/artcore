@@ -18,10 +18,11 @@ mining and attestation endpoints, 60 per minute for `/network/map`. A `429` repl
 | `GET /stats` | height, rewards, supply, difficulty, validator counts, mempool size, NFT rarity counts |
 | `GET /chain?size=20&offset=0` | the latest blocks (at most 100 per call), newest last |
 | `GET /block/<height>` | one block with its transactions and `total_fees` |
-| `GET /tx/<txid>` | a transaction (a prefix of the hash works): `block_idx` and `confirmations` when confirmed, `"status": "pending"` in the mempool |
+| `GET /tx/<txid>` | a transaction (a prefix of the hash works): `block_idx` and `confirmations` when confirmed, `"status": "pending"` and `instant: {locked, weight_pct, validators}` (InstantLock) in the mempool |
 | `GET /mempool` | mempool statistics and the first 50 waiting transactions |
 | `GET /fee?size=250` | fee rates per byte (`low_priority`, `medium_priority`, `high_priority`) and totals for a transaction of `size` bytes |
 | `GET /chainlock` | the highest ChainLocked block, lock depth, the validator set's weight |
+| `GET /ilock/<txid>` | InstantLock status of an unmined transaction and the validator signatures this node holds ([31-instant-lock.md](../31-instant-lock.md)) |
 | `GET /search?q=` | finds a block number, block hash, txid (or its prefix, so a token or collection id finds the transaction that created it), address or NFT id |
 
 ## Addresses
@@ -95,6 +96,7 @@ use the same symbol: symbols are not unique, only the id is). Which tokens are v
 | `GET /mine/candidate?miner=<addr>` | – | external miners: a block template paying `miner` (503 while the node is still syncing) |
 | `POST /blocks/receive` | a mined block | external miners |
 | `GET /attest/todo/<addr>` / `POST /attest` | – / a signed attestation | validator software |
+| `GET /ilock/todo/<addr>?wait=10` / `POST /ilock` | – / a signed ilock | validator software (InstantLock; `wait` long-polls up to 20 s) |
 
 `/node/*` endpoints (mining switch, peers, saving) answer only on the node's own machine and are refused through a proxy.
 

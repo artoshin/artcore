@@ -188,6 +188,7 @@ def create_node(chain_ref: list, peers: Set[str],
         p2p_net.geo_country = _geo.country      # report our peers' countries (codes only, network/geo.py) to our peers
     app.config["BLOCK_RELAY"]  = p2p_net.broadcast_block          # blocks posted to /blocks/receive (external miners)
     app.config["ATTEST_RELAY"] = p2p_net.broadcast_attestation    # attestations posted to /attest (validators)
+    app.config["ILOCK_RELAY"]  = p2p_net.broadcast_ilock          # ilocks posted to /ilock (validators, InstantLock)
 
     # Peers learned in earlier runs survive a restart (testnet_data/peers.json): a node can rejoin the
     # network even when the peers it was started with are down.
@@ -293,7 +294,10 @@ def run_attest_loop(chain_ref, wallets, state: dict, interval: float = 1.0, rela
         try:
             c = chain_ref[0]
             for w in wallets:
+                promises = guard.locked_by(w.address) if hasattr(guard, "locked_by") else {}
                 for item in c.attest_todo(w.address):
+                    if promises and _attest_contradicts(c, item["height"], item["hash"], promises):
+                        continue                         # InstantLock: never attest a block against our own lock (slashable)
                     if not guard.record(w.address, item["height"], item["hash"]):
                         continue                         # a different block was signed at this height: never sign twice
                     tx = w.create_attestation(c.chain_id, item["height"], item["hash"])
@@ -302,6 +306,38 @@ def run_attest_loop(chain_ref, wallets, state: dict, interval: float = 1.0, rela
                         relay(tx)                                # next block must be able to include it
         except Exception as e:                       # never let the loop die
             print(f"  ⚠️ attest loop: {e}")
+        time.sleep(interval)
+
+
+def _attest_contradicts(c, height: int, block_hash: str, promises: dict) -> bool:
+    """Does the block (height, hash) of our chain, or an ancestor since our oldest ilock promise, contradict a promise?"""
+    from ..core.instantlock import attest_conflict
+    if height >= len(c.chain) or c.chain[height].hash != block_hash:
+        return True                                      # not on our chain: do not sign what we cannot check
+    lo = max(0, min(p["h"] for p in promises.values()) - 2)
+    return attest_conflict(c.chain[lo:height + 1], promises) is not None
+
+
+def run_ilock_loop(chain_ref, wallets, state: dict, interval: float = 0.2, relay=None, guard=None):
+    """Validator node loop for InstantLock (docs/31-instant-lock.md): lock every mempool transaction that qualifies, at most
+    one transaction per (sender, nonce) ever (the guard records the promise on disk before the signature leaves)."""
+    from ..validator.guard import AttestGuard
+    from ..core.instantlock import sign_ilock
+    guard = guard or AttestGuard()
+    while state.get("active", True):
+        try:
+            c = chain_ref[0]
+            for w in wallets:
+                for item in c.ilock_todo(w.address):
+                    h = c.height
+                    if not guard.record_ilock(w.address, item["from"], item["nonce"], item["tx"], h):
+                        continue                         # another transaction was locked for this nonce: never sign twice
+                    m = sign_ilock(w, c.chain_id, h, item["from"], item["nonce"], item["tx"])
+                    ok, msg = c.add_ilock(m)
+                    if ok and msg == "new" and relay:
+                        relay(m)
+        except Exception as e:
+            print(f"  ⚠️ ilock loop: {e}")
         time.sleep(interval)
 
 
@@ -670,6 +706,50 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
             return jsonify({"ok": ok, "msg": msg}), (200 if ok else 400)
         except (KeyError, ValueError, TypeError) as e:
             return jsonify({"ok": False, "error": f"Bad attestation: {e}"}), 400
+
+    # ── InstantLock (rules v12, docs/31-instant-lock.md) ──────
+    @app.route("/ilock", methods=["POST"])
+    @limiter.limit("1200 per minute")
+    def ilock_submit():
+        """An ilock signed by a validator (remote validators: standalone.py). Spread to every node over P2P."""
+        data = request.json
+        if not isinstance(data, dict) or len(str(data)) > 4_000:
+            return jsonify({"ok": False, "error": "Invalid ilock"}), 400
+        ok, msg = chain_ref[0].add_ilock(data)
+        relay = app.config.get("ILOCK_RELAY")
+        if ok and msg == "new" and relay:
+            try: relay({k: data[k] for k in ("validator", "pk", "height", "from", "nonce", "tx", "sig")})
+            except Exception: pass
+        return jsonify({"ok": ok, "msg": msg}), (200 if ok else 400)
+
+    @app.route("/ilock/todo/<addr>")
+    @limiter.limit("600 per minute")
+    def ilock_todo(addr):
+        """Transactions validator `addr` may lock now. ?wait=N (seconds, at most 20): long-poll until there is something."""
+        if not _ADDR_RE.fullmatch(addr):
+            return jsonify({"ok": False, "error": "Invalid address"}), 400
+        try:
+            wait = max(0.0, min(20.0, float(request.args.get("wait", 0))))
+        except ValueError:
+            wait = 0.0
+        c, end = chain_ref[0], time.time() + wait
+        todo = c.ilock_todo(addr)
+        while not todo and time.time() < end:
+            time.sleep(0.1)
+            c = chain_ref[0]
+            todo = c.ilock_todo(addr)
+        return jsonify({"ok": True, "validator": addr, "chain_id": c.chain_id, "height": c.height, "todo": todo})
+
+    @app.route("/ilock/<txh>")
+    def ilock_get(txh):
+        """InstantLock status of an unmined transaction and the signatures this node holds."""
+        if not re.fullmatch(r"[0-9a-f]{64}", txh or ""):
+            return jsonify({"ok": False, "error": "Invalid transaction hash"}), 400
+        c = chain_ref[0]
+        sigs = []
+        for per_tx in list(c.ilocks.by_key.values()):
+            sigs.extend(per_tx.get(txh, {}).values())
+        return jsonify({"ok": True, "tx": txh, **c.ilock_status(txh), "ilocks": sigs})
 
     @app.route("/blocks/receive", methods=["POST"])
     @limiter.limit(os.environ.get("ARTCOIN_BLOCK_RATE", "20 per minute"))   # DoS protection (tunable for very fast block times)

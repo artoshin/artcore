@@ -43,6 +43,15 @@ Apps for developers (no consensus change):
     fairUnlock`, `withAppFee`, `client.fair / fairs`; CLI `fair-create`, `fair-mint`, `fair-close`, `fair-unlock`, `fairs`,
     `fair` and `--app-fee`. Wallet extension 0.5.1 shows fair-mint actions and app fees in its approval window.
   - Python and Rust cores agree on a new golden chain (29 blocks, 22 refused variants). Guide: `docs/developers/fair-mint.md`.
+- **InstantLock (rules v12, consensus change): payments final in seconds.** Validators lock a payment within seconds of
+  it entering the mempool (more than 2/3 of the capped ChainLock weight, the ChainLock validator set); from then on no
+  other transaction of that sender with that nonce enters any mempool, a block that contradicts the lock does not become
+  a node's tip (unless its branch is ChainLocked) and validators never attest one. Breaking a lock is slashable: two new
+  kinds of `validator_slash` evidence ("ilock", "ilock_attest"). Locks cover `transfer`, `art_multisend`,
+  `token_transfer` and `token_multisend`; money received is shown as paid at once and spendable after its block. No
+  extra fee. Testnet from block 25,000; mainnet from its genesis (locks start with the validators at block 1,000).
+  REST `GET /ilock/<txid>`, `GET /ilock/todo/<validator>`, `POST /ilock`, `instant` in `GET /tx/<txid>`; SDK
+  `waitInstant`, `instantStatus`. The unused `pre_confirm` code is removed. Spec: `docs/31-instant-lock.md`.
 - **Fair-mint stress test: `tools/stress_fair.py`.** Funds up to 10,000 throw-away wallets and runs eight fair-mint
   scenarios (free, paid, pool reserve, locked premine, closed after its end, app fees, a pool the creator makes by hand,
   a burn during the mint), trades on the pools and the order book with app fees, sends transactions that must be

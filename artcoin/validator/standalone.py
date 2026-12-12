@@ -12,7 +12,7 @@ Usage:
   python validator_standalone.py apy                 # compute APY
 """
 
-import sys, os, json, argparse, hashlib, math, time
+import sys, os, json, argparse, hashlib, math, time, threading
 
 # Run as a script (`python3 artcoin/validator/standalone.py ...`) only this folder is on sys.path: put the project root on it,
 # so that `import artcoin.*` (the banner, the shared constants) works from any working directory.
@@ -546,12 +546,101 @@ def cmd_apy(node):
     print(f"  {DM}* Higher NFT boost increases validator APY{RS}")
     print(f"  {DM}* Higher stake decreases APY (dilution){RS}")
 
+_GUARD_LOCK = threading.Lock()
+
+
 def _guard_load(path):
-    """v4 double-signing guard (same format as artcoin/validator/guard.py): {validator: {height: hash}} on disk."""
+    """v4 double-signing guard (same format as artcoin/validator/guard.py): {validator: {height: hash}} on disk, and under
+    "_ilocks" the InstantLock promises {validator: {"sender:nonce": {"tx", "h"}}}."""
     if not path or not os.path.exists(path):
-        return {}
+        return {"_ilocks": {}}
     with open(path, encoding="utf-8") as f:        # unreadable = stop: forgetting what was signed could get us slashed
-        return {v: {int(h): x for h, x in d.items()} for v, d in json.load(f).items()}
+        raw = json.load(f)
+    il = raw.pop("_ilocks", {})
+    out = {v: {int(h): x for h, x in d.items()} for v, d in raw.items()}
+    out["_ilocks"] = il
+    return out
+
+
+def _guard_write(path, signed):
+    if not path:
+        return
+    out = {v: {str(h): x for h, x in sorted(m.items())} for v, m in signed.items() if v != "_ilocks"}
+    if signed.get("_ilocks"):
+        out["_ilocks"] = signed["_ilocks"]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+        f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _guard_record_ilock(path, signed, validator, sender, nonce, txh, height):
+    """InstantLock: True if this validator may lock `txh` for (sender, nonce) -- never a second transaction for one nonce."""
+    with _GUARD_LOCK:
+        d = signed.setdefault("_ilocks", {}).setdefault(validator, {})
+        k = f"{sender}:{int(nonce)}"
+        if k in d:
+            return d[k]["tx"] == txh
+        d[k] = {"tx": txh, "h": int(height)}
+        for kk in [kk for kk, e in d.items() if e["h"] < int(height) - 300]:
+            del d[kk]
+        _guard_write(path, signed)
+        return True
+
+
+def ilock_hash(validator, height, sender, nonce, txh, chain_id):
+    memo = json.dumps({"from": sender, "nonce": int(nonce), "tx": txh}, separators=(",", ":"), sort_keys=True)
+    fields = ["artcoin-tx-v2", validator, ZERO_ADDR, 0, 0, int(height), 0, "ilock", memo, chain_id]
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def make_ilock(w, chain_id, height, sender, nonce, txh):
+    """The ilock message POST /ilock expects (docs/31-instant-lock.md)."""
+    return {"validator": w["address"], "pk": w.get("public_key_hex", ""), "height": int(height), "from": sender,
+            "nonce": int(nonce), "tx": txh, "chain_id": chain_id,
+            "sig": sign_message(w["private_key_hex"], ilock_hash(w["address"], height, sender, nonce, txh, chain_id))}
+
+
+def ilock_once(node, w, signed, guard_path=None, wait=10):
+    """Long-poll the node for payments to lock, lock each (at most one transaction per sender and nonce, ever)."""
+    r = api(node, f"/ilock/todo/{w['address']}?wait={int(wait)}", timeout=int(wait) + 10)
+    if not r or not r.get("ok"):
+        return -1
+    n = 0
+    for item in r.get("todo", []):
+        if not _guard_record_ilock(guard_path, signed, w["address"], item["from"], item["nonce"], item["tx"], r["height"]):
+            continue
+        res = api(node, "/ilock", "POST", make_ilock(w, r["chain_id"], r["height"], item["from"], item["nonce"], item["tx"]))
+        n += 1 if res.get("ok") else 0
+    return n
+
+
+_TAINT = {}          # block hash -> True if it or an ancestor contradicts one of our InstantLock promises
+
+
+def _block_tainted(node, signed, validator, height):
+    """Does our chain's block at `height`, or an ancestor since our oldest promise, contradict an ilock promise of ours?"""
+    promises = signed.get("_ilocks", {}).get(validator, {})
+    if not promises:
+        return False
+    lo = max(0, min(e["h"] for e in promises.values()) - 2)
+    verdict = False
+    for h in range(lo, int(height) + 1):
+        b = api(node, f"/block/{h}")
+        if not b or "hash" not in b:
+            return True                              # cannot check: do not sign
+        if b["hash"] in _TAINT:
+            verdict = _TAINT[b["hash"]] or verdict
+            continue
+        bad = verdict
+        for t in (b.get("transactions") or [])[1:]:
+            e = promises.get(f"{t.get('sender')}:{t.get('nonce')}")
+            if e is not None and e["tx"] != tx_hash_of(t):
+                bad = True
+        _TAINT[b["hash"]] = verdict = bad
+    return verdict
+
 
 def _guard_record(path, signed, validator, height, block_hash):
     """True if (validator, height, block_hash) may be signed; remembers it on disk BEFORE the signature is sent."""
@@ -562,12 +651,8 @@ def _guard_record(path, signed, validator, height, block_hash):
     d[int(height)] = block_hash
     for h in sorted(d)[:-4096]:
         del d[h]
-    if path:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({v: {str(h): x for h, x in sorted(m.items())} for v, m in signed.items()}, f)
-            f.flush(); os.fsync(f.fileno())
-        os.replace(tmp, path)
+    with _GUARD_LOCK:
+        _guard_write(path, signed)
     return True
 
 def attest_once(node, w, guard_path=None):
@@ -578,8 +663,11 @@ def attest_once(node, w, guard_path=None):
     if not r or not r.get("ok"):
         return -1
     n = 0
-    signed = _guard_load(guard_path)
+    signed = _SIGNED.get(guard_path) or _SIGNED.setdefault(guard_path, _guard_load(guard_path))
     for item in r.get("todo", []):
+        if _block_tainted(node, signed, w["address"], item["height"]):
+            print(f"  {YL}! block #{item['height']} contradicts a payment this validator locked: not attesting it{RS}")
+            continue
         if not _guard_record(guard_path, signed, w["address"], item["height"], item["hash"]):
             print(f"  {YL}! block #{item['height']}: a different block was already signed at this height (reorganisation); "
                   f"not signing again (double signing is slashed){RS}")
@@ -593,6 +681,9 @@ def attest_once(node, w, guard_path=None):
             print(f"  {YL}✗ block #{item['height']}: {res.get('msg') or res.get('error')}{RS}")
     return n
 
+_SIGNED = {}          # guard path -> the loaded guard (shared by the attest and the InstantLock threads)
+
+
 def cmd_attest(node, wallet_path, interval=5.0, once=False):
     """Run as a validator node: keep signing the blocks of the chain. Leave it
     running -- a block you do not attest in time pays you nothing."""
@@ -602,6 +693,16 @@ def cmd_attest(node, wallet_path, interval=5.0, once=False):
     guard = wallet_path + ".attest_guard.json"
     print(f"  Validator node: attesting as {w['address']} -> {node}  (Ctrl+C to stop)")
     print(f"  double-signing guard: {guard}  (keep it: it remembers what this validator signed)")
+    signed = _SIGNED.setdefault(guard, _guard_load(guard))
+    if not once:
+        def _locker():                               # InstantLock: payments are locked within a second, not every `interval`
+            while True:
+                try:
+                    if ilock_once(node, w, signed, guard) < 0:
+                        time.sleep(2)
+                except Exception:
+                    time.sleep(2)
+        threading.Thread(target=_locker, daemon=True).start()
     try:
         while True:
             if attest_once(node, w, guard) < 0:

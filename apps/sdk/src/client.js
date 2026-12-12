@@ -140,6 +140,27 @@ export class ArtcoinClient {
     }
   }
 
+  /** InstantLock (rules v12): `{locked, weight_pct, validators}` of an unmined transaction. */
+  async instantStatus(hash) {
+    return this.get(`/ilock/${hash}`);
+  }
+
+  /**
+   * Wait until a payment is final for a shop: locked by the validators (InstantLock, usually 1-3 s) or already in a block.
+   * Resolves `{instant: true}` when locked, `{instant: false, block}` when it was mined first, and rejects after `timeout`
+   * (then wait for a block with `waitFor`; the payment is not lost).
+   */
+  async waitInstant(hash, { timeout = 5000, interval = 250 } = {}) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const t = await this.transaction(hash).catch(() => null);
+      if (t && t.block_idx !== undefined) return { instant: false, block: t.block_idx };
+      if (t && t.instant && t.instant.locked) return { instant: true, ...t.instant };
+      if (Date.now() > end) throw new Error(`Transaction ${hash.slice(0, 16)}… not locked within ${timeout / 1000} s`);
+      await sleep(interval);
+    }
+  }
+
   // actions whose ART amount depends on chain state: look it up first
   _resolvingActions() {
     const self = this;

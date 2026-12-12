@@ -136,3 +136,11 @@ fn replay(file: &str) {
     assert_eq!(checked_rejects, rejects.len());
     assert_eq!(chain.state_hash(), s(&g["final_state_hash"]));
 }
+
+/// Rules v12 InstantLock slashing evidence (docs/31-instant-lock.md section 6): kinds "ilock" (two ilocks for one sender and
+/// nonce) and "ilock_attest" (an ilock and an attestation of a descendant of a contradicting block) accepted, 14 broken
+/// variants refused, as the Python node decided.
+#[test]
+fn instantlock_slashing_golden_chain() {
+    replay("golden_chain_ilock.json");
+}

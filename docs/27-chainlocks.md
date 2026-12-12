@@ -114,9 +114,8 @@ exactly as before.
   prevent locks (the chain then falls back to proof of work). This is why locks start only at `CHAINLOCK_MIN_VALIDATORS`.
   The 1/3 cap stops one large validator, not one owner who splits a large stake over several validator addresses.
 * The last `CHAINLOCK_DEPTH` blocks are protected by proof of work only, as in Bitcoin.
-* InstantLock (locking single transactions before they are mined) is designed (`(sender, nonce) → tx_hash`, a block that
-  contradicts a locked transaction is invalid) but not implemented; it is planned for a later fork after ChainLocks have run
-  for several months.
+* InstantLock (locking single transactions before they are mined) is implemented in rules v12 without a new block-validity
+  rule: see `31-instant-lock.md`.
 
 ## 9. Change in v1.01: the testnet split of 6 December 2026
 

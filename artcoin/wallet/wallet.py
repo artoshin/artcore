@@ -311,6 +311,29 @@ class Wallet:
             {"validator": a["sender"], "height": int(a["nonce"]), "pk": a["public_key"],
              "a": {"hash": a["memo"], "sig": a["signature"]}, "b": {"hash": b["memo"], "sig": b["signature"]}}), **kw)
 
+    def ilock_slash_tx(self, blockchain, ilock_a: dict, ilock_b: dict, **kw):
+        """InstantLock (rules v12): report a validator that locked two different transactions for one (sender, nonce).
+        `ilock_a` / `ilock_b` are the two ilock messages."""
+        a, b = ilock_a, ilock_b
+        if a["validator"] != b["validator"] or a["from"] != b["from"] or a["nonce"] != b["nonce"] or a["pk"] != b["pk"]:
+            raise ValueError("the two ilocks must be by the same validator for the same sender and nonce")
+        return self.create_action(blockchain, "validator_slash", memo=self._j(
+            {"kind": "ilock", "validator": a["validator"], "pk": a["pk"], "from": a["from"], "nonce": int(a["nonce"]),
+             "a": {"height": int(a["height"]), "tx": a["tx"], "sig": a["sig"]},
+             "b": {"height": int(b["height"]), "tx": b["tx"], "sig": b["sig"]}}), **kw)
+
+    def ilock_attest_slash_tx(self, blockchain, ilock: dict, attestation, **kw):
+        """InstantLock (rules v12): report a validator that locked a payment and then attested a block of this chain that
+        contradicts it (or a descendant of one)."""
+        at = attestation.to_dict() if hasattr(attestation, "to_dict") else dict(attestation)
+        if at["sender"] != ilock["validator"]:
+            raise ValueError("the ilock and the attestation must be by the same validator")
+        return self.create_action(blockchain, "validator_slash", memo=self._j(
+            {"kind": "ilock_attest", "validator": ilock["validator"], "pk": ilock["pk"],
+             "ilock": {"height": int(ilock["height"]), "from": ilock["from"], "nonce": int(ilock["nonce"]),
+                       "tx": ilock["tx"], "sig": ilock["sig"]},
+             "attest": {"height": int(at["nonce"]), "hash": at["memo"], "sig": at["signature"]}}), **kw)
+
     def stake_tx(self, blockchain, validator: str, amount_art, **kw):
         return self.create_action(blockchain, "stake", memo=self._j(
             {"validator": validator, "amount": art_to_artoshi(amount_art)}), **kw)

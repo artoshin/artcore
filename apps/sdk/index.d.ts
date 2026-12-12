@@ -213,6 +213,10 @@ export class ArtcoinClient {
   send(wallet: Wallet, action: Action | Promise<Action>, opts?: { fee?: Int; nonce?: Int }): Promise<Sent>;
   sendMany(wallet: Wallet, actions: (Action | Promise<Action>)[], opts?: { fee?: Int }): Promise<Sent[]>;
   waitFor(hash: string, o?: { confirmations?: number; timeout?: number; interval?: number }): Promise<any>;
+  /** InstantLock status of an unmined transaction. */
+  instantStatus(hash: string): Promise<{ locked: boolean; weight_pct: number; validators: number; ilocks: any[] }>;
+  /** Resolves when validators locked the payment (instant: true) or it was mined (instant: false); rejects after timeout. */
+  waitInstant(hash: string, o?: { timeout?: number; interval?: number }): Promise<{ instant: boolean; block?: number; weight_pct?: number; validators?: number }>;
 }
 
 // ---- wallet extension (window.artcoin) ----

@@ -39,7 +39,7 @@ LAUNCH_WINDOW       = 6 * 3600
 # of forking silently, and a Rust binary refuses a parameter file written for another rule set.
 ADDRESS_VERSION     = 1          # address v1 (docs/29-address-v1.md): ART1 + SHA-256 of the ECDSA key and the rescue-key commitment.
                                  #     Part of the parameter hash, so nodes using the earlier 128-bit address refuse these at the handshake.
-RULES_VERSION       = 11         # v11: fair mint (token_fair_*) and app_fee. v10: per-feature activation heights, ArtName prices and fee split, allowlist mints.
+RULES_VERSION       = 12         # v12: InstantLock (ilock slashing evidence, docs/31-instant-lock.md). v11: fair mint (token_fair_*) and app_fee. v10: per-feature activation heights, ArtName prices and fee split, allowlist mints.
                                  # v9: vaults (vaults.py): multisig, time locks / vesting, HTLC.
                                  # v8: ArtNames (names.py) and name listings / auctions.
                                  # v7: ArtNFTs in fixed-price listings and auctions (market.py).
@@ -219,6 +219,7 @@ ORDERBOOK_FEE_BPS       = 10                      # order book: 0.10 % of the qu
 AMM_FEE_BPS             = 30                      # constant-product pools: 0.30 %, stays in the pool (liquidity providers)
 AMM_MINIMUM_LIQUIDITY   = 1_000                   # LP shares locked forever by the first deposit of every pool
 # Fair mint (docs/21-assets.md section 2b): a token that anyone mints in fixed lots, like an inscription token.
+ILOCK_ACTIVATION_HEIGHT     = 0           # InstantLock (rules v12, docs/31-instant-lock.md): ilocks + slashing evidence; locks need the ChainLock set
 FAIR_MINT_ACTIVATION_HEIGHT = 52_500      # token_fair_* and app_fee: with the assets on mainnet (testnet / regtest lower)
 FAIR_MAX_MINTS              = 10_000_000  # most lots one fair token may offer
 FAIR_MAX_PER_TX             = 20          # most lots one token_fair_mint may take (the token may set fewer)

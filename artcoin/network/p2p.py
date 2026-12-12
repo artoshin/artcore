@@ -372,6 +372,7 @@ class P2PNetwork:
             "block":     self._on_block,
             "tx":        self._on_tx,
             "attest":    self._on_attest,
+            "ilock":     self._on_ilock,
             "ping":      self._on_ping,
             "pong":      lambda p, d: None,
             "getpeers":  self._on_getpeers,
@@ -419,6 +420,7 @@ class P2PNetwork:
             peer.send("verack", {"version": PROTOCOL_VERSION, "height": self.chain_ref[0].height, "chain_id": self.chain_ref[0].chain_id,
                                  "params_hash": self._params_hash(), "testnet": self.testnet, "user_agent": "ArtCoin/3.0", "node_id": self.node_id})
             self._send_attestation_pool(peer)
+            self._send_ilock_pool(peer)
             peer.handshaked = True
             return
         nonce_i, pub_i = data.get("nonce"), data.get("pubkey")
@@ -468,6 +470,7 @@ class P2PNetwork:
             return
         peer.handshaked = True
         self._send_attestation_pool(peer)
+        self._send_ilock_pool(peer)
 
     def load_identity(self, path: Optional[str]):
         """Use the node's persistent identity key (created on first use): its node id survives restarts and IP changes."""
@@ -540,6 +543,7 @@ class P2PNetwork:
         # Exchange peer lists
         peer.send("getpeers", {})
         self._send_attestation_pool(peer)
+        self._send_ilock_pool(peer)
 
     def _on_getblocks(self, peer: PeerConnection, data: dict):
         from_h = data.get("from_height", 0)
@@ -676,6 +680,32 @@ class P2PNetwork:
             return
         for tx in pool:
             peer.send("attest", {"tx": tx.to_dict()})
+
+    def _send_ilock_pool(self, peer: PeerConnection):
+        """A peer that has just finished its handshake gets the ilocks we hold for unmined transactions (InstantLock)."""
+        try:
+            msgs = [m for per_tx in list(self.chain_ref[0].ilocks.by_key.values())
+                    for sigs in per_tx.values() for m in sigs.values()][:2000]
+        except Exception:
+            return
+        for m in msgs:
+            peer.send("ilock", {"ilock": m})
+
+    def _on_ilock(self, peer: PeerConnection, data: dict):
+        """A validator's InstantLock signature relayed by a peer (docs/31-instant-lock.md)."""
+        m = data.get("ilock") if isinstance(data, dict) else None
+        if not isinstance(m, dict):
+            self._penalize(peer, 10, "malformed ilock")
+            return
+        try:
+            ok, msg = self.chain_ref[0].add_ilock(m)
+        except Exception:
+            self._penalize(peer, 10, "ilock validation crashed")
+            return
+        if ok and msg == "new":
+            self.broadcast_except("ilock", {"ilock": m}, peer)
+        elif not ok and "signature" in msg.lower():
+            self._penalize(peer, 15, f"invalid ilock signature: {msg}")
 
     def _on_attest(self, peer: PeerConnection, data: dict):
         """A validator's signed attestation relayed by a peer. Without this, an attestation sent
@@ -1151,6 +1181,9 @@ class P2PNetwork:
 
     def broadcast_attestation(self, tx):
         self.broadcast("attest", {"tx": tx.to_dict()})
+
+    def broadcast_ilock(self, m: dict):
+        self.broadcast("ilock", {"ilock": m})
 
     def broadcast_tx(self, tx):
         self.broadcast("tx", {"tx": tx.to_dict()})

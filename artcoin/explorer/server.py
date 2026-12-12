@@ -177,7 +177,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                     })
         for tx in bc.pending_tx:
             if tx.tx_hash().startswith(tx_hash):
-                return jsonify({**tx.to_dict(), "status": "pending"})
+                return jsonify({**tx.to_dict(), "status": "pending", "instant": chain_ref[0].ilock_status(tx.tx_hash())})
         return jsonify({"error": "TX not found"}), 404
 
     def _primary_name(bc, addr):

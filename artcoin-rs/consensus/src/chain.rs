@@ -90,6 +90,9 @@ pub struct Chain {
     recent: VecDeque<(i128, String)>,
     /// `miner` of the last NAME_FEE_WINDOW blocks (genesis excluded), oldest first: the ArtName fee split (rules v10)
     recent_miners: Vec<String>,
+    /// rules v12 InstantLock evidence: the last MAX_REORG_DEPTH+1 blocks as `(height, hash, [(sender, nonce, tx hash)])` of
+    /// their user transactions (Python reads `bc.chain` directly)
+    recent_txs: VecDeque<(i128, String, Vec<(String, i128, String)>)>,
     confirmed: HashSet<String>,
     confirmed_order: VecDeque<String>,
 }
@@ -153,7 +156,9 @@ impl Chain {
         let mut state = state;
         state.utxo.set_maturity(p.coinbase_maturity);
         state.utxo.set_unshield_delay(p.unshield_delay);
-        Chain { p, testnet, ctx, state, genesis: g, recent, recent_miners: Vec::new(), confirmed: HashSet::new(), confirmed_order: VecDeque::new() }
+        let mut recent_txs = VecDeque::new();
+        recent_txs.push_back((0, g.hash.clone(), Vec::new()));
+        Chain { p, testnet, ctx, state, genesis: g, recent, recent_miners: Vec::new(), recent_txs, confirmed: HashSet::new(), confirmed_order: VecDeque::new() }
     }
 
     /// Continue from a snapshot instead of replaying the chain. `tail` = the last blocks (consecutive, ending at
@@ -165,7 +170,8 @@ impl Chain {
             return Err("snapshot belongs to a different chain".into());
         }
         let height = state.tip_height as i128;
-        let need = ((height + 1) as usize).min(11usize.max(p.attest_window as usize + 1).max(assets::NAME_FEE_WINDOW + 1));
+        let need = ((height + 1) as usize)
+            .min(11usize.max(p.attest_window as usize + 1).max(assets::NAME_FEE_WINDOW + 1).max(p.max_reorg_depth as usize + 1));
         if tail.len() < need {
             return Err(format!("snapshot needs the last {need} blocks, got {}", tail.len()));
         }
@@ -194,7 +200,14 @@ impl Chain {
             tail.iter().rev().take(p.attest_window as usize + 1).rev().map(|b| (b.index, b.hash.clone())).collect();
         let all: Vec<String> = tail.iter().filter(|b| b.index >= 1).map(|b| b.miner.clone()).collect();
         let recent_miners: Vec<String> = all[all.len().saturating_sub(assets::NAME_FEE_WINDOW)..].to_vec();
-        let mut c = Chain { p, testnet, ctx, state, genesis: fresh.genesis.clone(), recent, recent_miners, confirmed: HashSet::new(), confirmed_order: VecDeque::new() };
+        let recent_txs: VecDeque<(i128, String, Vec<(String, i128, String)>)> = tail
+            .iter()
+            .rev()
+            .take(p.max_reorg_depth as usize + 1)
+            .rev()
+            .map(|b| (b.index, b.hash.clone(), Self::user_tx_keys(b)))
+            .collect();
+        let mut c = Chain { p, testnet, ctx, state, genesis: fresh.genesis.clone(), recent, recent_miners, recent_txs, confirmed: HashSet::new(), confirmed_order: VecDeque::new() };
         c.state.utxo.set_maturity(c.p.coinbase_maturity);
         c.state.utxo.set_unshield_delay(c.p.unshield_delay);
         c.remember(confirmed);
@@ -423,9 +436,164 @@ impl Chain {
         }
     }
 
+    /// (sender, nonce, tx hash) of the user transactions of a block (InstantLock evidence).
+    fn user_tx_keys(b: &Block) -> Vec<(String, i128, String)> {
+        b.transactions.iter().skip(1).filter(|t| is_user_type(&t.tx_type)).map(|t| (t.sender.clone(), t.nonce, t.tx_hash())).collect()
+    }
+
+    /// The transaction tuple an ilock signature covers (`instantlock.ilock_tx`).
+    fn ilock_tuple(chain_id: &str, validator: &str, height: i128, sender: &str, nonce: i128, txh: &str, pk: &str, sig: &str) -> Transaction {
+        Transaction {
+            sender: validator.to_string(),
+            recipient: ZERO_ADDR.to_string(),
+            amount: 0,
+            fee: 0,
+            nonce: height,
+            timestamp: 0,
+            tx_type: "ilock".to_string(),
+            memo: format!("{{\"from\":\"{sender}\",\"nonce\":{nonce},\"tx\":\"{txh}\"}}"),
+            signature: sig.to_string(),
+            public_key: pk.to_string(),
+            chain_id: chain_id.to_string(),
+        }
+    }
+
+    fn sig_ok(t: &Transaction) -> bool {
+        verify_sender(&t.sender, &t.public_key, &t.signature, &t.tx_hash()).is_ok()
+    }
+
+    /// rules v12 `actions.ilock_evidence_problem` (docs/31-instant-lock.md section 6). Returns the validator's address.
+    fn ilock_evidence_problem(&self, chain_id: &str, d: &BTreeMap<String, PyJson>, reg: &crate::registry::Registry, block_index: i128) -> Result<String, String> {
+        let invalid = || "Invalid validator_slash payload".to_string();
+        if block_index < self.p.ilock_activation_height.min(i128::MAX as u64) as i128 {
+            return Err(format!("InstantLock evidence is not active before block {}", self.p.ilock_activation_height));
+        }
+        let hex64 = |x: &str| x.len() == 64 && x.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        let sender_ok = |x: &str| !x.is_empty() && x.len() <= 128 && x.bytes().all(|c| c.is_ascii_alphanumeric());
+        let int0 = |v: &PyJson| match v {
+            PyJson::Int(h) if *h >= 0 => Some(*h),
+            _ => None,
+        };
+        fn keys(m: &BTreeMap<String, PyJson>) -> Vec<&str> {
+            m.keys().map(|k| k.as_str()).collect()
+        }
+        let s = |v: &PyJson| v.as_str().map(|x| x.to_string());
+        let target = |validator: &str, lowest: i128| -> Result<(), String> {
+            let v = reg.validators.get(validator).ok_or("Validator not found")?;
+            if v.slash_count > 0 {
+                return Err("Validator already slashed".into());
+            }
+            if lowest < v.registered_at {
+                return Err("Slash evidence is older than the validator's registration".into());
+            }
+            Ok(())
+        };
+        match d.get("kind").and_then(|k| k.as_str()) {
+            Some("ilock") => {
+                if keys(d) != ["a", "b", "from", "kind", "nonce", "pk", "validator"] {
+                    return Err(invalid());
+                }
+                let validator = s(&d["validator"]).ok_or_else(invalid)?;
+                let pk = s(&d["pk"]).ok_or_else(invalid)?;
+                let from = s(&d["from"]).filter(|x| sender_ok(x)).ok_or_else(invalid)?;
+                let nonce = int0(&d["nonce"]).ok_or_else(invalid)?;
+                let mut items: Vec<(i128, String, String)> = vec![];
+                for k in ["a", "b"] {
+                    let e = d[k].as_obj().ok_or_else(invalid)?;
+                    if keys(e) != ["height", "sig", "tx"] {
+                        return Err(invalid());
+                    }
+                    let h = int0(&e["height"]).ok_or_else(invalid)?;
+                    let txh = s(&e["tx"]).filter(|x| hex64(x)).ok_or_else(invalid)?;
+                    let sig = s(&e["sig"]).filter(|x| !x.is_empty()).ok_or_else(invalid)?;
+                    items.push((h, txh, sig));
+                }
+                if chain_id != self.state.chain_id {
+                    return Err("Chain ID mismatch".into());
+                }
+                if items[0].1 == items[1].1 {
+                    return Err("Slash evidence must name two different transactions".into());
+                }
+                target(&validator, items[0].0.min(items[1].0))?;
+                for (h, txh, sig) in &items {
+                    if !Self::sig_ok(&Self::ilock_tuple(chain_id, &validator, *h, &from, nonce, txh, &pk, sig)) {
+                        return Err("Invalid slash evidence signature".into());
+                    }
+                }
+                Ok(validator)
+            }
+            Some("ilock_attest") => {
+                if keys(d) != ["attest", "ilock", "kind", "pk", "validator"] {
+                    return Err(invalid());
+                }
+                let validator = s(&d["validator"]).ok_or_else(invalid)?;
+                let pk = s(&d["pk"]).ok_or_else(invalid)?;
+                let il = d["ilock"].as_obj().ok_or_else(invalid)?;
+                let at = d["attest"].as_obj().ok_or_else(invalid)?;
+                if keys(il) != ["from", "height", "nonce", "sig", "tx"] || keys(at) != ["hash", "height", "sig"] {
+                    return Err(invalid());
+                }
+                let il_h = int0(&il["height"]).ok_or_else(invalid)?;
+                let il_from = s(&il["from"]).filter(|x| sender_ok(x)).ok_or_else(invalid)?;
+                let il_nonce = int0(&il["nonce"]).ok_or_else(invalid)?;
+                let il_tx = s(&il["tx"]).filter(|x| hex64(x)).ok_or_else(invalid)?;
+                let il_sig = s(&il["sig"]).filter(|x| !x.is_empty()).ok_or_else(invalid)?;
+                let at_h = int0(&at["height"]).ok_or_else(invalid)?;
+                let at_hash = s(&at["hash"]).filter(|x| hex64(x)).ok_or_else(invalid)?;
+                let at_sig = s(&at["sig"]).filter(|x| !x.is_empty()).ok_or_else(invalid)?;
+                if chain_id != self.state.chain_id {
+                    return Err("Chain ID mismatch".into());
+                }
+                target(&validator, il_h.min(at_h))?;
+                if !Self::sig_ok(&Self::ilock_tuple(chain_id, &validator, il_h, &il_from, il_nonce, &il_tx, &pk, &il_sig)) {
+                    return Err("Invalid slash evidence signature".into());
+                }
+                let att = Transaction {
+                    sender: validator.clone(),
+                    recipient: ZERO_ADDR.to_string(),
+                    amount: 0,
+                    fee: 0,
+                    nonce: at_h,
+                    timestamp: 0,
+                    tx_type: ATTEST_TYPE.to_string(),
+                    memo: at_hash.clone(),
+                    signature: at_sig,
+                    public_key: pk.clone(),
+                    chain_id: chain_id.to_string(),
+                };
+                if !Self::sig_ok(&att) {
+                    return Err("Invalid slash evidence signature".into());
+                }
+                let tip = block_index - 1;
+                let depth = self.p.max_reorg_depth;
+                let in_chain = tip - depth <= at_h
+                    && at_h <= tip
+                    && self.recent_txs.iter().any(|(h, hh, _)| *h == at_h && *hh == at_hash);
+                if !in_chain {
+                    return Err("The attested block is not in this chain".into());
+                }
+                let lo = il_h.max(tip - depth).max(1);
+                for (h, _, keys) in self.recent_txs.iter() {
+                    if *h < lo || *h > at_h {
+                        continue;
+                    }
+                    if keys.iter().any(|(snd, n, txh)| *snd == il_from && *n == il_nonce && *txh != il_tx) {
+                        return Ok(validator);
+                    }
+                }
+                Err("No transaction of the attested chain contradicts the ilock".into())
+            }
+            _ => Err(invalid()),
+        }
+    }
+
     /// v4 `actions.slash_evidence_problem`: two attestations by one registered, not yet slashed validator for two different
     /// blocks at one height, both validly signed for this chain. Returns the validator's address.
-    fn slash_evidence_problem(&self, chain_id: &str, d: &BTreeMap<String, PyJson>, reg: &crate::registry::Registry) -> Result<String, String> {
+    /// Rules v12 adds InstantLock evidence (a "kind" key): `ilock_evidence_problem`.
+    fn slash_evidence_problem(&self, chain_id: &str, d: &BTreeMap<String, PyJson>, reg: &crate::registry::Registry, block_index: i128) -> Result<String, String> {
+        if d.contains_key("kind") {
+            return self.ilock_evidence_problem(chain_id, d, reg, block_index);
+        }
         let invalid = || "Invalid validator_slash payload".to_string();
         let keys: Vec<&str> = d.keys().map(|k| k.as_str()).collect();
         if keys != ["a", "b", "height", "pk", "validator"] {
@@ -687,7 +855,7 @@ impl Chain {
                     Some(d) => d,
                     None => return bad("Invalid validator_slash payload"),
                 };
-                let validator = self.slash_evidence_problem(&tx.chain_id, &d, &sc.reg).map_err(BlockError::Invalid)?;
+                let validator = self.slash_evidence_problem(&tx.chain_id, &d, &sc.reg, sc.block_index).map_err(BlockError::Invalid)?;
                 let tip = sc.tip_height;
                 sc.reg.slash(&validator, who, tip, &self.p, &mut sc.nfts).map_err(BlockError::Invalid)
             }
@@ -904,6 +1072,10 @@ impl Chain {
         }
         while self.recent.len() > self.p.attest_window as usize + 1 {
             self.recent.pop_front();
+        }
+        self.recent_txs.push_back((block.index, block.hash.clone(), Self::user_tx_keys(block)));
+        while self.recent_txs.len() > self.p.max_reorg_depth as usize + 1 {
+            self.recent_txs.pop_front();
         }
         self.state.tip_height = idx;
         self.state.tip_hash = block.hash.clone();

@@ -15,7 +15,7 @@ from artcoin.wallet.wallet import Wallet
 
 REMOTE = {"REMOTE_ADDR": "203.0.113.9"}          # not localhost
 
-PUBLIC_READ = {"/", "/network/map", "/wallet", "/brand/<name>", "/address/<addr>", "/attest/todo/<addr>", "/block/<int:idx>", "/chain", "/fee", "/governance", "/governance/proposals", "/holders",
+PUBLIC_READ = {"/", "/network/map", "/wallet", "/brand/<name>", "/address/<addr>", "/attest/todo/<addr>", "/ilock/todo/<addr>", "/ilock/<txh>", "/block/<int:idx>", "/chain", "/fee", "/governance", "/governance/proposals", "/holders",
                "/mempool", "/mine/candidate", "/nft/<nft_id>", "/nft/license/<addr>", "/nft/merge/options/<addr>", "/nfts", "/pool/info",
                "/search", "/staker/<addr>", "/stats", "/tx/<tx_hash>", "/validator/<addr>", "/validator/requirements", "/validators", "/chainlock",
                # native assets: read-only (explorer/assets_api.py)
@@ -28,7 +28,7 @@ PUBLIC_READ = {"/", "/network/map", "/wallet", "/brand/<name>", "/address/<addr>
                "/spool/params", "/spool/pools", "/spool/pool/<validator>", "/spool/notes/<validator>/<int:denom>", "/spool/spent/<image>"}
 LOCAL_ONLY = {"/node/info", "/node/mine/start", "/node/mine/stop", "/node/p2p", "/node/peers", "/node/peers/add", "/node/save",
               "/node/state_hash", "/node/stats", "/node/sync"}
-VERIFIED_POST = {"/tx/receive", "/attest", "/blocks/receive"}     # the body is a signed transaction / a block with proof of work
+VERIFIED_POST = {"/tx/receive", "/attest", "/ilock", "/blocks/receive"}     # the body is a signed transaction / ilock / a block with proof of work
 POOL_AUTH = {"/pool/join", "/pool/leave", "/pool/share", "/pool/start"}   # need the pool's own credentials
 
 

@@ -41,7 +41,7 @@ fn state_roundtrip_at_every_block_and_resume_equals_continuous_run() {
             assert_eq!(back.hash(), continuous.state_hash());
             // 2. keep a few resumed chains (snapshot taken here): they must follow the continuous one afterwards
             if n % 37 == 5 {
-                let keep = 12usize.max(p.attest_window as usize + 1).max(artcoin_consensus::assets::NAME_FEE_WINDOW + 1);
+                let keep = 12usize.max(p.attest_window as usize + 1).max(artcoin_consensus::assets::NAME_FEE_WINDOW + 1).max(p.max_reorg_depth as usize + 1);
                 let tail = &history[history.len().saturating_sub(keep)..];
                 let confirmed: Vec<String> = history.iter().flat_map(|b| b.transactions.iter().map(|t| t.tx_hash())).collect();
                 resumed.push((n, Chain::resume(p.clone(), true, back, tail, confirmed).unwrap()));
@@ -188,7 +188,7 @@ fn resuming_at_every_block_of_the_attestation_chains_matches_the_continuous_run(
         }
         for (n, (text, hist)) in snaps.iter().enumerate() {
             let state = State::from_json(text).unwrap();
-            let keep = 12usize.max(p.attest_window as usize + 1).max(artcoin_consensus::assets::NAME_FEE_WINDOW + 1);
+            let keep = 12usize.max(p.attest_window as usize + 1).max(artcoin_consensus::assets::NAME_FEE_WINDOW + 1).max(p.max_reorg_depth as usize + 1);
             let tail = &hist[hist.len().saturating_sub(keep)..];
             let confirmed: Vec<String> = hist.iter().flat_map(|b| b.transactions.iter().map(|t| t.tx_hash())).collect();
             let mut r = Chain::resume(p.clone(), true, state, tail, confirmed).unwrap();

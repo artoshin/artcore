@@ -178,6 +178,7 @@ def required_amount(bc, tx) -> Optional[int]:
 
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_SENDER = re.compile(r"[A-Za-z0-9]{1,128}")
 
 
 def evidence_attestation(chain_id: str, validator: str, height: int, block_hash: str, pk: str, sig: str):
@@ -187,9 +188,94 @@ def evidence_attestation(chain_id: str, validator: str, height: int, block_hash:
                        tx_type="attestation", memo=block_hash, public_key=pk, chain_id=chain_id, signature=sig)
 
 
-def slash_evidence_problem(bc, chain_id: str, d) -> Optional[str]:
+def _int0(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
+def _slash_target_problem(bc, validator: str, lowest_height: int) -> Optional[str]:
+    v = bc.registry.get_info(validator)
+    if v is None:
+        return "Validator not found"
+    if v.slash_count > 0:
+        return "Validator already slashed"
+    if lowest_height < v.registered_at:
+        return "Slash evidence is older than the validator's registration"
+    return None
+
+
+def _ilock_part_problem(e, keys) -> bool:
+    return (not isinstance(e, dict) or set(e) != set(keys)
+            or any(not _int0(e[k]) for k in ("height", "nonce") if k in keys)
+            or ("sig" in keys and (not isinstance(e["sig"], str) or not e["sig"]))
+            or ("from" in keys and (not isinstance(e["from"], str) or not _SENDER.fullmatch(e["from"])))
+            or any(not isinstance(e[k], str) or not _HEX64.fullmatch(e[k]) for k in ("tx", "hash") if k in keys))
+
+
+def ilock_evidence_problem(bc, chain_id: str, d, block_index: int) -> Optional[str]:
+    """Rules v12 InstantLock evidence (docs/31-instant-lock.md section 6).
+    kind "ilock": two ilocks of one validator for the same (sender, nonce) naming two different transactions.
+    kind "ilock_attest": an ilock of V for (S, N, T) and V's attestation of block A of THIS chain (within MAX_REORG_DEPTH of
+    the tip), where a block of this chain from the ilock's height up to A contains a user transaction of S with nonce N whose
+    hash is not T. Both are decided from the evidence and the chain alone."""
+    from .instantlock import ilock_signature_ok
+    if block_index < C.ILOCK_ACTIVATION_HEIGHT:
+        return f"InstantLock evidence is not active before block {C.ILOCK_ACTIVATION_HEIGHT}"
+    kind = d.get("kind")
+    if kind == "ilock":
+        if set(d) != {"kind", "validator", "pk", "from", "nonce", "a", "b"} or not isinstance(d["validator"], str) \
+                or not isinstance(d["pk"], str) or not isinstance(d["from"], str) or not _SENDER.fullmatch(d["from"]) \
+                or not _int0(d["nonce"]):
+            return "Invalid validator_slash payload"
+        if any(_ilock_part_problem(d[k], ("height", "tx", "sig")) for k in ("a", "b")):
+            return "Invalid validator_slash payload"
+        if chain_id != bc.chain_id:
+            return "Chain ID mismatch"
+        if d["a"]["tx"] == d["b"]["tx"]:
+            return "Slash evidence must name two different transactions"
+        err = _slash_target_problem(bc, d["validator"], min(d["a"]["height"], d["b"]["height"]))
+        if err:
+            return err
+        for e in (d["a"], d["b"]):
+            if not ilock_signature_ok(chain_id, d["validator"], d["pk"], e["height"], d["from"], d["nonce"], e["tx"], e["sig"]):
+                return "Invalid slash evidence signature"
+        return None
+    if kind == "ilock_attest":
+        if set(d) != {"kind", "validator", "pk", "ilock", "attest"} or not isinstance(d["validator"], str) \
+                or not isinstance(d["pk"], str):
+            return "Invalid validator_slash payload"
+        il, at = d["ilock"], d["attest"]
+        if _ilock_part_problem(il, ("height", "from", "nonce", "tx", "sig")) or _ilock_part_problem(at, ("height", "hash", "sig")):
+            return "Invalid validator_slash payload"
+        if chain_id != bc.chain_id:
+            return "Chain ID mismatch"
+        err = _slash_target_problem(bc, d["validator"], min(il["height"], at["height"]))
+        if err:
+            return err
+        if not ilock_signature_ok(chain_id, d["validator"], d["pk"], il["height"], il["from"], il["nonce"], il["tx"], il["sig"]):
+            return "Invalid slash evidence signature"
+        from .sigscheme import verify_sender
+        att = evidence_attestation(chain_id, d["validator"], at["height"], at["hash"], d["pk"], at["sig"])
+        if not verify_sender(att.sender, att.public_key, att.signature, att.tx_hash())[0]:
+            return "Invalid slash evidence signature"
+        tip, a = block_index - 1, at["height"]
+        if not (tip - C.MAX_REORG_DEPTH <= a <= tip) or a >= len(bc.chain) or bc.chain[a].hash != at["hash"]:
+            return "The attested block is not in this chain"
+        from .blockchain import USER_TYPES
+        for c in range(max(il["height"], tip - C.MAX_REORG_DEPTH, 1), a + 1):
+            for t in bc.chain[c].transactions[1:]:
+                if (t.tx_type in USER_TYPES and t.sender == il["from"] and t.nonce == il["nonce"]
+                        and t.tx_hash() != il["tx"]):
+                    return None
+        return "No transaction of the attested chain contradicts the ilock"
+    return "Invalid validator_slash payload"
+
+
+def slash_evidence_problem(bc, chain_id: str, d, block_index: int = 0) -> Optional[str]:
     """v4 equivocation evidence (docs/27-chainlocks.md): two attestations by ONE registered, not yet slashed validator for two
-    DIFFERENT blocks at the SAME height, both validly signed for this chain. Anyone may submit it (it is the reporter's reward)."""
+    DIFFERENT blocks at the SAME height, both validly signed for this chain. Anyone may submit it (it is the reporter's reward).
+    Rules v12 adds InstantLock evidence (a "kind" key): see `ilock_evidence_problem`."""
+    if isinstance(d, dict) and "kind" in d:
+        return ilock_evidence_problem(bc, chain_id, d, block_index)
     if (not isinstance(d, dict) or set(d) != {"validator", "height", "pk", "a", "b"}
             or not isinstance(d["validator"], str) or not isinstance(d["pk"], str)
             or not isinstance(d["height"], int) or isinstance(d["height"], bool) or d["height"] < 0):
@@ -341,7 +427,7 @@ def check_apply(bc, tx, ctx, block_index: int, block_ts: int, bal_fn) -> Optiona
 
     if t == "validator_slash":
         d = _json(tx)
-        err = slash_evidence_problem(bc, tx.chain_id, d)
+        err = slash_evidence_problem(bc, tx.chain_id, d, block_index)
         if err:
             return err
         v = reg.get_info(d["validator"])

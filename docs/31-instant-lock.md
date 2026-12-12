@@ -1,0 +1,150 @@
+# 31 — InstantLock: payments final in seconds
+
+Status: **approved (D1-D13), implemented** (rules v12, Python reference and Rust core; golden vectors
+`docs/golden_chain_ilock.json`). Testnet activation at block 25,000. It replaces the InstantLock sketch in `27-chainlocks.md` section 8 (that sketch made a block that
+contradicts a lock invalid by consensus; this draft does not, see D5).
+
+## 1. Goal
+
+A customer pays for a coffee in ART and the shop sees "paid" within a few seconds, with no channel, no extra fee and no
+special wallet. Blocks stay as they are (mainnet about 10 minutes); the speed comes from the validators, who promise within
+seconds that a payment is the only one its sender can make with that nonce, and who are slashed if they break that promise.
+
+Non-goals: instant spending of money received (D7), locking actions whose outcome depends on other people (swaps, purchases,
+mints), payment channels (left to second layers, section 9).
+
+## 2. Overview
+
+1. The customer's wallet sends an ordinary transaction. It reaches every node in well under a second.
+2. Every active validator checks it and, if it qualifies (D3, D4), signs an **ilock**: "for sender S, nonce N, the only
+   transaction is T". The ilock spreads over P2P like an attestation.
+3. When ilocks of validators holding more than 2/3 of the capped lock weight are collected (D1, D2), every node marks T as
+   **locked**. The shop's wallet shows "paid (instant)". Expected time 1-3 s (to be measured on testnet).
+4. T is mined in a later block as usual. Until then the money received is shown but not spendable (D7).
+
+If too few validators are online, nothing is locked and T confirms by blocks, as today.
+
+## 3. Decisions (proposed)
+
+| # | Decision | Proposal | Why |
+|---|---|---|---|
+| D1 | Threshold | more than 2/3 of the capped lock weight | Same as ChainLocks, so any lock and any ChainLock share honest weight |
+| D2 | Who signs | the ChainLock set: active, unslashed, bonded validators; weight `(100 + nft_boost) x bonded stake`, capped at 1/3; no locks below `CHAINLOCK_MIN_VALIDATORS` (mainnet 7, testnet 3) or before `VALIDATOR_PHASE_START` | Reuses tested code and its limits |
+| D3 | What can be locked | `transfer`, `art_multisend`, `token_transfer`, `token_multisend` | Their validity depends only on the sender's own balance and nonce |
+| D4 | Preconditions | valid on the node's current state; every earlier nonce of the sender is mined or locked; fee at least the minimum fee | A lock can only fail if the sender's own queue fails |
+| D5 | Enforcement | no new block-validity rule; node fork-choice policy + validators' refusal to attest + slashing (section 5) | Block validity must not depend on what a node happened to see (lesson of the 6 December split) |
+| D6 | Slashing | two new kinds of evidence for `validator_slash` (section 6); same penalty as a double attestation (`SLASH_BPS` 10 % of own stake burned, 10 locked NFTs burned, exit) | One penalty for every broken promise |
+| D7 | Money received | shown at once as "paid (instant)", spendable after its block | No chains of dependent unmined transactions; spending received money at once can come later as an extension |
+| D8 | Lifetime | an ilock signed at height `h` is valid until its transaction is mined or the tip passes `h + MAX_REORG_DEPTH` (144) | Bounded memory; a lock older than the finality depth means nothing |
+| D9 | Fee | no extra fee | Locking must be free to be the default |
+| D10 | Validator reward | none in v1 (part of the duty); signing record unchanged | Keeps consensus small; can be added by governance later |
+| D11 | Activation | rules v12; testnet block 25,000; mainnet from genesis of the v12 rules (locks start with the ChainLock set at block 1,000 with 7+ validators) | After the fair-mint stress test on testnet |
+| D12 | Clean-up | remove the unused `pre_confirm_tx` / `is_pre_confirmed` code | It was never wired to anything |
+| D13 | Naming | users see "Instant"; the protocol name is InstantLock, the message `ilock` | |
+
+## 4. The ilock message
+
+An ilock is signed like an attestation (same signing code in Python, Rust and the JavaScript SDK), as a transaction tuple
+that can never be a valid transaction:
+
+    sender    = validator V          recipient = zero address     amount = 0     fee = 0
+    nonce     = h (V's tip height)   timestamp = 0                tx_type = "ilock"
+    memo      = canonical JSON {"from": S, "nonce": N, "tx": T}   chain_id = this chain
+
+`T` is the 64-hex hash of the locked transaction, `S` its sender, `N` its nonce. P2P message `ilock` carries
+`{validator, pk, height, from, nonce, tx, sig}`. A node accepts an ilock when the signature verifies, V is in the lock set at
+the node's tip, `h` is within `MAX_REORG_DEPTH` of the tip and not above it + 2, and the node has no other ilock of V for
+`(S, N)`. It relays each new ilock once. On connecting, nodes send each other the ilocks they hold for unmined
+transactions (as for attestations).
+
+A node holds, for each `(S, N)`, the transaction and the set of validators that signed it. The pair is **locked** when
+`3 x signed capped weight > 2 x total capped weight` at the node's tip.
+
+## 5. Enforcement without a new validity rule
+
+| Layer | Rule | Kind |
+|---|---|---|
+| Mempool | a transaction of sender S with nonce N is refused when another transaction holds a lock for `(S, N)`; a locked transaction is never evicted (full mempool, dead-queue clean-up after a block) | node policy |
+| Block template | miners place locked transactions first | node policy |
+| Fork choice | a node does not take as its tip a block that contains a transaction conflicting with a lock it holds (same `(S, N)`, other hash), **unless that block's branch carries a ChainLock** | node policy (like `locked_height`) |
+| Validators | a validator never attests a block that contains, or descends from a block that contains, a transaction conflicting with a lock it signed | validator software + guard file |
+| Slashing | section 6 | **consensus** |
+
+Why this is enough: honest miners never build on a conflicting block (fork choice), honest validators never attest one, so
+a conflicting branch cannot obtain a ChainLock, while the honest branch can. ChainLock fork choice (27-chainlocks.md section 4)
+then makes every node follow the honest branch, even one that briefly saw more work on the other. A ChainLock always wins
+over an InstantLock (as in Dash): if a branch is ChainLocked, nodes follow it whatever ilocks they hold. That can only happen
+if validators with more than 1/3 of the weight broke their promise, and they are slashable for it.
+
+Race: if a sender broadcasts two conflicting transactions at the same moment, validators sign whichever they see first and
+neither may reach 2/3. Then neither is locked, and the block decides, as today. Honest validators are never slashed for this
+because each signs only one.
+
+## 6. Slashing evidence (consensus, rules v12)
+
+`validator_slash` gains a `kind` field; the existing payload becomes `kind: "attest"` (default when absent, so old evidence
+stays valid).
+
+* `kind: "ilock"`: two ilocks of V for the same `(S, N)` with different `tx`. Payload
+  `{kind, validator, pk, from, nonce, a: {height, tx, sig}, b: {height, tx, sig}}`.
+* `kind: "ilock_attest"`: an ilock of V for `(S, N, T)` and an attestation of V for a block of this chain that contains a
+  transaction of S with nonce N whose hash is not T. Payload `{kind, validator, pk, ilock: {height, from, nonce, tx, sig},
+  attest: {height, hash, sig}}`; the block is read from the chain (it must be in the main chain within `MAX_REORG_DEPTH`).
+
+Both are checked only from the evidence and the chain, so every node reaches the same verdict. Effect: as in
+27-chainlocks.md section 6. Golden vectors for both kinds, accepted and refused, in Python and Rust.
+
+## 7. Interfaces
+
+* `GET /tx/<id>`: adds `instant: {locked, weight_pct, validators}` while unmined.
+* `GET /ilock/<tx>`: the signatures held. `GET /ilock/todo/<validator>?wait=10`: long-poll feed of transactions to lock,
+  for validators that run outside a node (`standalone.py attest` runs it in a second thread); `POST /ilock` takes an ilock.
+* SDK: `client.waitInstant(txid, {timeout})`, `client.instantStatus(txid)`; wallets show three states: pending, paid
+  (instant), confirmed.
+* Wallet warning when the sender has an unmined, unlocked transaction (for example a fair mint): the payment will not be
+  instant until that one is mined (D4). Separate accounts for trading and payments avoid it.
+* Example point-of-sale page in the SDK examples (QR invoice, "paid" on lock). Real point-of-sale systems are left to others.
+
+## 8. Risks and limits
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Validators with more than 2/3 of the weight collude | They can lock T and later ChainLock a branch with a conflicting transaction | Every one of them is slashable (D6). Early mainnet, with few validators, is the weakest time; shops should wait for a ChainLock on large amounts |
+| One owner runs several validators | The 1/3 cap does not stop it (27-chainlocks.md section 8) | Same as ChainLocks; documented |
+| The last blocks are PoW-only | Between lock and ChainLock a conflicting block may briefly be some nodes' tip | Fork choice and attest refusal; ChainLock settles it within `CHAINLOCK_DEPTH` blocks |
+| Bandwidth | about 200 bytes per validator per lockable transaction (50 validators x 30 tx/s = 300 KB/s per node) | Fine at launch volumes; a random signing subset per transaction (like Dash's quorums) when needed, by governance |
+| Validators must be fast and online | No locks while 1/3 or more of the weight is offline | Funds are never at risk; payments fall back to blocks |
+| Mempool full of other transactions | A payment cannot even enter the mempool | Fee-based replacement when the mempool is full (separate fix, done first) |
+| Spam of lockable transfers | More signing work | Every transfer pays a fee; validators may require more than the minimum fee if needed |
+| Complexity | New P2P message, mempool, fork-choice and validator code | Multi-node tests (netlab): double-spend race, offline validators, reorg, partition; then at least 1-2 weeks on testnet |
+
+## 9. Second layers
+
+InstantLock covers everyday payments. The protocol stays open for second layers:
+
+* **Federated** (Fedimint/Cashu-style ecash): possible today with native multisig; users trust the federation.
+* **Trustless payment channels** are not possible today: a pre-signed transaction is refused two hours after its timestamp
+  and depends on the sender's nonce. A small primitive (`channel_open`, cooperative close, force close with a dispute
+  period, dispute with a newer signed state) would let others build channel networks. Not part of this proposal; can be
+  added later by a fork if there is demand.
+
+## 10. Test plan
+
+* Unit: ilock signing and verification (Python, Rust, SDK give the same bytes), lock weight, lifetime, mempool rules.
+* Consensus: golden vectors for both slashing kinds, accepted and refused variants.
+* Netlab: a double-spend race (no lock, blocks decide); a double spend after a lock (refused everywhere; the attacker's
+  private block is never followed and its branch never ChainLocked); 1/3 of the weight offline (no locks, no harm);
+  partition and re-join; a validator restarted without its guard file must not sign twice.
+* Stress: lock latency and bandwidth during a 5,000-transaction flood (`tools/stress_fair.py` extended).
+
+## 11. Implementation map
+
+| Piece | Python | Rust |
+|---|---|---|
+| ilock message, store, threshold, lifetime | `artcoin/core/instantlock.py`, `Blockchain.add_ilock / ilock_todo / ilock_status` | (node-local; the Rust node ignores `ilock` messages for now) |
+| mempool, block template, fork choice (D5) | `Blockchain._add_transaction`, `create_candidate`, `_submit_block`, `_consider_side_branch`, `try_replace_chain` | – |
+| P2P relay, new peers | `network/p2p.py` `_on_ilock`, `_send_ilock_pool`, `broadcast_ilock` | – |
+| validator signer, attest refusal | `network/node.py` `run_ilock_loop`, `_attest_contradicts`; `validator/standalone.py` `ilock_once`, `_block_tainted`; promises in the guard file under `_ilocks` | – |
+| slashing evidence (consensus) | `actions.ilock_evidence_problem` | `chain.rs` `ilock_evidence_problem` (keeps the last `MAX_REORG_DEPTH + 1` blocks' transaction keys; a snapshot needs that many tail blocks) |
+| tests | `test_instantlock.py` (19), `tools/gen_ilock_golden.py` | `consensus/tests/golden_chain.rs::instantlock_slashing_golden_chain` |
+

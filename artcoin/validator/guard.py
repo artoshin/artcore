@@ -8,6 +8,10 @@ standalone validator CLI) therefore goes through this guard, which remembers wha
 
 The file is small: only the last KEEP heights are kept (older heights can no longer be attested: the attestation window is
 ATTEST_WINDOW blocks).
+
+InstantLock (rules v12, docs/31-instant-lock.md) adds a second promise kept in the same file under "_ilocks": for each
+(sender, nonce) the one transaction this validator locked. Signing another transaction for it, or attesting a block that
+contradicts it, is slashable, so both are refused here.
 """
 import json
 import os
@@ -16,6 +20,7 @@ import threading
 from typing import Dict, Optional
 
 KEEP = 4096
+ILOCK_KEEP = 300          # blocks an ilock promise is remembered (its lifetime is MAX_REORG_DEPTH = 144)
 
 
 class AttestGuard:
@@ -23,10 +28,13 @@ class AttestGuard:
         self.path = path
         self._lock = threading.Lock()
         self.signed: Dict[str, Dict[int, str]] = {}      # validator -> {height: block hash}
+        self.ilocks: Dict[str, Dict[str, dict]] = {}     # validator -> {"sender:nonce": {"tx": hash, "h": height}}
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
                     raw = json.load(f)
+                il = raw.pop("_ilocks", {})
+                self.ilocks = {v: {k: {"tx": str(e["tx"]), "h": int(e["h"])} for k, e in d.items()} for v, d in il.items()}
                 self.signed = {v: {int(h): str(x) for h, x in d.items()} for v, d in raw.items()}
             except (OSError, ValueError, AttributeError):
                 # an unreadable guard file must not be silently replaced by an empty one: that would forget what was signed
@@ -54,6 +62,30 @@ class AttestGuard:
                 self._save()
             return True
 
+    # -- InstantLock ---------------------------------------------------------------------------------------------
+    def record_ilock(self, validator: str, sender: str, nonce: int, txh: str, height: int) -> bool:
+        """Remember an ilock BEFORE it leaves the process. False if another transaction was locked for (sender, nonce)."""
+        with self._lock:
+            d = self.ilocks.setdefault(validator, {})
+            k = f"{sender}:{int(nonce)}"
+            prev = d.get(k)
+            if prev is not None:
+                return prev["tx"] == txh
+            d[k] = {"tx": txh, "h": int(height)}
+            for kk in [kk for kk, e in d.items() if e["h"] < int(height) - ILOCK_KEEP]:
+                del d[kk]
+            self._save()
+            return True
+
+    def locked_by(self, validator: str) -> Dict[tuple, dict]:
+        """{(sender, nonce): {"tx", "h"}} this validator has locked (recent ones)."""
+        with self._lock:
+            out = {}
+            for k, e in self.ilocks.get(validator, {}).items():
+                snd, _, n = k.rpartition(":")
+                out[(snd, int(n))] = dict(e)
+            return out
+
     def _save(self) -> None:
         if not self.path:
             return
@@ -62,7 +94,10 @@ class AttestGuard:
         fd, tmp = tempfile.mkstemp(dir=d, suffix=".tmp")
         try:
             with os.fdopen(fd, "w") as f:
-                json.dump({v: {str(h): x for h, x in sorted(m.items())} for v, m in self.signed.items()}, f)
+                out = {v: {str(h): x for h, x in sorted(m.items())} for v, m in self.signed.items()}
+                if self.ilocks:
+                    out["_ilocks"] = self.ilocks
+                json.dump(out, f)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
