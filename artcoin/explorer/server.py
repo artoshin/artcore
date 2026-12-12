@@ -4,6 +4,8 @@ import os
 from flask import Flask, jsonify, request, g
 from flask_cors import CORS
 
+from ..core import constants as C
+
 
 def _int_arg(name: str, default: int, lo: int, hi: int) -> int:
     """Integer query parameter, clamped to [lo, hi]; garbage falls back to the
@@ -384,7 +386,8 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
     def fee_recommend():
         bc   = chain_ref[0]
         size = _int_arg("size", 250, 1, 1_000_000)
-        rec  = bc.fee_market.recommend(len(bc.pending_tx), tx_size_bytes=size)
+        rec  = bc.fee_market.recommend(len(bc.pending_tx), max_mempool=C.MAX_MEMPOOL_SIZE, tx_size_bytes=size)
+        rec["mempool_size"], rec["mempool_max"] = len(bc.pending_tx), C.MAX_MEMPOOL_SIZE
         return jsonify(rec)
 
     @app.route("/chainlock")

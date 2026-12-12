@@ -43,6 +43,17 @@ Apps for developers (no consensus change):
     fairUnlock`, `withAppFee`, `client.fair / fairs`; CLI `fair-create`, `fair-mint`, `fair-close`, `fair-unlock`, `fairs`,
     `fair` and `--app-fee`. Wallet extension 0.5.1 shows fair-mint actions and app fees in its approval window.
   - Python and Rust cores agree on a new golden chain (29 blocks, 22 refused variants). Guide: `docs/developers/fair-mint.md`.
+- **Fair-mint stress test: `tools/stress_fair.py`.** Funds up to 10,000 throw-away wallets and runs eight fair-mint
+  scenarios (free, paid, pool reserve, locked premine, closed after its end, app fees, a pool the creator makes by hand,
+  a burn during the mint), trades on the pools and the order book with app fees, sends transactions that must be
+  refused, then floods the node (5,000 transactions by default) and reports what it accepted or turned away and why,
+  the fee it recommended while the mempool filled, transactions and bytes per block, and the time to confirm by fee.
+  Every check is compared with a second node. Guide: `docs/developers/stress-test.md`.
+- **Node operators can raise the API limits of their own node:** `ARTCOIN_TX_RATE` (POST /tx/receive, default
+  "100 per minute" per IP) and `ARTCOIN_READ_RATE` (other requests, default "200 per minute").
+- **`GET /fee` measured the mempool against 5,000 slots on testnet too** (testnet holds 500), so its fill percentage
+  and fee rose ten times too slowly there. It now uses the network's own size and reports `mempool_size` and
+  `mempool_max`.
 - **The assets CLI and the validator CLI open encrypted wallet files** (what `cli.py wallet` writes by default):
   the passphrase comes from `ARTCOIN_PASSPHRASE` or is asked for. Before, they stopped with `KeyError: private_key_hex`.
 - **Tokens by holders, liquidity and market cap.** `GET /tokens?sort=holders|liquidity|market_cap|newest`; every

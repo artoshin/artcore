@@ -18,6 +18,7 @@ There is no contract to write or audit and no indexer to run.
 | [wallet-connect.md](wallet-connect.md) | `window.artcoin`: connect a website to the ArtCoin Wallet extension |
 | [token-registry.md](token-registry.md) | get a ✓ for your token or collection in the explorer |
 | [fair-mint.md](fair-mint.md) | build a launchpad: fair-mint tokens anyone can mint, and app fees for your app |
+| [stress-test.md](stress-test.md) | load-test a testnet node: every fair-mint type, app fees, pools, and a 5,000-transaction flood |
 | [../TX_HASH_SPEC.md](../TX_HASH_SPEC.md) | the transaction format, hash, signature and fee, with Python and JavaScript examples |
 | [../21-assets.md](../21-assets.md) | the exact consensus rules of every asset action |
 

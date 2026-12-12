@@ -337,7 +337,7 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
     limiter = Limiter(
         key_func=get_remote_address,
         app=app,
-        default_limits=["200 per minute"],
+        default_limits=[os.environ.get("ARTCOIN_READ_RATE", "200 per minute")],
         storage_uri="memory://",
     )
     install_chain_lock(app, chain_ref)      # after the limiter: rejected requests never wait for the lock
@@ -693,7 +693,7 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
             return jsonify({"ok": False, "msg": str(e)}), 500
 
     @app.route("/tx/receive", methods=["POST"])
-    @limiter.limit("100 per minute")
+    @limiter.limit(lambda: os.environ.get("ARTCOIN_TX_RATE", "100 per minute"))   # an operator may raise it on its own node
     def rx_tx():
         """Every user transaction -- transfers AND actions (NFT transfer/merge,
         validator registration, stake, claim, governance...) -- arrives here,
