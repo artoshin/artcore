@@ -122,3 +122,37 @@ def test_rest_formats_and_errors(srv):
     assert s["active"] is True and s["counts"]["tokens"] == 1
     p = requests.get(f"{url}/assets/params").json()
     assert p["TOKEN_CREATE_FEE"] == 0 and p["MAX_TOKEN_SUPPLY"] == str(10 ** 30)
+
+
+def test_tokens_sorting_and_market_facts(srv):
+    import requests
+    e, url, w = srv
+    run(url, w["alice"], "token-create", "Gold", "GLD", "--decimals", "2", "--supply", "1000")
+    run(url, w["bob"], "token-create", "Fake Gold", "GLD", "--decimals", "2", "--supply", "1000")
+    run(url, w["carol"], "token-create", "Silver", "SLV", "--decimals", "0", "--supply", "500")
+    e.step([])
+    ids = {t["name"]: k for k, t in e.bc.assets.t["tokens"].items()}
+    gld, fake, slv = ids["Gold"], ids["Fake Gold"], ids["Silver"]
+    assert run(url, w["alice"], "token-transfer", gld, e.bob.address, "10")[0] == 0
+    assert run(url, w["alice"], "token-transfer", gld, e.carol.address, "10")[0] == 0
+    assert run(url, w["carol"], "pool-create", slv, "100", "200")[0] == 0      # 100 SLV + 200 ART
+    assert run(url, w["bob"], "pool-create", fake, "100", "5")[0] == 0         # a thin pool: 5 ART
+    e.step([])
+
+    def get(sort):
+        d = requests.get(f"{url}/tokens?sort={sort}").json()
+        return d, {t["id"]: t for t in d["tokens"]}
+
+    d, by = get("holders")
+    assert d["tokens"][0]["id"] == gld and by[gld]["holders"] == 3
+    assert by[gld]["same_symbol"] == 1 and by[fake]["same_symbol"] == 1 and by[slv]["same_symbol"] == 0
+    assert by[gld]["liquidity"] == 0 and by[gld]["price"] is None and by[gld]["market_cap"] is None
+    d, by = get("liquidity")
+    assert [t["id"] for t in d["tokens"]][:2] == [slv, fake]
+    assert by[slv]["liquidity"] == 200 * 10 ** 8 and by[slv]["price"] == 2 * 10 ** 8
+    assert by[slv]["market_cap"] == str(500 * 2 * 10 ** 8)                       # 500 SLV at 2 ART
+    assert by[fake]["market_cap"] is None                                        # 5 ART is below the threshold
+    d, _ = get("market_cap")
+    assert d["tokens"][0]["id"] == slv
+    assert requests.get(f"{url}/tokens?sort=volume").status_code == 400
+    assert requests.get(f"{url}/tokens").json()["sort"] == "newest"

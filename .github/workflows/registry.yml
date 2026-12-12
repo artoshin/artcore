@@ -1,0 +1,22 @@
+# Checks the verified-assets registry on every pull request that changes it: signatures, the chain, the websites.
+name: registry
+on:
+  pull_request:
+    paths: ["registry/**", "tools/registry_*.mjs"]
+  push:
+    branches: [main]
+    paths: ["registry/**", "tools/registry_*.mjs"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Testnet registry
+        run: node tools/registry_check.mjs registry/testnet.json --node https://artcoinexplorer.vercel.app --domains
+      - name: Mainnet registry
+        run: node tools/registry_check.mjs registry/mainnet.json

@@ -63,6 +63,13 @@ GET /amm/quote?asset=&dir=&amount_in=
 GET /assets/stats                   GET /assets/params
 ```
 
+`GET /tokens?sort=` takes `newest` (default), `holders`, `liquidity` or `market_cap`. Every token carries `holders`
+(addresses with a balance, marketplace custody not counted), `liquidity` (artoshi in its pool, 0 without one), `price`
+(artoshi per whole token at the pool's spot price, or null), `market_cap` (artoshi as a decimal string, null unless
+the pool holds at least 100 ART, because a thin pool's price is easy to move) and `same_symbol` (how many other tokens
+use the same symbol: symbols are not unique, only the id is). Which tokens are verified is not on chain: see
+[token-registry.md](token-registry.md).
+
 ## Validators, staking and governance
 
 | Endpoint | Returns |

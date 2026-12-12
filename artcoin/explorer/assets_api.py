@@ -13,6 +13,10 @@ from ..core import constants as C
 from ..core.assets import is_custody
 
 
+TOKEN_SORTS = ("newest", "holders", "liquidity", "market_cap")
+MCAP_MIN_LIQUIDITY = 100 * 10 ** 8        # 100 ART in the pool before /tokens reports a market cap
+
+
 def _q(x) -> str:
     return str(int(x))
 
@@ -212,11 +216,51 @@ def register(app, chain_ref, int_arg):
     # -- tokens ---------------------------------------------------------------------------------------------
     @app.route("/tokens")
     def tokens():
+        """Every token with its market facts. `sort` = newest (default) | holders | liquidity | market_cap.
+
+        holders      addresses with a balance, not counting marketplace custody
+        liquidity    ART (artoshi) in its AMM pool, 0 without a pool
+        price        artoshi per whole token at the pool's spot price, null without a pool
+        market_cap   artoshi, a decimal string; null unless the pool holds at least MCAP_MIN_LIQUIDITY ART, since a
+                     price from a thin pool is easy to push around
+        same_symbol  how many other tokens use the same symbol (case-insensitive): symbols are not unique, the id is
+        """
         limit, offset = _page(int_arg)
         creator = request.args.get("creator")
-        rows = [(k, v) for k, v in st()["tokens"].items() if not creator or v["creator"] == creator]
-        rows.sort(key=lambda kv: (-kv[1]["created"], kv[0]))
-        return jsonify({"total": len(rows), "tokens": [_token_out(k, v) for k, v in rows[offset:offset + limit]]})
+        sort = request.args.get("sort", "newest")
+        if sort not in TOKEN_SORTS:
+            return jsonify({"error": "sort must be one of " + ", ".join(TOKEN_SORTS)}), 400
+        s = st()
+        holders = {}
+        for k, v in s["bal"].items():
+            tid, _, holder = k.partition(":")
+            if v > 0 and not is_custody(holder):
+                holders[tid] = holders.get(tid, 0) + 1
+        symbols = {}
+        for t in s["tokens"].values():
+            symbols[t["symbol"].upper()] = symbols.get(t["symbol"].upper(), 0) + 1
+        rows = []
+        for k, v in s["tokens"].items():
+            if creator and v["creator"] != creator:
+                continue
+            out = _token_out(k, v)
+            p = s["pools"].get(k)
+            price = p["art"] * 10 ** v["decimals"] // p["token"] if p and p["token"] > 0 else None
+            mcap = (v["supply"] * p["art"] // p["token"] if p and p["token"] > 0 and p["art"] >= MCAP_MIN_LIQUIDITY
+                    else None)
+            out.update(holders=holders.get(k, 0), liquidity=p["art"] if p else 0, price=price,
+                       market_cap=None if mcap is None else _q(mcap), same_symbol=symbols[v["symbol"].upper()] - 1)
+            rows.append((out, mcap))
+        if sort == "holders":
+            rows.sort(key=lambda r: (-r[0]["holders"], -r[0]["liquidity"], r[0]["id"]))
+        elif sort == "liquidity":
+            rows.sort(key=lambda r: (-r[0]["liquidity"], -r[0]["holders"], r[0]["id"]))
+        elif sort == "market_cap":
+            rows.sort(key=lambda r: (r[1] is None, -(r[1] or 0), -r[0]["holders"], r[0]["id"]))
+        else:
+            rows.sort(key=lambda r: (-r[0]["created"], r[0]["id"]))
+        return jsonify({"total": len(rows), "sort": sort, "mcap_min_liquidity": MCAP_MIN_LIQUIDITY,
+                        "tokens": [r[0] for r in rows[offset:offset + limit]]})
 
     @app.route("/token/<tid>")
     def token_detail(tid):

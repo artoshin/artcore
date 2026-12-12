@@ -30,6 +30,13 @@ Apps for developers (no consensus change):
   - **Total value** at the top, in ART or USD (tap to switch). USD needs a price source, set in Settings; ART has no
     market price yet, so none is built in.
   - The approval window for websites shows stake and unstake amounts in ART and the validator's name.
+- **Tokens by holders, liquidity and market cap.** `GET /tokens?sort=holders|liquidity|market_cap|newest`; every
+  token now carries its holder count, pool liquidity, pool price, market cap (only when the pool holds at least
+  100 ART) and how many other tokens share its symbol. The default order is unchanged.
+- **Verified assets registry (`registry/`).** A token or collection gets a ✓ in the explorer when its creator signs an
+  entry with `tools/registry_sign.mjs`, lists the id on their website at `/.well-known/artcoin.json`, and the entry is
+  merged after the `registry` check (`tools/registry_check.mjs`: signature, chain, website) passes. One symbol can be
+  verified once per network. Docs: `docs/developers/token-registry.md`.
 - **Mining with no key on the machine:** `miner.py --address ART1…` (also `--payout`, the node's name for it) mines to
   an address whose key stays in your wallet. Nothing secret is written or loaded; the address checksum is checked
   first so a typo cannot send rewards nowhere. Works with `--pool` too. The miner guide now starts with it.

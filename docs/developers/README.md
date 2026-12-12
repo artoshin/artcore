@@ -16,6 +16,7 @@ There is no contract to write or audit and no indexer to run.
 | [rest-api.md](rest-api.md) | every read endpoint of a node |
 | [sdk.md](sdk.md) | the JavaScript SDK: keys, signing, every action, the node client, sign-in with ArtCoin |
 | [wallet-connect.md](wallet-connect.md) | `window.artcoin`: connect a website to the ArtCoin Wallet extension |
+| [token-registry.md](token-registry.md) | get a ✓ for your token or collection in the explorer |
 | [../TX_HASH_SPEC.md](../TX_HASH_SPEC.md) | the transaction format, hash, signature and fee, with Python and JavaScript examples |
 | [../21-assets.md](../21-assets.md) | the exact consensus rules of every asset action |
 
