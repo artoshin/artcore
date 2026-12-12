@@ -88,6 +88,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                          # ArtNames, vaults, governance (read by dApps through the SDK)
                          r"/name/*":       {"origins": "*"},
                          r"/names":        {"origins": "*"},
+                         r"/names/*":      {"origins": "*"},
                          r"/vault/*":      {"origins": "*"},
                          r"/vaults":       {"origins": "*"},
                          r"/governance*":  {"origins": "*"}})

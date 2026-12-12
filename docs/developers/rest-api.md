@@ -57,6 +57,7 @@ GET /collection/<id>/minted/<addr>  (items an address took through the public mi
 GET /market/listings?seller=&kind=  GET /market/auctions   (kind: item, token, artnft or name; ArtNFT / ArtName auctions carry `nft` / `name`)
 GET /name/<name>                    GET /name/resolve/<name>   (ArtNames, see names.md)
 GET /names?owner=                   GET /name/primary/<addr>
+GET /names/primaries                (every address's active primary name: {address: "name.art"})
 GET /vault/<id>                     GET /vaults?address=       (multisigs, locks, HTLCs, see vaults.md)
 GET /mine/candidate?miner=&payout=  (payout: coinbase address when it differs from the ArtNFT receiver, for pools)
 GET /market/orderbook/<token>       GET /amm/pool/<token>

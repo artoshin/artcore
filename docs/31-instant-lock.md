@@ -1,8 +1,8 @@
 # 31 — InstantLock: payments final in seconds
 
-Status: **approved (D1-D13), implemented** (rules v12, Python reference and Rust core; golden vectors
-`docs/golden_chain_ilock.json`). Testnet activation at block 25,000. It replaces the InstantLock sketch in `27-chainlocks.md` section 8 (that sketch made a block that
-contradicts a lock invalid by consensus; this draft does not, see D5).
+Status: **implemented** (rules v12, Python reference and Rust core; golden vectors `docs/golden_chain_ilock.json`).
+Testnet activation at block 25,000. It replaces the InstantLock sketch in `27-chainlocks.md` section 8, which made a block
+that contradicts a lock invalid by consensus; this design does not (D5).
 
 ## 1. Goal
 
@@ -24,9 +24,9 @@ mints), payment channels (left to second layers, section 9).
 
 If too few validators are online, nothing is locked and T confirms by blocks, as today.
 
-## 3. Decisions (proposed)
+## 3. Decisions
 
-| # | Decision | Proposal | Why |
+| # | Decision | Rule | Why |
 |---|---|---|---|
 | D1 | Threshold | more than 2/3 of the capped lock weight | Same as ChainLocks, so any lock and any ChainLock share honest weight |
 | D2 | Who signs | the ChainLock set: active, unslashed, bonded validators; weight `(100 + nft_boost) x bonded stake`, capped at 1/3; no locks below `CHAINLOCK_MIN_VALIDATORS` (mainnet 7, testnet 3) or before `VALIDATOR_PHASE_START` | Reuses tested code and its limits |

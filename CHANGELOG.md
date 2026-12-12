@@ -43,6 +43,8 @@ Apps for developers (no consensus change):
     fairUnlock`, `withAppFee`, `client.fair / fairs`; CLI `fair-create`, `fair-mint`, `fair-close`, `fair-unlock`, `fairs`,
     `fair` and `--app-fee`. Wallet extension 0.5.1 shows fair-mint actions and app fees in its approval window.
   - Python and Rust cores agree on a new golden chain (29 blocks, 22 refused variants). Guide: `docs/developers/fair-mint.md`.
+- **`GET /names/primaries`**: every address's active primary ArtName in one request, so explorers can show names
+  next to addresses (no consensus change).
 - **InstantLock (rules v12, consensus change): payments final in seconds.** Validators lock a payment within seconds of
   it entering the mempool (more than 2/3 of the capped ChainLock weight, the ChainLock validator set); from then on no
   other transaction of that sender with that nonce enters any mempool, a block that contradicts the lock does not become

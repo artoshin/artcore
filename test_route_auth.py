@@ -21,7 +21,7 @@ PUBLIC_READ = {"/", "/network/map", "/wallet", "/brand/<name>", "/address/<addr>
                # native assets: read-only (explorer/assets_api.py)
                "/assets", "/assets/stats", "/assets/params", "/assets/address/<addr>", "/tokens", "/token/<tid>", "/fairs", "/fair/<tid>", "/fair/<tid>/minted/<addr>", "/collections",
                "/collection/<cid>", "/collection/<cid>/items", "/collection/<cid>/minted/<addr>", "/item/<cid>/<int:n>", "/market/listings",
-               "/name/<name>", "/name/resolve/<name>", "/names", "/name/primary/<addr>", "/vault/<vid>", "/vaults",
+               "/name/<name>", "/name/resolve/<name>", "/names", "/names/primaries", "/name/primary/<addr>", "/vault/<vid>", "/vaults",
                "/market/listing/<lid>", "/market/auctions", "/market/auction/<aid>", "/market/orderbook/<tid>",
                "/market/orders", "/amm/pools", "/amm/pool/<tid>", "/amm/quote",
                "/shield/params", "/shield/pool", "/shield/notes/<int:denom>", "/shield/spent/<image>",

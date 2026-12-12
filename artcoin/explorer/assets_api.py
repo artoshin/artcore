@@ -487,6 +487,18 @@ def register(app, chain_ref, int_arg):
             out["primary"] = N.primary_of(chain_ref[0].assets, owner, h)
         return jsonify(out)
 
+    @app.route("/names/primaries")
+    def names_primaries():
+        """{address: "name.art"} of every address whose primary name is set and active (explorers show names next to
+        addresses with one request instead of one per address)."""
+        from ..core import names as N
+        h = chain_ref[0].height + 1
+        out = {}
+        for addr, name in st()["primary"].items():
+            if N.primary_of(chain_ref[0].assets, addr, h) == name:
+                out[addr] = name + N.SUFFIX
+        return jsonify({"height": h - 1, "primaries": out})
+
     @app.route("/name/primary/<addr>")
     def name_primary(addr):
         from ..core import names as N
