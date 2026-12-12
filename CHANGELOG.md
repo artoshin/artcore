@@ -30,6 +30,9 @@ Apps for developers (no consensus change):
   - **Total value** at the top, in ART or USD (tap to switch). USD needs a price source, set in Settings; ART has no
     market price yet, so none is built in.
   - The approval window for websites shows stake and unstake amounts in ART and the validator's name.
+- **Mining with no key on the machine:** `miner.py --address ART1…` (also `--payout`, the node's name for it) mines to
+  an address whose key stays in your wallet. Nothing secret is written or loaded; the address checksum is checked
+  first so a typo cannot send rewards nowhere. Works with `--pool` too. The miner guide now starts with it.
 - **Wallet extension 0.5.0.**
   - **Manage wallets:** each wallet in the list has a ⋯ menu to rename it, hide it from the list (shown again from
     the bottom of the list) or remove it from this browser (asks for its password and a confirmation that its seed

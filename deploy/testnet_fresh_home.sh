@@ -59,7 +59,7 @@ chmod +x "$A/run/start-node.sh" "$A/run/start-val.sh"
 
 echo "== 5/5 check"
 grep -E '^RULES_VERSION' "$A/artcoin/core/constants.py"
-ls "$A/wallets" 2>/dev/null || echo "  (no wallets yet: create them with python $A/artcoin/miner/standalone.py --new --wallet $A/wallets/minerN.json)"
+ls "$A/wallets" 2>/dev/null || echo "  (no wallets yet: create them with python $A/artcoin/miner/standalone.py --new --wallet $A/wallets/minerN.json; a miner alone can use --address ART1... instead)"
 echo
 echo "Start node N:      cd $A/run && tmux new -d -s art-nodeN \"./start-node.sh N\""
 echo "Start validator N: cd $A/run && tmux new -d -s art-valN \"./start-val.sh N\"   (after it is registered)"

@@ -309,3 +309,66 @@ def test_stale_candidate_is_abandoned_when_the_node_tip_moves(monkeypatch):
     t0 = time.time()
     assert sa.mine_block_local(c, c["difficulty"], stale_check=lambda: True) is None
     assert time.time() - t0 < 3
+
+
+# -- --address: mining with no key on the machine ---------------------------------------------------
+def test_address_check_matches_the_node_rule():
+    from artcoin.core.security import is_valid_address
+    sa = _load_standalone()
+    for i in range(20):
+        a = Wallet(f"addr{i}").address
+        assert sa.valid_address(a) and is_valid_address(a)
+        bad = a[:-1] + ("0" if a[-1] != "0" else "1")                 # one wrong checksum digit
+        assert not sa.valid_address(bad) and not is_valid_address(bad)
+    for junk in ("", "ART1", "art1" + a[4:], a.upper(), a + "0", None):
+        assert not sa.valid_address(junk)
+
+
+def _run_main(sa, monkeypatch, tmp_path, *argv):
+    """main() with the given arguments; returns the wallet it would mine to (mining itself is stubbed)."""
+    seen = {}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["miner.py", *argv])
+    monkeypatch.setattr(sa, "standalone_mine", lambda node, wallet, **k: seen.setdefault("wallet", wallet))
+    monkeypatch.setattr(sa, "REQUESTS_OK", False)
+    sa.main()
+    return seen.get("wallet")
+
+
+def test_address_mines_to_that_address_and_writes_no_file(monkeypatch, tmp_path, capsys):
+    sa = _load_standalone()
+    a = Wallet("payout").address
+    w = _run_main(sa, monkeypatch, tmp_path, "--address", a, "--node", "http://127.0.0.1:1")
+    assert w == {"address": a}
+    assert list(tmp_path.iterdir()) == []                              # nothing written: no key, no seed phrase
+    assert "no key on this machine" in capsys.readouterr().out
+    assert _run_main(sa, monkeypatch, tmp_path, "--payout", a) == {"address": a}   # same option, node CLI's name
+
+
+def test_address_refuses_a_bad_address_and_mixing_with_a_wallet(monkeypatch, tmp_path):
+    import pytest
+    sa = _load_standalone()
+    a = Wallet("payout2").address
+    with pytest.raises(SystemExit):
+        _run_main(sa, monkeypatch, tmp_path, "--address", a[:-1] + ("0" if a[-1] != "0" else "1"))
+    for extra in (["--wallet", "w.json"], ["--new"], ["--restore"]):
+        with pytest.raises(SystemExit):
+            _run_main(sa, monkeypatch, tmp_path, "--address", a, *extra)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_address_works_with_a_pool(monkeypatch, tmp_path):
+    sa = _load_standalone()
+    a = Wallet("payout3").address
+    calls = []
+
+    def fake_pool(host, port, address, rig, workers):
+        calls.append((host, port, address))
+        raise SystemExit(0)                                             # stop the reconnect loop
+    monkeypatch.setattr(sa, "pool_mine", fake_pool)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["miner.py", "--address", a, "--pool", "pool.example:3333"])
+    import pytest
+    with pytest.raises(SystemExit):
+        sa.main()
+    assert calls == [("pool.example", 3333, a)]

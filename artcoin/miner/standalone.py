@@ -606,8 +606,30 @@ def pool_mine(host, port, address, rig="", workers=1, max_shares=None, quiet=Fal
     return accepted
 
 
+def valid_address(addr) -> bool:
+    """ART1 + 64 hex + 8 hex checksum (double SHA-256 of the payload): the node's own rule (core/security.py). A typo
+    in a payout address would send every reward to an address nobody can spend from, so it is refused up front."""
+    import re
+    if not isinstance(addr, str) or not re.fullmatch(r"ART1[0-9a-f]{72}", addr):
+        return False
+    payload = bytes.fromhex(addr[4:68])
+    return addr[68:] == hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4].hex()
+
+
+def payout_wallet(addr):
+    """--address: mine to an address whose key is NOT on this machine (a wallet extension, a hardware or paper
+    wallet). Mining only needs the address: nothing secret is stored or loaded."""
+    addr = (addr or "").strip()
+    if not valid_address(addr):
+        print(f"{RD}--address is not a valid ArtCoin address (ART1 + 72 hex characters, with a checksum): {addr}{RS}")
+        sys.exit(1)
+    return {"address": addr}
+
+
 def main():
     parser = argparse.ArgumentParser(description="ArtCoin Standalone Miner")
+    parser.add_argument("--address", "--payout", dest="address", default="",
+                        help="mine to this ART1 address; no wallet file or key on this machine (recommended)")
     parser.add_argument("--pool", default="", help="mine for a pool: host:port (stratum); --node is then not used")
     parser.add_argument("--rig", default="", help="rig name shown by the pool (with --pool)")
     parser.add_argument("--wallet",  help="Wallet JSON file")
@@ -628,7 +650,14 @@ def main():
     wallet = None
     path = args.wallet or "miner_wallet.json"
 
-    if args.restore:
+    if args.address and (args.wallet or args.new or args.restore):
+        print(f"{RD}--address mines without a wallet file: leave out --wallet, --new and --restore.{RS}"); sys.exit(1)
+
+    if args.address:
+        wallet = payout_wallet(args.address)
+        print(f"Mining to {wallet['address']}  (no key on this machine)")
+
+    elif args.restore:
         if os.path.exists(path):
             print(f"{RD}{path} already exists -- not overwriting. Use --wallet <new file>.{RS}"); sys.exit(1)
         print("Enter your seed phrase (12 words, space-separated):")
@@ -659,7 +688,8 @@ def main():
         print(f"\n  Saved to: {path}\n")
 
     else:
-        print(f"{RD}Wallet file not found: {path}. Create it with: --new --wallet {path}{RS}"); sys.exit(1)
+        print(f"{RD}Wallet file not found: {path}. Mine to an address you already have with --address ART1…, "
+              f"or create a wallet with: --new --wallet {path}{RS}"); sys.exit(1)
 
     if not wallet:
         print(f"{RD}No wallet found{RS}"); sys.exit(1)
