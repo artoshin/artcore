@@ -25,15 +25,16 @@ def install_chain_lock(app: Flask, chain_ref: list) -> None:
     a reader that ran at that moment could see the transient state. The chain's
     re-entrant lock is held for the whole request (the P2P and mining threads
     take the same lock). /node/sync is exempt: it downloads a chain over the
-    network first and only try_replace_chain() itself takes the lock."""
+    network first and only try_replace_chain() itself takes the lock. /ilock/todo is exempt too: it waits up to 20 s
+    for a payment to lock and must not hold the lock while it waits (that stalled every other request)."""
     if app.config.get("_chain_lock_installed"):
         return
     app.config["_chain_lock_installed"] = True
 
     @app.before_request
     def _chain_lock_acquire():
-        if request.path == "/node/sync":
-            return None
+        if request.path == "/node/sync" or request.path.startswith("/ilock/todo/"):
+            return None                  # /ilock/todo long-polls: it takes the lock itself, only while it reads
         lk = chain_ref[0]._lock
         lk.acquire()
         g._chain_lock = lk

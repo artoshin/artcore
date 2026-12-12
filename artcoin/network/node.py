@@ -733,12 +733,19 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         except ValueError:
             wait = 0.0
         c, end = chain_ref[0], time.time() + wait
-        todo = c.ilock_todo(addr)
+        with c._lock:                    # this route runs without the request-wide chain lock (it long-polls)
+            active, height, cid = addr in c.ilock_weights(), c.height, c.chain_id
+        if not active:
+            # InstantLock not active (before its height, too few validators) or `addr` not in the lock set: answer at once
+            return jsonify({"ok": True, "validator": addr, "chain_id": cid, "height": height, "todo": [], "active": False})
+        todo = c.ilock_todo(addr)        # takes the chain lock briefly
         while not todo and time.time() < end:
-            time.sleep(0.1)
+            time.sleep(0.1)              # waits WITHOUT the lock: blocks, transactions and other requests go on
             c = chain_ref[0]
             todo = c.ilock_todo(addr)
-        return jsonify({"ok": True, "validator": addr, "chain_id": c.chain_id, "height": c.height, "todo": todo})
+        with c._lock:
+            height, cid = c.height, c.chain_id
+        return jsonify({"ok": True, "validator": addr, "chain_id": cid, "height": height, "todo": todo, "active": True})
 
     @app.route("/ilock/<txh>")
     def ilock_get(txh):

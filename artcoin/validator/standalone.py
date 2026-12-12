@@ -607,6 +607,9 @@ def ilock_once(node, w, signed, guard_path=None, wait=10):
     r = api(node, f"/ilock/todo/{w['address']}?wait={int(wait)}", timeout=int(wait) + 10)
     if not r or not r.get("ok"):
         return -1
+    if r.get("active") is False:
+        time.sleep(60)          # InstantLock not active yet (or this wallet is not a validator): look again in a minute
+        return 0
     n = 0
     for item in r.get("todo", []):
         if not _guard_record_ilock(guard_path, signed, w["address"], item["from"], item["nonce"], item["tx"], r["height"]):

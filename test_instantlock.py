@@ -344,3 +344,37 @@ def test_ilocks_travel_over_p2p_and_reach_new_peers():
     fresh = Peer()
     net._send_ilock_pool(fresh)                                            # a new peer gets what we hold
     assert [c for c, _ in fresh.sent] == ["ilock"]
+
+
+def test_the_todo_feed_answers_at_once_while_instantlock_is_inactive():
+    import time
+    from artcoin.network.node import create_node
+    bc, m, alice, vs = _funded(n_val=2)                   # below the minimum: not active
+    out = create_node([bc], set(), m, None, {"active": False}, testnet=True, port=0)
+    app = out[0] if isinstance(out, tuple) else out
+    for lim in list(app.extensions.get("limiter", [])):
+        lim.enabled = False
+    t0 = time.time()
+    r = app.test_client().get(f"/ilock/todo/{vs[0].address}?wait=10").get_json()
+    assert r["active"] is False and r["todo"] == [] and time.time() - t0 < 2
+
+
+def test_a_long_poll_does_not_hold_the_chain_lock():
+    """Regression: /ilock/todo waited 10 s holding the request-wide chain lock, and every other request waited behind it."""
+    import threading
+    import time
+    from artcoin.network.node import create_node
+    bc, m, alice, vs = _funded()                          # InstantLock active, nothing to lock: the poll waits
+    out = create_node([bc], set(), m, None, {"active": False}, testnet=True, port=0)
+    app = out[0] if isinstance(out, tuple) else out
+    for lim in list(app.extensions.get("limiter", [])):
+        lim.enabled = False
+    res = {}
+    th = threading.Thread(target=lambda: res.update(r=app.test_client().get(f"/ilock/todo/{vs[0].address}?wait=3").get_json()))
+    th.start()
+    time.sleep(0.3)
+    t0 = time.time()
+    assert app.test_client().get("/stats").status_code == 200
+    assert time.time() - t0 < 1.0, "a waiting /ilock/todo blocked another request"
+    th.join()
+    assert res["r"]["active"] is True and res["r"]["todo"] == []
