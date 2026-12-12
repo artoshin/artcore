@@ -1,6 +1,26 @@
 {
   "version": 1,
   "network": "testnet",
-  "tokens": [],
-  "collections": []
+  "tokens": [
+    {
+      "id": "51982bb5c539b42b",
+      "symbol": "RTEST",
+      "name": "Registry Test",
+      "website": "https://artcoinexplorer.vercel.app",
+      "description": "Test token for the verified registry",
+      "public_key": "044c0d8a669fb5242e898e76f49e64144efc90348fe26db52d3ba8f48d39ebac0bfcf4ec375392fe4234b2ef913dee89f1d4b9fa8359f82febb41859afe4cc960ef2ddada97a2abe687724b2b8684b852f11314f1f8aefc333a8c245a464f6c5",
+      "signature": "7e755dba42225448ac9269c6858e62744e5a67faf3a5937d9bb17365619830515201b10536448c0ad6b1214285d356257b1624dfbffb95c1ed5bcd5b89078c89"
+    }
+  ],
+  "collections": [
+    {
+      "id": "50aeae09b03036d1",
+      "symbol": "IPFST",
+      "name": "IPFS Test",
+      "website": "https://artcoinexplorer.vercel.app",
+      "description": "Test NFTs stored on IPFS",
+      "public_key": "044c0d8a669fb5242e898e76f49e64144efc90348fe26db52d3ba8f48d39ebac0bfcf4ec375392fe4234b2ef913dee89f1d4b9fa8359f82febb41859afe4cc960ef2ddada97a2abe687724b2b8684b852f11314f1f8aefc333a8c245a464f6c5",
+      "signature": "5d5ff44ef17c20903cc5194d5f7d6d5af44ce20c65cbeba8379b8aaa4cd028351398e983978e5adb3e973dd19c085c10f252f27d23e432192ebe5c1daf9db03b"
+    }
+  ]
 }
