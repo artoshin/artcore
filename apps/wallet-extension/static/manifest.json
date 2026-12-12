@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ArtCoin Wallet",
   "short_name": "ArtCoin",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "ArtCoin wallet: keys are created and encrypted in your browser, transactions are signed locally. Connects to ArtCoin dApps.",
   "icons": {
     "16": "icons/16.png",

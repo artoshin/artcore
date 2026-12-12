@@ -21,7 +21,8 @@ function show(id, push = true) {
   $('menu').classList.add('hidden');
   const f = document.querySelector('#s-' + id + ' input:not([type=checkbox])'); if (f) setTimeout(() => f.focus(), 30);
   ({ home: renderHome, send: openSend, receive: openReceive, accounts: renderAccounts, settings: openSettings,
-     stake: openStake, vpick: openPick, stakeamt: openStakeAmt, token: openToken })[id]?.();
+     stake: openStake, vpick: openPick, stakeamt: openStakeAmt, token: openToken, wmanage: openManage, privacy: openPrivacy })[id]?.();
+  if (id !== 'privacy') hideSecret();
 }
 function back() { const p = hist.pop(); if (p) show(p, false); else home(); }
 function home() { hist.length = 0; if (S) show('home', false); else start(); }
@@ -237,8 +238,16 @@ function renderAssets() {
   const usd = localStorage.getItem('aw_unit') === 'usd';
   $('h-unit').textContent = usd ? 'USD ⇄ ART' : 'ART ⇄ USD';
   $('h-bal').innerHTML = esc(money(total)) + (usd ? '' : '<span>ART</span>');
+  const want = expectedChain();
+  if (info.chain_id && want.chainId && info.chain_id !== want.chainId) {
+    $('h-net').className = 'net bad'; $('h-sub').innerHTML = `<span class="netwarn">${want.network === 'mainnet' ? 'This node is not on mainnet (mainnet is not live yet).' : 'This node is on another network.'} Nothing can be signed.</span>`;
+    return renderAssetsList(utxo, claim, locked, toks, usd);
+  }
   $('h-sub').textContent = usd && !(extra && extra.price) ? 'No USD price yet (Settings)' :
     ['Available ₳' + fmtArt(info.balance), locked > 0n ? 'staked ₳' + fmtArt(locked) : '', mat > 0n ? 'maturing ₳' + fmtArt(mat) : ''].filter(Boolean).join(' · ');
+  renderAssetsList(utxo, claim, locked, toks, usd);
+}
+function renderAssetsList(utxo, claim, locked, toks, usd) {
   const art = `<div class="row art click" data-go="stake"><div class="tic">₳</div><div class="mid"><div>ArtCoin</div><div>${esc(['₳' + fmtArt(info.balance) + ' available', locked > 0n ? '₳' + fmtArt(locked) + ' staked' : '', claim > 0n ? '₳' + fmtArt(claim) + ' to claim' : ''].filter(Boolean).join(' · '))}</div></div>
     <div class="val"><div>${esc(fmtArt(utxo + claim))} ART</div><div>${esc(usd ? money(utxo + claim) : '')}</div></div></div>`;
   const rows = toks.map((t, i) => {
@@ -456,19 +465,116 @@ function openReceive() {
 function copyAddr() { navigator.clipboard.writeText(S.address); toastMsg('Address copied'); }
 
 /* ---------- accounts ---------- */
+const hiddenList = () => { try { return JSON.parse(localStorage.getItem('aw_hidden') || '[]'); } catch (e) { return []; } };
+const setHidden = (l) => localStorage.setItem('aw_hidden', JSON.stringify([...new Set(l)]));
+let showHidden = false, manageAddr = null;
 function renderAccounts() {
   $('a-list').innerHTML = '';
+  const hid = hiddenList().filter(a => getIndex().includes(a));
   getIndex().forEach(a => {
     const rec = getWalletRec(a); if (!rec) return;
+    const isHidden = hid.includes(a);
+    if (isHidden && !showHidden) return;
     const d = document.createElement('div'); d.className = 'row click';
-    d.innerHTML = `<span class="dot-id" style="background:${avatar(a)}"></span><div class="mid"><div>${esc(rec.label || 'Account')}</div><div class="mono">${esc(short(a))}</div></div>${S && S.address === a ? '<span class="sel">✓</span>' : ''}`;
-    d.onclick = async () => { if (S && S.address === a) return home(); S = null; info = null; if (hasChrome) await chrome.storage.session.remove('s'); askUnlock(a); };
+    d.innerHTML = `<span class="dot-id" style="background:${avatar(a)}"></span><div class="mid"><div>${esc(rec.label || 'Account')}${isHidden ? ' <span class="tag">hidden</span>' : ''}</div><div class="mono">${esc(short(a))}</div></div>${S && S.address === a ? '<span class="sel">✓</span>' : ''}<button class="more" title="Manage" data-manage="${a}">⋯</button>`;
+    d.onclick = async (e) => {
+      if (e.target.closest('[data-manage]')) { manageAddr = a; return show('wmanage'); }
+      if (S && S.address === a) return home();
+      S = null; info = null; if (hasChrome) await chrome.storage.session.remove('s'); askUnlock(a);
+    };
     $('a-list').appendChild(d);
   });
+  if (hid.length) {
+    const b = document.createElement('button'); b.className = 'showhidden';
+    b.textContent = showHidden ? 'Hide hidden wallets' : `Show hidden wallets (${hid.length})`;
+    b.onclick = () => { showHidden = !showHidden; renderAccounts(); };
+    $('a-list').appendChild(b);
+  }
+}
+
+/* ---------- manage a wallet: rename, hide, remove ---------- */
+function openManage() {
+  const a = manageAddr, rec = a && getWalletRec(a); if (!rec) return back();
+  $('wm-ava').style.background = avatar(a); $('wm-name').textContent = rec.label || 'Account'; $('wm-addr').textContent = short(a);
+  $('wm-label').value = rec.label || ''; $('wm-pass').value = ''; $('wm-ok').checked = false; $('wm-remove').disabled = true; err('wm-err');
+  const hid = hiddenList().includes(a);
+  $('wm-hide').textContent = hid ? 'Show in the list again' : 'Hide from the list';
+}
+function renameWallet() {
+  const rec = getWalletRec(manageAddr); if (!rec) return;
+  rec.label = $('wm-label').value.trim().slice(0, 40) || rec.label; saveWalletRec(rec);
+  if (S && S.address === manageAddr) S.label = rec.label;
+  toastMsg('Saved'); openManage();
+}
+function toggleHide() {
+  const a = manageAddr, hid = hiddenList();
+  if (hid.includes(a)) { setHidden(hid.filter(x => x !== a)); toastMsg('Shown again'); return back(); }
+  if (S && S.address === a) return err('wm-err', 'This wallet is open. Switch to another wallet first.');
+  setHidden([...hid, a]); toastMsg('Hidden'); back();
+}
+async function removeWallet() {
+  const a = manageAddr, rec = getWalletRec(a); err('wm-err');
+  if (!rec || !$('wm-ok').checked) return;
+  const b = $('wm-remove'); busy(b, true, 'Checking…');
+  try { await decryptSecret($('wm-pass').value, rec); }
+  catch (e) { busy(b, false); return err('wm-err', 'Wrong password'); }
+  removeWalletRec(a); setHidden(hiddenList().filter(x => x !== a));
+  if (localStorage.getItem('aw_popup_last') === a) localStorage.removeItem('aw_popup_last');
+  busy(b, false); $('wm-pass').value = '';
+  toastMsg('Wallet removed');
+  if (S && S.address === a) { S = null; info = null; extra = null; if (hasChrome) await chrome.storage.session.remove('s'); await syncDappState(null); return start(); }
+  back();
+}
+
+/* ---------- privacy: show the seed phrase or the private key (after the password) ---------- */
+let pvKind = 'seed', pvSecret = '', pvTimer = null;
+function openPrivacy() {
+  if (!S) return start();
+  $('pv-who').textContent = S.label || short(S.address); $('pv-pass').value = ''; err('pv-err');
+  pvKind = 'seed'; document.querySelectorAll('#pv-kind button').forEach(b => b.classList.toggle('on', b.dataset.k === 'seed'));
+  hideSecret();
+}
+function hideSecret() {
+  clearInterval(pvTimer); pvTimer = null; pvSecret = '';
+  if ($('pv-out')) { $('pv-out').classList.add('hidden'); $('pv-words').innerHTML = ''; $('pv-key').textContent = ''; $('pv-go').classList.remove('hidden'); }
+}
+async function revealSecret() {
+  err('pv-err');
+  const rec = getWalletRec(S.address); if (!rec) return;
+  const b = $('pv-go'); busy(b, true, 'Checking…');
+  let sec;
+  try { sec = parseSecret(await decryptSecret($('pv-pass').value, rec)); }
+  catch (e) { busy(b, false); return err('pv-err', 'Wrong password'); }
+  busy(b, false); $('pv-pass').value = '';
+  if (pvKind === 'seed') {
+    if (!sec.seed) return err('pv-err', 'This wallet was imported from a private key, so it has no seed phrase. Show the private key instead.');
+    pvSecret = sec.seed;
+    $('pv-words').innerHTML = sec.seed.split(' ').map(w => `<li>${esc(w)}</li>`).join(''); $('pv-words').classList.remove('hidden'); $('pv-key').classList.add('hidden');
+  } else {
+    const rescue = (rec.publicKeyHex || '').slice(128);
+    pvSecret = sec.priv + (rescue.length === 64 ? rescue : '');   // 128 hex: key + rescue commitment, restores the same address
+    $('pv-key').textContent = pvSecret; $('pv-key').classList.remove('hidden'); $('pv-words').classList.add('hidden');
+  }
+  $('pv-out').classList.remove('hidden'); $('pv-go').classList.add('hidden');
+  let left = 60; $('pv-timer').textContent = `Hidden again in ${left} s`;
+  pvTimer = setInterval(() => { left -= 1; $('pv-timer').textContent = `Hidden again in ${left} s`; if (left <= 0) hideSecret(); }, 1000);
+}
+
+/* ---------- network: mainnet / testnet, each with its own node ---------- */
+const NET_NODES = { mainnet: 'https://artcoinexplorer.vercel.app', testnet: 'https://artcoinexplorer.vercel.app' };   // defaults
+function nodeFor(n) { return localStorage.getItem('aw_node_' + n) || NET_NODES[n]; }
+async function switchNetwork(n) {
+  const cur = currentNetwork();
+  if (n !== 'mainnet' && n !== 'testnet') return;
+  localStorage.setItem('aw_node_' + cur, getNodeUrl());
+  localStorage.setItem('aw_network', n); localStorage.setItem('aw_node_url', nodeFor(n));
+  info = null; extra = null; await syncDappState(S ? S.address : localStorage.getItem('aw_popup_last'));
+  toastMsg(n === 'mainnet' ? 'Mainnet' : 'Testnet'); home();
 }
 
 /* ---------- settings ---------- */
-function openSettings() { $('st-net').value = currentNetwork() === 'mainnet' ? 'mainnet' : 'testnet'; $('st-node').value = getNodeUrl(); $('st-price').value = localStorage.getItem('aw_price_url') || ''; err('st-err'); renderSites(); }
+function openSettings() { setNetSeg(currentNetwork() === 'mainnet' ? 'mainnet' : 'testnet'); $('st-node').value = getNodeUrl(); $('st-price').value = localStorage.getItem('aw_price_url') || ''; err('st-err'); renderSites(); }
+function setNetSeg(n) { $('st-net').value = n; document.querySelectorAll('#st-netseg button').forEach(b => b.classList.toggle('on', b.dataset.n === n)); }
 /* websites connected through window.artcoin (background.js keeps the list) */
 async function renderSites() {
   const box = $('st-sites'); box.innerHTML = '';
@@ -489,7 +595,7 @@ function saveSettings() {
   if (!/^https?:\/\/[^\s]+$/.test(u)) return err('st-err', 'Enter a URL that starts with https://');
   const pu = $('st-price').value.trim();
   if (pu && !/^https:\/\/[^\s]+$/.test(pu)) return err('st-err', 'The price source must be an https:// URL');
-  localStorage.setItem('aw_node_url', u); localStorage.setItem('aw_network', $('st-net').value);
+  localStorage.setItem('aw_node_url', u); localStorage.setItem('aw_node_' + $('st-net').value, u); localStorage.setItem('aw_network', $('st-net').value);
   if (pu) localStorage.setItem('aw_price_url', pu); else localStorage.removeItem('aw_price_url');
   info = null; syncDappState(S ? S.address : localStorage.getItem('aw_popup_last')); toastMsg('Saved'); home();
 }
@@ -501,6 +607,9 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-home]')) return home();
   const t = e.target.closest('.tabs button');
   if (t) { document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === t)); ['ast', 'act', 'nft'].forEach(k => $('t-' + k).classList.toggle('hidden', t.dataset.tab !== k)); return; }
+  const ns = e.target.closest('#st-netseg button'); if (ns) { setNetSeg(ns.dataset.n); $('st-node').value = nodeFor(ns.dataset.n); return; }
+  const pk2 = e.target.closest('#pv-kind button'); if (pk2) { pvKind = pk2.dataset.k; document.querySelectorAll('#pv-kind button').forEach(b => b.classList.toggle('on', b === pk2)); hideSecret(); return; }
+  const nm = e.target.closest('[data-net]'); if (nm) { $('netmenu').classList.add('hidden'); return switchNetwork(nm.dataset.net); }
   const tk = e.target.closest('[data-tok]'); if (tk && extra) { tokenPick = extra.tokens[+tk.dataset.tok]; return show('token'); }
   const pk = e.target.closest('[data-pick]'); if (pk) { stakeTo = pk.dataset.pick; unstakeFrom = null; return show('stakeamt'); }
   const us = e.target.closest('[data-unstake]'); if (us) { unstakeFrom = renderStake.list[+us.dataset.unstake]; stakeTo = null; return show('stakeamt'); }
@@ -511,26 +620,32 @@ document.addEventListener('click', e => {
     $('menu').classList.add('hidden');
     if (m.dataset.m === 'full') { if (hasChrome) chrome.tabs.create({ url: chrome.runtime.getURL('wallet.html') }); else location.href = 'wallet.html'; return; }
     if (m.dataset.m === 'settings') return show('settings');
+    if (m.dataset.m === 'privacy') return show('privacy');
     if (m.dataset.m === 'lock') return lock();
   }
   if (!e.target.closest('#menu') && !e.target.closest('#h-menu')) $('menu').classList.add('hidden');
+  if (!e.target.closest('#netmenu') && !e.target.closest('#h-net')) $('netmenu').classList.add('hidden');
 });
 $('h-menu').onclick = () => $('menu').classList.toggle('hidden');
 $('h-acct').onclick = () => show('accounts');
 $('h-addr').onclick = copyAddr; $('q-copy').onclick = copyAddr;
-$('h-exp').onclick = () => { const u = EXPLORER + '/'; if (hasChrome) chrome.tabs.create({ url: u }); else window.open(u); };
+$('h-exp').onclick = () => { const u = EXPLORER + '/address/' + (S ? S.address : ''); if (hasChrome) chrome.tabs.create({ url: u }); else window.open(u); };
 $('c-go').onclick = doCreate; $('i-go').onclick = doImport; $('u-go').onclick = doUnlock;
 $('u-switch').onclick = () => show('accounts');
 $('seedOk').onchange = () => { $('seedDone').disabled = !$('seedOk').checked; };
 $('seedDone').onclick = seedDone;
 $('x-next').onclick = reviewSend; $('r-go').onclick = confirmSend; $('n-go').onclick = sendNftNow; $('st-save').onclick = saveSettings;
+$('h-net').onclick = () => { document.querySelectorAll('#netmenu [data-net]').forEach(b => b.textContent = (b.dataset.net === currentNetwork() ? '✓ ' : '') + (b.dataset.net === 'mainnet' ? 'Mainnet' : 'Testnet')); $('netmenu').classList.toggle('hidden'); };
+$('wm-rename').onclick = renameWallet; $('wm-hide').onclick = toggleHide; $('wm-remove').onclick = removeWallet;
+$('wm-ok').onchange = () => { $('wm-remove').disabled = !$('wm-ok').checked; };
+$('pv-go').onclick = revealSecret; $('pv-copy').onclick = () => { if (pvSecret) { navigator.clipboard.writeText(pvSecret); toastMsg('Copied: paste it only where you mean to'); } };
 $('h-unit').onclick = () => { localStorage.setItem('aw_unit', localStorage.getItem('aw_unit') === 'usd' ? 'art' : 'usd'); renderAssets(); };
 $('k-claim').onclick = doClaim; $('sa-go').onclick = doStake; $('tk-go').onclick = sendToken;
 $('sa-max').onclick = () => { $('sa-amt').value = artoshiToArtStr(maxStake()); };
 $('tk-max').onclick = () => { if (tokenPick) $('tk-amt').value = fmtUnits(tokenPick.balance, tokenPick.decimals); };
 $('v-q').oninput = () => renderPick(false);
 $('x-max').onclick = () => { if (!info) return; const m = BigInt(info.balance) - feeArtoshi(); $('x-amt').value = m > 0n ? artoshiToArtStr(m) : '0'; };
-const ENTER = { 'u-pass': doUnlock, 'c-p2': doCreate, 'i-p2': doImport, 'x-amt': reviewSend, 'n-to': sendNftNow, 'sa-amt': doStake, 'tk-amt': sendToken };
+const ENTER = { 'pv-pass': revealSecret, 'wm-pass': removeWallet, 'u-pass': doUnlock, 'c-p2': doCreate, 'i-p2': doImport, 'x-amt': reviewSend, 'n-to': sendNftNow, 'sa-amt': doStake, 'tk-amt': sendToken };
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && ENTER[e.target.id]) { e.preventDefault(); ENTER[e.target.id](); } });
 if (new URLSearchParams(location.search).has('tab')) document.body.classList.add('tab');
 setInterval(() => { if (S && $('s-home').classList.contains('on')) refresh(); }, 15000);

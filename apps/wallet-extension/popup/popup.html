@@ -71,7 +71,7 @@
   <section class="scr" id="s-home">
     <header class="top">
       <button class="acct" id="h-acct"><span class="dot-id" id="h-ava"></span><span id="h-name">Account</span><span class="caret">▾</span></button>
-      <span class="net" id="h-net"><i></i><span>Testnet</span></span>
+      <button class="net" id="h-net" title="Switch network"><i></i><span>Testnet</span></button>
       <button class="icon" id="h-menu" title="Menu">⋮</button>
     </header>
     <div class="addrline"><button class="copy" id="h-addr" title="Copy address"></button></div>
@@ -209,13 +209,51 @@
     <div class="foot two"><button class="btn ghost" data-go="import">Import</button><button class="btn primary" data-go="create">Create new</button></div>
   </section>
 
+  <section class="scr" id="s-wmanage">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Manage wallet</h2></div>
+    <div class="body">
+      <div class="vhead"><span class="dot-id" id="wm-ava"></span><div><b id="wm-name"></b><div class="muted small mono" id="wm-addr"></div></div></div>
+      <label>Name</label><input id="wm-label" maxlength="40">
+      <button class="btn ghost" id="wm-rename" style="margin-top:8px">Save name</button>
+      <label>Hide</label>
+      <p class="muted small">Hidden wallets stay in this browser but leave the list. Show them again from the bottom of the list.</p>
+      <button class="btn ghost" id="wm-hide" style="margin-top:8px">Hide from the list</button>
+      <label>Remove</label>
+      <p class="muted small">Deletes this wallet's encrypted key from this browser. <b>Without its seed phrase or private key, the ART in it cannot be recovered.</b></p>
+      <label class="check"><input type="checkbox" id="wm-ok"> I have written down this wallet's seed phrase or private key</label>
+      <label>Password of this wallet</label><input id="wm-pass" type="password" autocomplete="current-password">
+      <button class="btn ghost danger" id="wm-remove" style="margin-top:10px" disabled>Remove from this browser</button>
+      <div class="err" id="wm-err"></div>
+    </div>
+  </section>
+
+  <section class="scr" id="s-privacy">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Privacy &amp; keys</h2></div>
+    <div class="body">
+      <p class="warnbox">Anyone who sees your seed phrase or private key can take everything in this wallet. ArtCoin support will never ask for them. Show them only to write them down, with nobody watching.</p>
+      <label>Show</label>
+      <div class="seg" id="pv-kind"><button data-k="seed" class="on">Seed phrase</button><button data-k="key">Private key</button></div>
+      <label>Password of <span id="pv-who"></span></label><input id="pv-pass" type="password" autocomplete="current-password">
+      <div class="err" id="pv-err"></div>
+      <div id="pv-out" class="hidden">
+        <ol class="words" id="pv-words"></ol>
+        <div class="keybox mono" id="pv-key"></div>
+        <div class="lbl-row" style="margin-top:8px"><span class="muted small" id="pv-timer"></span><button class="link small" id="pv-copy">Copy</button></div>
+      </div>
+    </div>
+    <div class="foot"><button class="btn primary" id="pv-go">Reveal</button></div>
+  </section>
+
   <!-- settings -->
   <section class="scr" id="s-settings">
     <div class="bar"><button class="icon back" data-back>‹</button><h2>Settings</h2></div>
     <div class="body">
       <label>Network</label>
-      <select id="st-net"><option value="testnet">ArtCoin Testnet</option><option value="mainnet">ArtCoin Mainnet</option></select>
+      <div class="seg" id="st-netseg"><button data-n="mainnet">Mainnet</button><button data-n="testnet">Testnet</button></div>
+      <select id="st-net" class="hidden"><option value="testnet">ArtCoin Testnet</option><option value="mainnet">ArtCoin Mainnet</option></select>
       <label>Node URL</label><input id="st-node" spellcheck="false">
+      <label>Privacy</label>
+      <button class="btn ghost" data-go="privacy">Seed phrase and private key</button>
       <label>USD price source <span class="muted">(optional)</span></label>
       <input id="st-price" placeholder="https://… returns {&quot;usd&quot;: 0.12}" spellcheck="false">
       <p class="muted small" style="margin-top:6px">ART has no market price yet. When one exists, enter a price API here to see your total in USD.</p>
@@ -231,7 +269,12 @@
   <div class="menu hidden" id="menu">
     <button data-m="full">Full wallet (backups, validator…)</button>
     <button data-m="settings">Settings</button>
+    <button data-m="privacy">Privacy &amp; keys</button>
     <button data-m="lock">Lock</button>
+  </div>
+  <div class="menu hidden" id="netmenu" style="right:auto;left:150px">
+    <button data-net="mainnet">Mainnet</button>
+    <button data-net="testnet">Testnet</button>
   </div>
   <div class="toast" id="toast"></div>
 </div>

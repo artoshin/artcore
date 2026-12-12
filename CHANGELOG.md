@@ -30,6 +30,16 @@ Apps for developers (no consensus change):
   - **Total value** at the top, in ART or USD (tap to switch). USD needs a price source, set in Settings; ART has no
     market price yet, so none is built in.
   - The approval window for websites shows stake and unstake amounts in ART and the validator's name.
+- **Wallet extension 0.5.0.**
+  - **Manage wallets:** each wallet in the list has a ⋯ menu to rename it, hide it from the list (shown again from
+    the bottom of the list) or remove it from this browser (asks for its password and a confirmation that its seed
+    phrase or key is written down).
+  - **Privacy & keys** (Settings or the menu): shows the seed phrase or the private key after the wallet's password,
+    hidden again after 60 seconds or on leaving the screen. The private key is the 128-character form that restores
+    the same address; a wallet imported from a key has no seed phrase and says so.
+  - **Explorer** opens this wallet's own page in the explorer.
+  - **Mainnet / Testnet**: tap the network badge at the top, or use Settings. Each network keeps its own node URL. A
+    node on the other network is reported at the top, and nothing is signed for it (as before).
 - Node: `/validators` returns `stake_room`, the artoshi a validator may still take before the 15% cap (null: no cap).
 
 Network fixes (no consensus change), found on the testnet when two miners found the same block height seconds apart:
