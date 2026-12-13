@@ -95,6 +95,15 @@ def decode_msg(data: bytes) -> Optional[tuple]:
 
 
 
+def _forged_attestation(msg: str) -> bool:
+    """True when an attestation was refused because it is forged (bad signature / key), which no honest node relays.
+    "does not match the block at that height", "not active", "outside the window", "duplicate" only mean the peer is on
+    another branch or a little ahead or behind us -- normal during a short fork, never a reason to penalize: penalizing
+    it made a node ban its only seed after three competing blocks and stop syncing."""
+    m = (msg or "").lower()
+    return "signature" in m or m.startswith("invalid public key") or m.startswith("public key does not match")
+
+
 class PeerConnection:
     """A connection to one peer"""
 
@@ -666,7 +675,7 @@ class P2PNetwork:
             return
         if ok:
             self.broadcast_except("tx", data, peer)
-        elif "signature" in msg.lower() or "does not match" in msg.lower() or "public key format" in msg.lower():
+        elif _forged_attestation(msg):          # same test: bad signature / key only, never a fork disagreement
             # Forged/spoofed signature -- a genuinely hostile attempt
             self._penalize(peer, 15, f"invalid tx signature: {msg}")
 
@@ -725,7 +734,7 @@ class P2PNetwork:
             return
         if ok and msg == ATTEST_NEW:
             self.broadcast_except("attest", data, peer)
-        elif not ok and ("signature" in msg.lower() or "does not match" in msg.lower()):
+        elif not ok and _forged_attestation(msg):
             self._penalize(peer, 15, f"invalid attestation signature: {msg}")
 
     def _on_ping(self, peer: PeerConnection, data: dict):

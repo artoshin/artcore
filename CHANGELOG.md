@@ -4,6 +4,13 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Fix (no consensus change):
+
+- **P2P: a short fork no longer gets the seed banned.** A node penalized a peer for relaying an attestation of a
+  block it did not have at that height ("does not match the block at that height"). During a short fork that is
+  every attestation of the other branch, so after three of them a node banned its only seed for 24 hours and stopped
+  syncing. Only forged attestations and transactions (bad signature or key) are penalized now.
+
 Tools (no consensus change):
 
 - **`tools/nft_merge_up.py`.** Merges a wallet's ArtNFTs up the rarity ladder until it owns a chosen number of one
