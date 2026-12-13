@@ -11,7 +11,9 @@ Fix (mempool policy, no consensus change; Python and Rust):
   In the testnet stress test 805 of 5000 accepted flood transactions (all at the lowest fees) were never mined. Now a
   full mempool gives a newcomer the place of the single transaction with the lowest fee rate (the last queued one of
   another sender, never one holding an InstantLock) if the newcomer pays a higher rate, and otherwise answers
-  `Mempool full (min fee rate N artoshi/vB)`. Replace-by-fee works in a full mempool too. Pool vectors regenerated.
+  `Mempool full (min fee rate N artoshi/vB)` -- decided before the transaction is validated, so a flood against a
+  full mempool is answered at once. Replace-by-fee works in a full mempool too; the same transaction sent twice is
+  answered `Duplicate transaction` (it was `RBF fee insufficient`). Pool vectors regenerated.
 - Stress tools: wait for a restarting node instead of crashing; the flood phase sends replaced transactions again.
 
 Fix (no consensus change):

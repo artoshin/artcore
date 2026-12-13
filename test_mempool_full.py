@@ -62,3 +62,19 @@ def test_replace_by_fee_works_in_a_full_pool(monkeypatch):
     bc._add_transaction(tx("a", 1, 5000)); bc._add_transaction(tx("b", 1, 5000))
     ok, msg = bc._add_transaction(tx("a", 1, 6000))
     assert ok and msg.startswith("RBF") and len(bc.pending_tx) == 2
+
+
+def test_a_full_pool_refuses_a_cheap_newcomer_without_validating_it(monkeypatch):
+    bc = pool(monkeypatch, size=2)
+    bc._add_transaction(tx("a", 1, 5000)); bc._add_transaction(tx("b", 1, 5000))
+    calls = []
+    bc.validate_tx = lambda t, readd=False: (calls.append(t), (True, "ok"))[1]
+    ok, msg = bc._add_transaction(tx("c", 1, 4000))
+    assert not ok and msg.startswith("Mempool full (min fee rate") and calls == []   # answered at once under a flood
+
+
+def test_the_same_transaction_sent_again_is_a_duplicate_not_an_rbf(monkeypatch):
+    bc = pool(monkeypatch, size=5)
+    t = tx("a", 1, 5000)
+    assert bc._add_transaction(t)[0]
+    assert bc._add_transaction(tx("a", 1, 5000)) == (False, "Duplicate transaction")

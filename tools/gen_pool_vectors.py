@@ -336,6 +336,10 @@ def main():
         for w, fee in probes:
             tx = mk(w, OTHER.address, 20_000, fee, bc.next_nonce(w.address), int(T))
             ops.append({"op": "tx", "variant": "full_probe", "tx": tx.to_dict(), "now": T, "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})
+        again = Transaction.from_dict(ops[-1]["tx"])   # the very same transaction sent twice (a client timeout)
+        ops.append({"op": "tx", "variant": "full_dup", "tx": again.to_dict(), "now": T, "res": classify(*bc.add_transaction(again)), "pool": pool_state(bc)})
+        bad = mk(rich[1 % len(rich)], OTHER.address, 10 ** 18, 90_000, bc.next_nonce(rich[1 % len(rich)].address), int(T))
+        ops.append({"op": "tx", "variant": "full_broke", "tx": bad.to_dict(), "now": T, "res": classify(*bc.add_transaction(bad)), "pool": pool_state(bc)})
         w = rich[0]                      # replace-by-fee of that sender's first queued transaction, in the full pool
         tx = mk(w, OTHER.address, 20_000, 40_000, first[w.address], int(T))
         ops.append({"op": "tx", "variant": "full_rbf", "tx": tx.to_dict(), "now": T, "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})

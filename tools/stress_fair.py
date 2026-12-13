@@ -543,6 +543,10 @@ class FairStress:
             ok = bool(body.get("ok"))
             reason = "accepted" if ok else ("HTTP 429 rate limit" if code == 429 else str(body.get("msg") or body.get("error") or f"HTTP {code}"))
             prev = results[i] or {}
+            if not ok and prev and (reason.startswith("Duplicate transaction") or reason.startswith("Replay attack")):
+                # the very same transaction is already in the mempool or in a block: an earlier attempt went through
+                # and only its answer was lost (a client timeout), so it counts as accepted
+                ok, reason = True, "accepted earlier (answer lost)"
             results[i] = {"sent": prev.get("sent", t0), "accepted_at": t0 if ok else None,
                           "latency_ms": round((now() - t0) * 1000), "ok": ok, "code": code, "reason": reason[:100],
                           "first_reason": prev.get("first_reason", reason[:100]), "attempts": prev.get("attempts", 0) + 1}
@@ -588,7 +592,7 @@ class FairStress:
                         continue
                     before = results[i]
                     post(i)
-                    if results[i]["ok"]:
+                    if results[i]["reason"] == "accepted":
                         resent[built[i]["kind"]] += 1       # it had left the mempool and is back in
                     results[i] = dict(before, attempts=results[i]["attempts"])
             top = self.height()

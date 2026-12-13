@@ -193,6 +193,9 @@ impl Mempool {
         // replace-by-fee: same sender and nonce, at least 10% more fee (in place, so it works in a full pool too)
         if let Some(i) = self.pending.iter().position(|e| e.sender == tx.sender && e.nonce == tx.nonce && is_user_type(&tx.tx_type)) {
             let old_fee = self.pending[i].fee;
+            if self.pending[i].tx_hash() == tx.tx_hash() {
+                return (false, "Duplicate transaction".into());
+            }
             if (tx.fee as f64) >= (old_fee as f64) * 1.1 {
                 if let Err(m) = self.validate(chain, &tx, now, readd) {
                     return (false, m);
@@ -203,15 +206,10 @@ impl Mempool {
             }
             return (false, format!("RBF fee insufficient (min {:.6})", old_fee as f64 * 1.1));
         }
-        if let Err(m) = self.validate(chain, &tx, now, readd) {
-            return (false, m);
-        }
-        let h = tx.tx_hash();
-        if self.pending.iter().any(|t| t.tx_hash() == h) {
-            return (false, "Duplicate transaction".into());
-        }
+        // full: the newcomer takes the place of the lowest fee rate if it pays more, else it is refused -- decided
+        // before the validation, like the Python node
+        let mut victim: Option<usize> = None;
         if self.pending.len() >= self.cfg.max_mempool {
-            // full: the newcomer takes the place of the lowest fee rate if it pays more, else it is refused
             let Some(i) = self.victim(&tx.sender) else {
                 return (false, "Mempool full".into());
             };
@@ -220,6 +218,18 @@ impl Mempool {
                 let rate = (v.fee as u128) / v.size_bytes().max(1) + 1;
                 return (false, format!("Mempool full (min fee rate {rate} artoshi/vB)"));
             }
+            victim = Some(i);
+        }
+        if let Err(m) = self.validate(chain, &tx, now, readd) {
+            return (false, m);
+        }
+        if !is_user_type(&tx.tx_type) {
+            let h = tx.tx_hash();
+            if self.pending.iter().any(|t| t.tx_hash() == h) {
+                return (false, "Duplicate transaction".into());
+            }
+        }
+        if let Some(i) = victim {
             self.pending.remove(i);
         }
         self.pending.push(tx);

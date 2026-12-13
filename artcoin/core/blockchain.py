@@ -491,6 +491,8 @@ class Blockchain:
             if (existing.sender == tx.sender and
                 existing.nonce  == tx.nonce and
                 tx.tx_type in FEE_TYPES):
+                if existing.tx_hash() == tx.tx_hash():       # the same transaction sent again (e.g. after a timeout)
+                    return False, "Duplicate transaction"
                 if tx.fee >= existing.fee * 1.1:
                     ok, msg = self.validate_tx(tx, _readd)
                     if not ok: return False, msg
@@ -498,22 +500,27 @@ class Blockchain:
                     return True, f"RBF: {existing.fee:.6f}→{tx.fee:.6f}"
                 return False, f"RBF fee insufficient (min {existing.fee*1.1:.6f})"
 
-        ok, msg = self.validate_tx(tx, _readd)
-        if not ok: return False, msg
-        if tx.tx_hash() in {t.tx_hash() for t in self.pending_tx}:
-            return False, "Duplicate transaction"
+        # Full: the new transaction takes the place of the one paying the lowest fee rate, if it pays more; otherwise it
+        # is refused with the rate it would need -- decided BEFORE the (costly) validation, so a flood against a full
+        # mempool is answered at once. A transaction once accepted is never dropped for being cheap by anything else
+        # (the old rule evicted every transaction under a threshold at 95 % fill, after they had been answered "ok":
+        # 805 of 5000 vanished in the testnet stress test).
+        victim = None
         if len(self.pending_tx) >= C.MAX_MEMPOOL_SIZE:
-            # Full: the new transaction takes the place of the one paying the lowest fee rate, if it pays more; otherwise
-            # it is refused with the rate it would need. A transaction once accepted is never dropped for being cheap
-            # by anything else (the old rule evicted every transaction under a threshold at 95 % fill, after they had
-            # been answered "ok": 805 of 5000 vanished in the testnet stress test).
             i = self._mempool_victim(tx.sender)
             if i is None:
                 return False, "Mempool full"
-            v = self.pending_tx[i]
-            if tx.fee * v.size_bytes() <= v.fee * tx.size_bytes():
-                return False, f"Mempool full (min fee rate {v.fee // max(v.size_bytes(), 1) + 1} artoshi/vB)"
-            del self.pending_tx[i]
+            victim = self.pending_tx[i]
+            if tx.fee * victim.size_bytes() <= victim.fee * tx.size_bytes():
+                return False, f"Mempool full (min fee rate {victim.fee // max(victim.size_bytes(), 1) + 1} artoshi/vB)"
+        ok, msg = self.validate_tx(tx, _readd)
+        if not ok: return False, msg
+        if tx.tx_type not in FEE_TYPES:             # user transactions: a duplicate was caught by the (sender, nonce) loop
+            h = tx.tx_hash()
+            if any(t.tx_hash() == h for t in self.pending_tx):
+                return False, "Duplicate transaction"
+        if victim is not None:
+            self.pending_tx = [t for t in self.pending_tx if t is not victim]
         self.pending_tx.append(tx)
         return True, "ok"
 
@@ -1462,7 +1469,8 @@ class Blockchain:
         return h if h is not None and h != tx.tx_hash() else None
 
     def is_ilocked(self, tx: Transaction) -> bool:
-        return self.ilocks.locked.get((tx.sender, tx.nonce)) == tx.tx_hash()
+        h = self.ilocks.locked.get((tx.sender, tx.nonce))
+        return h is not None and h == tx.tx_hash()
 
     def ilock_status(self, tx_hash: str) -> dict:
         """{locked, weight_pct, validators} of an unmined transaction."""
