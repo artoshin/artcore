@@ -4,6 +4,13 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Tools (no consensus change):
+
+- **`tools/nft_merge_up.py`.** Merges a wallet's ArtNFTs up the rarity ladder until it owns a chosen number of one
+  rarity (e.g. ten Mythic NFTs for a validator's maximum boost). It counts what the wallet already owns, shows the
+  plan and the merge fees first, merges the lowest-scored NFTs, never touches NFTs locked by a validator, and sends
+  up to 25 merges per block until the goal is reached. `--yes` carries it out.
+
 Apps for developers (no consensus change):
 
 - **JavaScript SDK (`apps/sdk`, npm package `artcoin-sdk`).** Seed phrases and accounts, addresses, transaction hashing
