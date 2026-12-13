@@ -483,10 +483,10 @@ class Blockchain:
     def _add_transaction(self, tx: Transaction, _readd: bool = False) -> Tuple[bool, str]:
         if self.ilock_conflict(tx):            # InstantLock (D5): another transaction holds this (sender, nonce)
             return False, "Conflicts with an InstantLock: another transaction of this sender holds this nonce"
-        if len(self.pending_tx) >= C.MAX_MEMPOOL_SIZE:
+        if len(self.pending_tx) >= C.MAX_MEMPOOL_SIZE and tx.tx_type not in FEE_TYPES:
             return False, "Mempool full"
 
-        # RBF
+        # RBF (replaces in place, so it works in a full mempool too)
         for i, existing in enumerate(self.pending_tx):
             if (existing.sender == tx.sender and
                 existing.nonce  == tx.nonce and
@@ -502,17 +502,43 @@ class Blockchain:
         if not ok: return False, msg
         if tx.tx_hash() in {t.tx_hash() for t in self.pending_tx}:
             return False, "Duplicate transaction"
+        if len(self.pending_tx) >= C.MAX_MEMPOOL_SIZE:
+            # Full: the new transaction takes the place of the one paying the lowest fee rate, if it pays more; otherwise
+            # it is refused with the rate it would need. A transaction once accepted is never dropped for being cheap
+            # by anything else (the old rule evicted every transaction under a threshold at 95 % fill, after they had
+            # been answered "ok": 805 of 5000 vanished in the testnet stress test).
+            i = self._mempool_victim(tx.sender)
+            if i is None:
+                return False, "Mempool full"
+            v = self.pending_tx[i]
+            if tx.fee * v.size_bytes() <= v.fee * tx.size_bytes():
+                return False, f"Mempool full (min fee rate {v.fee // max(v.size_bytes(), 1) + 1} artoshi/vB)"
+            del self.pending_tx[i]
         self.pending_tx.append(tx)
-        # Mempool eviction (a transaction holding an InstantLock is never evicted)
-        if self.ilocks.locked:
-            keep = [t for t in self.pending_tx if self.is_ilocked(t)]
-            rest = self.fee_market.evict_low_fee_txs([t for t in self.pending_tx if not self.is_ilocked(t)],
-                                                     C.MAX_MEMPOOL_SIZE)
-            self.pending_tx = keep + rest
-        else:
-            self.pending_tx = self.fee_market.evict_low_fee_txs(
-                self.pending_tx, C.MAX_MEMPOOL_SIZE)
         return True, "ok"
+
+    def _mempool_victim(self, newcomer: str):
+        """Index of the transaction a full mempool gives up for a better-paying one: the lowest fee rate among user
+        transactions that are the LAST queued one of their sender (dropping an earlier nonce would strand the rest of
+        that queue), that hold no InstantLock, and whose sender is not the newcomer's. Equal rates: the most recent
+        arrival goes first. None if there is no such transaction."""
+        last = {}
+        for i, t in enumerate(self.pending_tx):
+            if t.tx_type in FEE_TYPES and (t.sender not in last or t.nonce > self.pending_tx[last[t.sender]].nonce):
+                last[t.sender] = i
+        best = None
+        for sender, i in last.items():
+            t = self.pending_tx[i]
+            if sender == newcomer or self.is_ilocked(t):
+                continue
+            if best is None:
+                best = i
+                continue
+            b = self.pending_tx[best]
+            lhs, rhs = t.fee * b.size_bytes(), b.fee * t.size_bytes()
+            if lhs < rhs or (lhs == rhs and i > best):
+                best = i
+        return best
 
     # ── Difficulty helpers ────────────────────────────────────
     @property

@@ -575,11 +575,22 @@ class FairStress:
         confirmed = {}
         blocks = []
         h = h_start
-        deadline = now() + a.flood_wait
         idle = 0
+        resent = Counter()                     # a full mempool gives an accepted cheap transaction's place to a better
+        last_resend = now()                    # payer: like a wallet, send the unconfirmed ones again now and then
         deadline = now() + a.flood_wait
         while now() < deadline and len(confirmed) < len(accepted) and idle < 30:
             time.sleep(3)
+            if now() - last_resend > 15:
+                last_resend = now()
+                for tid_, i in accepted.items():
+                    if tid_ in confirmed:
+                        continue
+                    before = results[i]
+                    post(i)
+                    if results[i]["ok"]:
+                        resent[built[i]["kind"]] += 1       # it had left the mempool and is back in
+                    results[i] = dict(before, attempts=results[i]["attempts"])
             top = self.height()
             if top == h:
                 continue
@@ -632,6 +643,7 @@ class FairStress:
             "burst_accepted": burst_ok, "burst_answers": dict(burst),
             "seconds_until_all_in": round(t_in - t_start, 1),
             "accepted": len(accepted), "confirmed": len(confirmed), "final_refusals": dict(reasons),
+            "resent_after_replacement": dict(resent),
             "blocks_with_flood": len(fb), "max_txs_per_block": max([b_["user_txs"] for b_ in blocks] or [0]),
             "max_flood_txs_per_block": max([b_["flood_txs"] for b_ in blocks] or [0]),
             "max_block_bytes": max([b_["bytes"] for b_ in blocks] or [0]),

@@ -185,23 +185,12 @@ impl Mempool {
         Ok(())
     }
 
-    /// `min_relay_fee(mempool_size, max_mempool, 250)`
-    fn min_relay_fee(&self, p: &Params, size: usize) -> u128 {
-        let max = self.cfg.max_mempool as f64;
-        if (size as f64) < max * 0.5 {
-            return p.min_tx_fee as u128;
-        }
-        let fill = size as f64 / max;
-        let rate = (p.fee_per_byte.max(1) as f64) * (1.0 + (fill - 0.5) * 4.0);
-        ((rate * 250.0) as u128).max(p.min_tx_fee as u128)
-    }
-
     /// `_add_transaction`: (accepted, message)
     pub fn add(&mut self, chain: &Chain, tx: Transaction, now: f64, readd: bool) -> (bool, String) {
-        if self.pending.len() >= self.cfg.max_mempool {
+        if self.pending.len() >= self.cfg.max_mempool && !is_user_type(&tx.tx_type) {
             return (false, "Mempool full".into());
         }
-        // replace-by-fee: same sender and nonce, at least 10% more fee
+        // replace-by-fee: same sender and nonce, at least 10% more fee (in place, so it works in a full pool too)
         if let Some(i) = self.pending.iter().position(|e| e.sender == tx.sender && e.nonce == tx.nonce && is_user_type(&tx.tx_type)) {
             let old_fee = self.pending[i].fee;
             if (tx.fee as f64) >= (old_fee as f64) * 1.1 {
@@ -221,15 +210,53 @@ impl Mempool {
         if self.pending.iter().any(|t| t.tx_hash() == h) {
             return (false, "Duplicate transaction".into());
         }
+        if self.pending.len() >= self.cfg.max_mempool {
+            // full: the newcomer takes the place of the lowest fee rate if it pays more, else it is refused
+            let Some(i) = self.victim(&tx.sender) else {
+                return (false, "Mempool full".into());
+            };
+            let v = &self.pending[i];
+            if (tx.fee as u128) * v.size_bytes() <= (v.fee as u128) * tx.size_bytes() {
+                let rate = (v.fee as u128) / v.size_bytes().max(1) + 1;
+                return (false, format!("Mempool full (min fee rate {rate} artoshi/vB)"));
+            }
+            self.pending.remove(i);
+        }
         self.pending.push(tx);
-        // eviction once the pool is 95% full: drop what pays less than the relay threshold
-        if (self.pending.len() as f64) >= self.cfg.max_mempool as f64 * 0.95 {
-            let threshold = self.min_relay_fee(&chain.p, self.pending.len());
-            if self.pending.iter().any(|t| (t.fee as u128) < threshold && is_user_type(&t.tx_type)) {
-                self.pending.retain(|t| !((t.fee as u128) < threshold && is_user_type(&t.tx_type)));
+        (true, "ok".into())
+    }
+
+    /// `_mempool_victim`: the lowest fee rate among user transactions that are the last queued one of their sender,
+    /// from a sender other than the newcomer; equal rates -> the most recent arrival. (No InstantLock in this pool.)
+    fn victim(&self, newcomer: &str) -> Option<usize> {
+        let mut last: HashMap<&str, usize> = HashMap::new();
+        for (i, t) in self.pending.iter().enumerate() {
+            if !is_user_type(&t.tx_type) {
+                continue;
+            }
+            match last.get(t.sender.as_str()) {
+                Some(&j) if self.pending[j].nonce >= t.nonce => {}
+                _ => {
+                    last.insert(t.sender.as_str(), i);
+                }
             }
         }
-        (true, "ok".into())
+        let mut best: Option<usize> = None;
+        for (&sender, &i) in &last {
+            if sender == newcomer {
+                continue;
+            }
+            best = match best {
+                None => Some(i),
+                Some(b) => {
+                    let (t, bt) = (&self.pending[i], &self.pending[b]);
+                    let lhs = (t.fee as u128) * bt.size_bytes();
+                    let rhs = (bt.fee as u128) * t.size_bytes();
+                    if lhs < rhs || (lhs == rhs && i > b) { Some(i) } else { Some(b) }
+                }
+            };
+        }
+        best
     }
 
     /// `_add_attestation`: a validator's signed attestation into the pool.

@@ -114,7 +114,7 @@ Both are checked only from the evidence and the chain, so every node reaches the
 | The last blocks are PoW-only | Between lock and ChainLock a conflicting block may briefly be some nodes' tip | Fork choice and attest refusal; ChainLock settles it within `CHAINLOCK_DEPTH` blocks |
 | Bandwidth | about 200 bytes per validator per lockable transaction (50 validators x 30 tx/s = 300 KB/s per node) | Fine at launch volumes; a random signing subset per transaction (like Dash's quorums) when needed, by governance |
 | Validators must be fast and online | No locks while 1/3 or more of the weight is offline | Funds are never at risk; payments fall back to blocks |
-| Mempool full of other transactions | A payment cannot even enter the mempool | Fee-based replacement when the mempool is full (separate fix, done first) |
+| Mempool full of other transactions | A payment cannot even enter the mempool | Fee-based replacement when the mempool is full: a payment that pays a higher fee rate than the cheapest waiting transaction takes its place |
 | Spam of lockable transfers | More signing work | Every transfer pays a fee; validators may require more than the minimum fee if needed |
 | Complexity | New P2P message, mempool, fork-choice and validator code | Multi-node tests (netlab): double-spend race, offline validators, reorg, partition; then at least 1-2 weeks on testnet |
 

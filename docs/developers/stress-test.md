@@ -64,7 +64,12 @@ The burst goes out with `--flood-threads` threads (default 32). What the node tu
 
 The report shows:
 
-- the node's answers to the first burst and after the retries (`accepted`, `Mempool full`, `HTTP 429 rate limit`, ...)
+- the node's answers to the first burst and after the retries (`accepted`, `Mempool full (min fee rate N artoshi/vB)`,
+  `HTTP 429 rate limit`, ...)
+- `resent_after_replacement`: accepted transactions that a full mempool later gave up for better-paying ones and that
+  the tool sent again, as a wallet would. A full mempool admits a newcomer only in place of the transaction with the
+  lowest fee rate (the last queued one of another sender, never one holding an InstantLock) and only if the newcomer
+  pays a higher rate; otherwise it answers `Mempool full (min fee rate N artoshi/vB)`.
 - how long it took until every transaction was in a mempool
 - user transactions and bytes per block, the most in one block, confirmed transactions per second
 - the mempool size and the recommended fee rate every 2 seconds (`fees.csv`)

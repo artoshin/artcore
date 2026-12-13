@@ -318,13 +318,28 @@ def main():
             ops.append({"op": "tx", "variant": "throttle_edge", "tx": tx.to_dict(), "now": CLOCK[0], "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})
         scenarios.append({"base_height": 120, "seed": 1, "start_now": T, "ops": ops, "cfg": {"max_mempool": C.MAX_MEMPOOL_SIZE, "max_pending_per_sender": C.MAX_PENDING_PER_SENDER, "action_fail_limit": 2}})
         C.ACTION_FAIL_LIMIT = saved[1]
+        # a full pool (10): a newcomer takes the place of the lowest fee rate among the LAST queued transaction of each
+        # other sender if it pays a higher rate, else "Mempool full (min fee rate ...)"; replace-by-fee still works when full
         C.MAX_MEMPOOL_SIZE = 10
         bc = build_chain(95); bc_ref[0] = bc
-        w = max(WALLETS, key=lambda x: bc.get_balance(x.address)); T = float(bc.last_block.timestamp + 30); CLOCK[0] = T; ops = []
-        thr = bc.fee_market.min_relay_fee(10, 10)
-        for fee in [9000] * 8 + [thr, thr - 1, thr]:
+        rich = sorted([x for x in WALLETS if bc.get_balance(x.address) > 10 ** 9], key=lambda x: x.address)
+        T = float(bc.last_block.timestamp + 30); CLOCK[0] = T; ops = []
+        first = {}
+        fill = [9000, 7000, 12000, 6000, 9000, 15000, 8000, 6000, 11000, 7000]
+        for k, fee in enumerate(fill):
+            w = rich[k % len(rich)]
+            n = bc.next_nonce(w.address)
+            first.setdefault(w.address, n)
+            tx = mk(w, OTHER.address, 20_000, fee, n, int(T))
+            ops.append({"op": "tx", "variant": "full_fill", "tx": tx.to_dict(), "now": T, "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})
+        probes = [(rich[0], 1000), (rich[-1], 6000), (rich[1 % len(rich)], 50_000), (rich[0], 7001), (rich[-1], 30_000), (rich[0], 6500)]
+        for w, fee in probes:
             tx = mk(w, OTHER.address, 20_000, fee, bc.next_nonce(w.address), int(T))
-            ops.append({"op": "tx", "variant": "evict_edge", "tx": tx.to_dict(), "now": T, "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})
+            ops.append({"op": "tx", "variant": "full_probe", "tx": tx.to_dict(), "now": T, "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})
+        w = rich[0]                      # replace-by-fee of that sender's first queued transaction, in the full pool
+        tx = mk(w, OTHER.address, 20_000, 40_000, first[w.address], int(T))
+        ops.append({"op": "tx", "variant": "full_rbf", "tx": tx.to_dict(), "now": T, "res": classify(*bc.add_transaction(tx)), "pool": pool_state(bc)})
+        ops.append({"op": "template", "miner": rich[0].address, "now": T, "cand": cand_dict(bc.create_candidate(rich[0].address)), "pool": pool_state(bc)})
         scenarios.append({"base_height": 95, "seed": 2, "start_now": T, "ops": ops, "cfg": {"max_mempool": 10, "max_pending_per_sender": C.MAX_PENDING_PER_SENDER, "action_fail_limit": C.ACTION_FAIL_LIMIT}})
     finally:
         C.MAX_MEMPOOL_SIZE, C.ACTION_FAIL_LIMIT = saved

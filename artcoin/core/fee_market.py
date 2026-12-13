@@ -14,9 +14,7 @@ count -- no float drift between nodes recommending a fee).
 """
 
 from typing import List, Tuple
-from .constants import MIN_TX_FEE, FEE_PER_BYTE
-from .models import FEE_TYPES
-from .units import artoshi_to_str
+from .constants import FEE_PER_BYTE
 
 
 class FeeMarket:
@@ -99,27 +97,3 @@ class FeeMarket:
         result["base_fee"] = base_rate * tx_size_bytes
 
         return result
-
-    def min_relay_fee(self, mempool_size: int,
-                      max_mempool: int = 5000, tx_size_bytes: int = 250) -> int:
-        """The minimum total fee to enter the mempool (eviction threshold, int artoshi)"""
-        if mempool_size < max_mempool * 0.5:
-            return MIN_TX_FEE
-        # Threshold rises once the mempool is 50%+ full
-        fill = mempool_size / max_mempool
-        rate = max(FEE_PER_BYTE, 1) * (1 + (fill - 0.5) * 4)
-        return max(int(rate * tx_size_bytes), MIN_TX_FEE)
-
-    def evict_low_fee_txs(self, pending_tx: list,
-                          max_mempool: int = 5000) -> list:
-        """When the mempool is full, evict the lowest-fee tx"""
-        if len(pending_tx) < max_mempool * 0.95:
-            return pending_tx
-        threshold = self.min_relay_fee(len(pending_tx), max_mempool)
-        evicted   = [tx for tx in pending_tx
-                     if tx.fee < threshold and tx.tx_type in FEE_TYPES]
-        if evicted:
-            kept = [tx for tx in pending_tx if tx not in evicted]
-            print(f"  Mempool evict: {len(evicted)} tx (fee < {artoshi_to_str(threshold)})")
-            return kept
-        return pending_tx

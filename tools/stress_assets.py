@@ -119,7 +119,16 @@ class Node:
         return self._req(path)
 
     def height(self) -> int:
-        return int(self.get("/stats")["height"])
+        # a node that is restarting answers with an error for a while: wait for it instead of crashing a run that may
+        # have been waiting for hours (it crashed with KeyError 'height' when the node was restarted during the wait)
+        for attempt in range(300):
+            d = self.get("/stats")
+            if isinstance(d, dict) and "height" in d:
+                return int(d["height"])
+            if attempt % 15 == 0:
+                print(f"    node not answering ({(d or {}).get('error', 'no height')}); retrying ...")
+            time.sleep(4)
+        raise RuntimeError("node did not answer /stats for 20 minutes")
 
     def account(self, addr):
         return self.get(f"/address/{addr}")

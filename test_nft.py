@@ -213,17 +213,6 @@ def test_fee_market_priority_tiers_ordered():
     assert rec["low_priority"]["rate"] <= rec["medium_priority"]["rate"]
     assert rec["medium_priority"]["rate"] <= rec["high_priority"]["rate"]
 
-def test_fee_market_eviction():
-    fm = FeeMarket()
-    from artcoin.core.models import Transaction
-    txs = [Transaction(sender="A", recipient="B", amount=art_to_artoshi(1.0),
-                       fee=art_to_artoshi(0.000001), nonce=i, tx_type="transfer")
-           for i in range(4800)]
-    kept = fm.evict_low_fee_txs(txs, max_mempool=5000)
-    # 4800 > 5000*0.95=4750, so eviction occurs
-    assert len(kept) < len(txs)
-
-
 # ── Finality ──────────────────────────────────────────────────────
 def test_finality_small_amount():
     level, needed = get_confirmation_level(art_to_artoshi(50))
