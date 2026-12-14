@@ -643,7 +643,8 @@ class Wallet:
         w = cls.__new__(cls)
         w.label          = data.get("label", "")
         w.address        = data["address"]
-        w.public_key_hex = data["public_key_hex"]
+        # a file written by an older stand-alone miner names its keys public_key / private_key
+        w.public_key_hex = data.get("public_key_hex") or data["public_key"]
         w.account        = int(data.get("account", 0))
 
         if data.get("encrypted"):
@@ -652,7 +653,7 @@ class Wallet:
             w.private_key_hex = cls._decrypt_secret(data["enc_private_key"], passphrase, data.get("kdf"))
             w.seed_phrase     = cls._decrypt_secret(data["enc_seed_phrase"], passphrase, data.get("kdf"))
         else:
-            w.private_key_hex = data.get("private_key_hex", "")
+            w.private_key_hex = data.get("private_key_hex") or data.get("private_key", "")
             w.seed_phrase     = data.get("seed_phrase", "")
 
         w._load_keys(bytes.fromhex(w.private_key_hex))

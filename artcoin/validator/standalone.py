@@ -102,6 +102,9 @@ def load_wallet(path):
     `cli.py wallet` writes by default) is opened with ARTCOIN_PASSPHRASE, or the passphrase is asked for."""
     with open(path) as f: data = json.load(f)
     if not data.get("encrypted"):
+        # a file written by an older stand-alone miner names its keys public_key / private_key
+        data.setdefault("public_key_hex", data.get("public_key", ""))
+        data.setdefault("private_key_hex", data.get("private_key", ""))
         return data
     try:
         from artcoin.wallet.wallet import Wallet

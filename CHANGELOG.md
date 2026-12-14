@@ -4,6 +4,12 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Fix:
+
+- **A wallet file of an older stand-alone miner (`public_key` / `private_key`) loads in every tool.** The testnet
+  seed's mining wallet could not be merged (`nft_merge_up.py`) or registered as a validator (`KeyError:
+  'public_key_hex'`).
+
 Testnet reset (testnet only):
 
 - **`TESTNET_GENESIS_MEMO` = "ArtCoin testnet 3"**, new testnet chain id `f685ca41cb85test` (was `0c0426626109test`):
