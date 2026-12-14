@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""InstantLock checks against a live node: how fast payments lock, and that a locked payment cannot be double-spent.
+
+    python tools/ilock_check.py --wallet wallets/miner1.json --node http://localhost:5001 \
+        --compare http://149.28.21.138 --tests doublespend,latency --count 20
+
+The payments are sent from a probe wallet (wallets/ilock_probe.json, created and funded from --wallet when needed), so
+they never compete for nonces with the funder (which may be running a stress test at the same time).
+
+  doublespend  pay 1 ART, wait for the lock, then send a second transaction with the SAME nonce, twice the fee and
+               another recipient to --node and to --compare: both must refuse it ("Conflicts with an InstantLock"),
+               and the block must carry the first payment, never the second.
+  latency      --count payments, one every --interval seconds: the time from sending to "locked", and whether the
+               lock came before the block. Run it while a validator is stopped, or during a stress-test flood, to see
+               how the lock behaves then.
+"""
+import argparse, getpass, json, os, statistics, sys, threading, time, urllib.error, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from artcoin.core.models import Transaction  # noqa: E402
+from artcoin.wallet.wallet import Wallet  # noqa: E402
+
+ARTOSHI = 100_000_000
+FEE = 20_000                         # 0.0002 ART, well above the minimum
+
+
+def http(url, data=None, timeout=30):
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(url, data=body, method="POST" if data is not None else "GET",
+                                 headers={"Content-Type": "application/json"} if data is not None else {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode() or "null")
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode())
+        except Exception:
+            return {"error": f"HTTP {e.code}"}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+class Checks:
+    def __init__(self, a):
+        self.a, self.node = a, a.node.rstrip("/")
+        self.cmp = a.compare.rstrip("/") if a.compare else ""
+        self.results = []
+        self.chain_id = http(f"{self.node}/address/{'0' * 64}?nft_limit=1").get("chain_id") or ""
+
+    def check(self, name, ok, detail=""):
+        self.results.append((name, bool(ok), detail))
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  -- {detail}")
+
+    # -- wallets ----------------------------------------------------------------------------------------------------
+    def load(self, path):
+        with open(path) as f:
+            enc = json.load(f).get("encrypted")
+        if not enc:
+            return Wallet.load(path)
+        pw = os.environ.get("ARTCOIN_PASSPHRASE") or getpass.getpass(f"Passphrase for {os.path.basename(path)}: ")
+        return Wallet.load(path, pw)
+
+    def info(self, addr, node=None):
+        return http(f"{node or self.node}/address/{addr}?nft_limit=1")
+
+    def tx(self, w, to, amount, nonce, fee=FEE):
+        t = Transaction(sender=w.address, recipient=to, amount=int(amount), fee=int(fee), nonce=int(nonce),
+                        timestamp=int(time.time()), tx_type="transfer", memo="", public_key=w.public_key_hex,
+                        chain_id=self.chain_id)
+        t.signature = w.sign(t.tx_hash())
+        return t
+
+    def send(self, t, node=None):
+        return http(f"{node or self.node}/tx/receive", t.to_dict())
+
+    def wait_mined(self, h, timeout=600):
+        end = time.time() + timeout
+        while time.time() < end:
+            d = http(f"{self.node}/tx/{h}")
+            if d.get("block_idx") is not None:
+                return d
+            time.sleep(1)
+        return None
+
+    def probe(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(self.a.wallet)), "ilock_probe.json")
+        if os.path.exists(path):
+            p = Wallet.load(path)
+        else:
+            p = Wallet("ilock-probe")
+            p.save(path)
+            print(f"  created probe wallet {path} ({p.address[:20]}...)")
+        bal = int(self.info(p.address).get("balance", 0))
+        need = (self.a.count + 10) * (ARTOSHI + 2 * FEE)
+        if bal < need:
+            funder = self.load(self.a.wallet)
+            fi = self.info(funder.address)
+            t = self.tx(funder, p.address, need * 2 - bal, int(fi.get("next_nonce", 1)))
+            r = self.send(t)
+            if not r.get("ok"):
+                sys.exit(f"funding the probe wallet failed: {r}")
+            print(f"  funding the probe wallet with {(need * 2 - bal) / ARTOSHI:.2f} ART, waiting for the block ...")
+            if not self.wait_mined(t.tx_hash()):
+                sys.exit("the funding was not mined in time")
+        return p
+
+    def watch_lock(self, h, timeout):
+        """Seconds until /tx/<h> reports the lock, or None (mined first / timeout) -- and whether it was mined."""
+        t0, end = time.time(), time.time() + timeout
+        while time.time() < end:
+            d = http(f"{self.node}/tx/{h}", timeout=10)
+            if (d.get("instant") or {}).get("locked"):
+                return time.time() - t0, False
+            if d.get("block_idx") is not None:
+                return None, True
+            time.sleep(0.2)
+        return None, False
+
+    # -- tests ------------------------------------------------------------------------------------------------------
+    def doublespend(self, p):
+        print("== doublespend")
+        other = self.load(self.a.wallet).address if not os.environ.get("ILOCK_TO") else os.environ["ILOCK_TO"]
+        n = int(self.info(p.address).get("next_nonce", 1))
+        t1 = self.tx(p, other, ARTOSHI, n)
+        r = self.send(t1)
+        self.check("payment accepted", r.get("ok"), r.get("msg") or r.get("error") or "")
+        if not r.get("ok"):
+            return
+        secs, mined = self.watch_lock(t1.tx_hash(), 60)
+        self.check("payment locked before its block", secs is not None,
+                   f"{secs:.2f} s" if secs is not None else ("mined first" if mined else "no lock in 60 s"))
+        if secs is None:
+            return
+        thief = Wallet("ilock-thief").address           # a fresh address: the conflicting payment's recipient
+        t2 = self.tx(p, thief, ARTOSHI, n, fee=FEE * 2)
+        for label, node in (("node", self.node), ("compare", self.cmp)):
+            if not node:
+                continue
+            r = self.send(t2, node)
+            msg = r.get("msg") or r.get("error") or ""
+            self.check(f"{label}: the same nonce, twice the fee, other recipient is refused",
+                       not r.get("ok") and "InstantLock" in msg, msg or "accepted!")
+        d = self.wait_mined(t1.tx_hash())
+        self.check("the locked payment was mined", d is not None, f"block {d.get('block_idx')}" if d else "not mined")
+        d2 = http(f"{self.node}/tx/{t2.tx_hash()}")
+        self.check("the conflicting payment exists nowhere", "error" in d2, d2.get("error") or "FOUND")
+        if self.cmp:
+            d3 = http(f"{self.cmp}/tx/{t1.tx_hash()}", timeout=60)
+            self.check("compare node has the locked payment in the same block",
+                       d and d3.get("block_idx") == d.get("block_idx"), f"block {d3.get('block_idx')}")
+
+    def latency(self, p):
+        print(f"== latency ({self.a.count} payments, one every {self.a.interval} s)")
+        other = self.load(self.a.wallet).address
+        n0 = int(self.info(p.address).get("next_nonce", 1))
+        out, threads = [None] * self.a.count, []
+
+        def watch(i, h):
+            out[i] = self.watch_lock(h, 120)
+
+        for i in range(self.a.count):
+            t = self.tx(p, other, ARTOSHI // 100, n0 + i)
+            r = self.send(t)
+            if not r.get("ok"):
+                print(f"    payment {i + 1}: refused: {r.get('msg') or r.get('error')}")
+                out[i] = (None, False)
+            else:
+                th = threading.Thread(target=watch, args=(i, t.tx_hash()), daemon=True)
+                th.start()
+                threads.append(th)
+            time.sleep(self.a.interval)
+        for th in threads:
+            th.join()
+        lat = [x[0] for x in out if x and x[0] is not None]
+        mined_first = sum(1 for x in out if x and x[0] is None and x[1])
+        never = sum(1 for x in out if x and x[0] is None and not x[1])
+        if lat:
+            q = sorted(lat)
+            print(f"    lock time: p50 {statistics.median(q):.2f} s, p90 {q[int(len(q) * 0.9) - 1 if len(q) > 1 else 0]:.2f} s, "
+                  f"max {q[-1]:.2f} s; {len(lat)}/{self.a.count} locked, {mined_first} mined before a lock, {never} neither")
+        self.check("every payment locked before its block", len(lat) == self.a.count,
+                   f"{len(lat)}/{self.a.count} (mined first {mined_first}, neither {never})")
+
+    def run(self):
+        print(f"== setup (node {self.node}{', compare ' + self.cmp if self.cmp else ''})")
+        cl = http(f"{self.node}/chainlock")
+        print(f"  chainlock: tip {cl.get('tip')}, locked {cl.get('locked_height')}, validators {cl.get('validators')}")
+        p = self.probe()
+        for t in self.a.tests.split(","):
+            getattr(self, t.strip())(p)
+        bad = [r for r in self.results if not r[1]]
+        print(f"\n{len(self.results) - len(bad)} passed, {len(bad)} failed")
+        return 1 if bad else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--wallet", required=True, help="funder of the probe wallet (and the payments' recipient)")
+    ap.add_argument("--node", default="http://localhost:5001")
+    ap.add_argument("--compare", default="", help="a second node that must refuse the double spend too")
+    ap.add_argument("--tests", default="doublespend,latency")
+    ap.add_argument("--count", type=int, default=20)
+    ap.add_argument("--interval", type=float, default=2.0)
+    return Checks(ap.parse_args(argv)).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

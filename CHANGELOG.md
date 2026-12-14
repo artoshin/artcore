@@ -4,6 +4,12 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Tools:
+
+- **`tools/ilock_check.py`**: InstantLock checks on a live node -- a locked payment cannot be double-spent (same nonce,
+  twice the fee, other recipient: refused by the node and by `--compare`; the block carries the locked payment), and
+  the time from sending to the lock for `--count` payments (run it with a validator stopped or during a flood).
+
 Speed (REST, no consensus change):
 
 - **`/stats` no longer re-hashes the whole chain on every call.** It re-verified every block and transaction hash
