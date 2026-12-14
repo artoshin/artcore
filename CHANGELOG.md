@@ -8,8 +8,9 @@ Speed (REST, no consensus change):
 
 - **`/stats` no longer re-hashes the whole chain on every call.** It re-verified every block and transaction hash
   (`is_valid`) and summed every block, under the chain lock -- 3.8 s on the testnet seed, so every other request
-  waited behind it (`/mempool` 1.4 s, `/assets/stats` 1.5 s). The totals now grow block by block and are recomputed
-  only after a reorg.
+  waited behind it (`/mempool` 1.4 s, `/assets/stats` 1.5 s). The totals now grow block by block (recomputed only
+  after a reorg), and only blocks added after start-up are re-hashed: the first call re-hashing the whole chain took
+  43 s on the seed.
 - **`/tx/<hash>` and `/search` look a full transaction hash up in an index** instead of hashing every transaction of
   the chain; an address search no longer scans transaction hashes at all.
 - **`/address/<addr>?nft_limit=N`** (and `/search?nft_limit=N`): a wallet with thousands of NFTs answered 4.5 MB.

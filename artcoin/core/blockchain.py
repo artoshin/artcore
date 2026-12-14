@@ -1655,11 +1655,14 @@ class Blockchain:
         recomputes from genesis."""
         c = getattr(self, "_agg_cache", None)
         if c and c["n"] <= len(self.chain) and self.chain[c["n"] - 1].hash == c["hash"]:
-            start = c["n"]
+            start, check_from = c["n"], c["n"]
         else:
+            # the first call (and after a reorg) sums the chain without re-hashing it: every block was fully checked
+            # when it was accepted (or by the snapshot/replay on start-up); re-hashing 25,000 blocks took 43 s under
+            # the chain lock on the testnet seed. Only blocks added from now on are re-checked here.
             c = {"n": 1, "hash": self.chain[0].hash, "valid": True, "total_tx": len(self.chain[0].transactions),
                  "score_sum": 0.0, "score_max": None, "score_n": 0}
-            start = 1
+            start, check_from = 1, len(self.chain)
         for i in range(start, len(self.chain)):
             cur, prv = self.chain[i], self.chain[i - 1]
             c["total_tx"] += len(cur.transactions)
@@ -1667,7 +1670,7 @@ class Blockchain:
             c["score_sum"] += sc
             c["score_n"] += 1
             c["score_max"] = sc if c["score_max"] is None else max(c["score_max"], sc)
-            if c["valid"]:
+            if c["valid"] and i >= check_from:
                 ok = (cur.hash == cur.compute_hash() and cur.previous_hash == prv.hash
                       and merkle_root([tx.tx_hash() for tx in cur.transactions]) == cur.merkle_root
                       and meets_difficulty(cur.hash, cur.difficulty)
