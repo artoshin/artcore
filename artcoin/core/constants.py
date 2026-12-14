@@ -149,7 +149,7 @@ GOVERNANCE_ENABLED    = True     # feature-switch governance (docs/28-governance
 # Testnet genesis tag. The genesis block is otherwise identical on every network, so a restarted testnet would share
 # the old testnet's chain id (genesis hash prefix + "test") and old transactions could replay. Bump this on every
 # testnet reset (docs/19-testnet-restart.md); mainnet keeps the empty memo.
-TESTNET_GENESIS_MEMO  = "ArtCoin testnet 2"
+TESTNET_GENESIS_MEMO  = "ArtCoin testnet 3"
 # The mainnet genesis coinbase carries this message (like the Times headline in Bitcoin's genesis). It is part of the genesis block, so it
 # decides the genesis hash, the chain_id and every transaction hash: it can never change after launch. ASCII only (Python/Rust JSON parity).
 MAINNET_GENESIS_MEMO  = 'ART is money. NFT is art. Tokens are economies. DEX is the market. Shield is privacy. Work becomes art, art becomes value. Hold is not enough: mine, collect, create, trade. The early ones shape the new system. 02/Jan/2027'

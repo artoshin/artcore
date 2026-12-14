@@ -4,6 +4,19 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Testnet reset (testnet only):
+
+- **`TESTNET_GENESIS_MEMO` = "ArtCoin testnet 3"**, new testnet chain id `f685ca41cb85test` (was `0c0426626109test`):
+  transactions of the previous testnet cannot be replayed on the new one. Pinned in the web wallet, the SDK and the
+  wallet-connect docs. The consensus vectors (built on the testnet genesis) are regenerated; their generators no
+  longer depend on which token ids a public mint happens to give, nor the fork tests on the exact lock height.
+  Mainnet is unchanged (`e0f2397cb08cmain`).
+
+Tools:
+
+- Stress tests are lighter by default (2,500 wallets, a 1,000-transaction flood): every wallet stays in the chain
+  state, and three 10,000-wallet runs pushed the 1 GB testnet seed into swap.
+
 Tools:
 
 - **`tools/ilock_check.py`**: InstantLock checks on a live node -- a locked payment cannot be double-spent (same nonce,

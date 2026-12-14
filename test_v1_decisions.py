@@ -86,7 +86,7 @@ def test_a_database_of_another_chain_is_refused(tmp_path, monkeypatch):
     old = Blockchain(testnet=True, db_path=db)
     assert old.chain[0].hash == OLD_TESTNET_GENESIS
     old.store.close()
-    monkeypatch.setattr(C, "TESTNET_GENESIS_MEMO", "ArtCoin testnet 2")
+    monkeypatch.setattr(C, "TESTNET_GENESIS_MEMO", "ArtCoin testnet 3")
     with pytest.raises(ValueError, match="another chain"):
         Blockchain.open_db(db, testnet=True)
     with pytest.raises(ValueError, match="another chain"):

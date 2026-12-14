@@ -39,7 +39,7 @@ const { hash } = await p.request({ method: 'art_sendTransaction', params: {
 |---|---|---|---|
 | `art_requestAccounts` | – | `[address]` | the first time per site |
 | `art_accounts` | – | `[address]`, or `[]` when the site is not connected | no |
-| `art_chainId` | – | the chain id the wallet is set to (`e0f2397cb08cmain` or `0c0426626109test`) | no |
+| `art_chainId` | – | the chain id the wallet is set to (`e0f2397cb08cmain` or `f685ca41cb85test`) | no |
 | `art_network` | – | `{ network, chainId }` | no |
 | `art_sendTransaction` | `{ tx_type, recipient, amount, memo, fee? }` | `{ hash, id, nonce }` once the node accepted it | yes |
 | `art_signMessage` | `{ message }` (text, up to 4,096 characters) | `{ address, public_key, message, signature }` | yes |

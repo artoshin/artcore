@@ -810,7 +810,7 @@ function removeWalletRec(addr){
 function getNodeUrl(){ return localStorage.getItem(LS_NODE) || (/^https?:/.test(location.protocol) ? location.origin : 'http://localhost:5001'); }
 // CHAIN-PIN-BEGIN: the wallet signs only for the chain it is set to. A node (or a man in the middle) that reports another chain_id
 // cannot make the wallet sign a transaction that is valid on a different chain.
-const PINNED_CHAINS = { mainnet: 'e0f2397cb08cmain', testnet: '0c0426626109test' };   // = genesis hash[:12] + 'main' / 'test'
+const PINNED_CHAINS = { mainnet: 'e0f2397cb08cmain', testnet: 'f685ca41cb85test' };   // = genesis hash[:12] + 'main' / 'test'
 const LS_NETWORK = 'aw_network', LS_CUSTOM_CHAIN = 'aw_custom_chain_id';
 function currentNetwork(){ let n = null; try { n = localStorage.getItem(LS_NETWORK); } catch (e) {} return (n === 'testnet' || n === 'custom') ? n : 'mainnet'; }
 function expectedChain(){

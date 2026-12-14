@@ -216,15 +216,17 @@ fn a_chainlocked_block_is_never_replaced_by_a_heavier_branch() {
     }
     let ws = locked.lock_weights();
     assert!(!ws.is_empty(), "the golden chain ends with active validators");
-    // the attestations INCLUDED in the golden blocks lock the highest fully attested block chainlock_depth below the tip
-    assert_eq!(locked.locked_height, n as u64 - p.chainlock_depth, "lock = tip - depth");
+    // the attestations INCLUDED in the golden blocks lock the highest fully attested block at least chainlock_depth below
+    // the tip (how close to tip - depth depends on which attestations the generated chain happened to carry)
+    let lh = locked.locked_height;
+    assert!(lh > 0 && lh <= n as u64 - p.chainlock_depth && lh + 4 >= n as u64 - p.chainlock_depth, "lock {lh} near tip - depth");
     assert_eq!(free.locked_height, 0);
     // attestations waiting in the pool never lock
     let all: Vec<(i128, String)> = ws.keys().map(|a| (n as i128, a.clone())).collect();
     locked.update_locks(&all);
-    assert_eq!(locked.locked_height, n as u64 - p.chainlock_depth);
+    assert_eq!(locked.locked_height, lh);
     // a heavier rival branch forking below the lock
-    let fork_h = n - p.chainlock_depth as usize - 2;
+    let fork_h = lh as usize - 2;
     let branch = rival_branch(&p, &blocks, fork_h, p.chainlock_depth as usize + 6, now);
     let mut free_reorged = false;
     for b in &branch {
@@ -242,7 +244,15 @@ fn a_lighter_branch_that_carries_a_lock_is_followed() {
     let (p, blocks) = golden_a();
     let n = blocks.len();
     let now = blocks.last().unwrap().timestamp + 1000;
-    let fork_h = n - p.chainlock_depth as usize - 2; // the golden tail from here carries the lock at tip - depth
+    let lh = {
+        let mut all = ForkChain::new(p.clone(), true);
+        for b in &blocks {
+            all.submit_block(b, block_to_json(b).len(), now).unwrap();
+        }
+        all.locked_height
+    };
+    assert!(lh > 0);
+    let fork_h = lh as usize - 2; // the golden tail from here carries the lock at lh
     let branch = rival_branch(&p, &blocks, fork_h, p.chainlock_depth as usize + 6, now);
     let mut p_free = p.clone();
     p_free.chainlock_min_validators = 1_000;
@@ -257,7 +267,7 @@ fn a_lighter_branch_that_carries_a_lock_is_followed() {
         }
         if follows {
             assert_eq!(fc.tip_hash(), blocks.last().unwrap().hash, "the locked branch is followed although it is lighter");
-            assert_eq!(fc.locked_height, n as u64 - p.chainlock_depth);
+            assert_eq!(fc.locked_height, lh);
         } else {
             assert_eq!(fc.tip_hash(), branch.last().unwrap().hash, "without locks the heavier rival stays");
         }

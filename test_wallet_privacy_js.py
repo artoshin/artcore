@@ -165,11 +165,11 @@ def test_chain_pin_refuses_another_chain(tmp_path):
     main = "e0f2397cb08cmain"
     from artcoin import Blockchain
     assert Blockchain(testnet=False).chain_id == main                        # the pin in the wallet IS the real mainnet chain id
-    assert Blockchain(testnet=True).chain_id == "0c0426626109test"           # ... and the real testnet one
+    assert Blockchain(testnet=True).chain_id == "f685ca41cb85test"           # ... and the real testnet one
     body = f"""
       const t = (id) => {{ try {{ assertPinnedChain(id); return 'ok'; }} catch (e) {{ return e.message.slice(0, 18); }} }};
-      const out = [t('{main}'), t('0c0426626109test'), t('')];                        // default network = mainnet
-      localStorage.setItem(LS_NETWORK, 'testnet'); out.push(t('0c0426626109test'), t('{main}'));
+      const out = [t('{main}'), t('f685ca41cb85test'), t('')];                        // default network = mainnet
+      localStorage.setItem(LS_NETWORK, 'testnet'); out.push(t('f685ca41cb85test'), t('{main}'));
       localStorage.setItem(LS_NETWORK, 'custom'); out.push(t('anything'));            // custom without a chain id: refuses
       localStorage.setItem(LS_CUSTOM_CHAIN, 'regtest123'); out.push(t('regtest123'), t('regtest124'));
       console.log(JSON.stringify(out));"""

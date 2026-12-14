@@ -291,7 +291,7 @@ impl Params {
 }
 
 /// Testnet genesis tag (`C.TESTNET_GENESIS_MEMO`): the memo of the testnet genesis coinbase. Mainnet: empty.
-pub const TESTNET_GENESIS_MEMO: &str = "ArtCoin testnet 2";
+pub const TESTNET_GENESIS_MEMO: &str = "ArtCoin testnet 3";
 /// Mainnet genesis message (`C.MAINNET_GENESIS_MEMO`): part of the genesis coinbase, so of the genesis hash and the chain id.
 pub const MAINNET_GENESIS_MEMO: &str = "ART is money. NFT is art. Tokens are economies. DEX is the market. Shield is privacy. Work becomes art, art becomes value. Hold is not enough: mine, collect, create, trade. The early ones shape the new system. 02/Jan/2027";
 

@@ -26,8 +26,11 @@ venv/bin/python tools/stress_fair.py --wallet wallets/miner1.json --plan
 ```
 
 It prints how many wallets get which role, how many transactions the scenarios send and how much ART the funder
-sends out. With the defaults (10,000 wallets, 0.05 ART each, more for creators, traders and minters) that is about
-1,100 ART.
+sends out. With the defaults (2,500 wallets, 0.05 ART each, more for creators, traders and minters) it is a few hundred ART.
+
+Every wallet a run creates stays in the chain state for good, and every node keeps that state in memory: three runs
+with 10,000 wallets pushed the testnet seed (1 GB RAM) into swap. Keep `--count` small, and reuse the wallets of an
+earlier run with `--wallets-from <out>/wallets.json` instead of creating new ones.
 
 ## 3. Run it
 
@@ -86,9 +89,9 @@ transactions even when they pay more, so the flood drains at about 500 transacti
 |---|---|---|
 | `--node` | `http://localhost:5001` | The node to test |
 | `--compare` | none | A second node for verify |
-| `--count` | 10000 | Wallets |
+| `--count` | 2500 | Wallets (about 1,200 of them flood) |
 | `--amount` | 0.05 | ART for each wallet |
-| `--flood` | 5000 | Transactions in the flood |
+| `--flood` | 1000 | Transactions in the flood |
 | `--flood-threads` | 32 | Parallel senders |
 | `--flood-per-block` | 200 | `per_block` of the flood token |
 | `--fee-spread` | 10 | Highest flood fee, as a multiple of the minimum |

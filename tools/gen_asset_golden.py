@@ -289,13 +289,19 @@ def build():
     # mass transfer: carol owns DRP items 1 and 2 (public mint) and some BIG items
     mine_big = sorted(int(k.split(":")[1]) for k, it in bc.assets.t["items"].items()
                       if k.startswith(big + ":") and it["owner"] == carol.address)[:3]
+    mine_drp = sorted(int(k.split(":")[1]) for k, it in bc.assets.t["items"].items()
+                      if k.startswith(drp + ":") and it["owner"] == carol.address)[:2]
+    assert len(mine_drp) == 2, mine_drp
     good_block([act(carol, "item_transfer_batch", {"items": [
-        {"collection": drp, "token": 1, "to": dave.address}, {"collection": drp, "token": 2, "to": alice.address}] + [
+        {"collection": drp, "token": mine_drp[0], "to": dave.address},
+        {"collection": drp, "token": mine_drp[1], "to": alice.address}] + [
         {"collection": big, "token": n, "to": bob.address} for n in mine_big]})])
     bad_block("item_transfer_batch_twice", [], act(dave, "item_transfer_batch", {"items": [
-        {"collection": drp, "token": 1, "to": bob.address}, {"collection": drp, "token": 1, "to": carol.address}]}), alice, "twice")
+        {"collection": drp, "token": mine_drp[0], "to": bob.address},
+        {"collection": drp, "token": mine_drp[0], "to": carol.address}]}), alice, "twice")
     bad_block("item_transfer_batch_not_owner", [], act(dave, "item_transfer_batch", {"items": [
-        {"collection": drp, "token": 1, "to": bob.address}, {"collection": drp, "token": 2, "to": bob.address}]}), alice, "Not your")
+        {"collection": drp, "token": mine_drp[0], "to": bob.address},
+        {"collection": drp, "token": mine_drp[1], "to": bob.address}]}), alice, "Not your")
     # token multisend, and two actions of one sender in one block
     good_block([act(alice, "token_multisend", {"asset": gld, "outputs": [
         {"to": bob.address, "amount": 10}, {"to": carol.address, "amount": 20}, {"to": dave.address, "amount": 30},
