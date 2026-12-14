@@ -143,12 +143,12 @@ async function refresh() {
   if (!S) return;
   const addr = S.address;
   try {
-    const r = await fetch(`${getNodeUrl()}/address/${addr}`);
+    const r = await fetch(`${getNodeUrl()}/address/${addr}?nft_limit=120`);   // nft_count still counts all
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json(); if (!S || S.address !== addr) return;
     info = { ...d, address: addr };
     $('h-net').className = 'net ok';
-    renderActivity(d.txs || []); renderNfts(d.nfts || []);
+    renderActivity(d.txs || []); renderNfts(d.nfts || [], d.nft_count);
     if (extra && extra.address === addr) renderAssets();
     loadExtra(addr);
   } catch (e) {
@@ -169,8 +169,9 @@ function renderActivity(txs) {
     return `<div class="row"><div class="ic">${out ? '↑' : '↓'}</div><div class="mid"><div>${esc(TL[t.tx_type] || t.tx_type)}</div><div>${esc(sub)}</div></div><div class="val${out ? '' : ' in'}">${esc(amt)}</div></div>`;
   }).join('');
 }
-function renderNfts(nfts) {
-  $('h-nftn').textContent = nfts.length ? nfts.length : '';
+function renderNfts(nfts, count) {
+  const total = count !== undefined ? count : nfts.length;
+  $('h-nftn').textContent = total ? total : '';
   if (!nfts.length) { $('t-nft').innerHTML = '<div class="empty" style="grid-column:1/-1">No NFTs yet</div>'; return; }
   const box = $('t-nft'); box.innerHTML = '';
   nfts.slice(0, 120).forEach(n => {
@@ -415,7 +416,7 @@ function reviewSend() {
   err('r-err'); show('review');
 }
 async function signAndSend(txType, recipient, amount, fee, memo) {
-  const r = await fetch(`${getNodeUrl()}/address/${S.address}`);
+  const r = await fetch(`${getNodeUrl()}/address/${S.address}?nft_limit=1`);   // only the nonce and chain id
   const d = await r.json();
   const nonce = d.next_nonce || ((d.nonce || 0) + 1), chainId = d.chain_id || '';
   if (!chainId) throw new Error('The node did not return a chain id');

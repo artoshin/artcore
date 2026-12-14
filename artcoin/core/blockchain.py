@@ -113,6 +113,7 @@ class Blockchain:
         self.chain_id: str = ""                  # derived from the genesis hash
         # O(1) lookup: address → [{tx_hash, block_idx, amount, tx_type}]
         self._tx_index: dict = defaultdict(list)
+        self._txh_index: dict = {}          # tx hash -> block index (main chain), for GET /tx/<hash>
         # (Step 3) optional SQLite-backed persistence (see storage.py).
         # `store` stays None unless a db_path is given, so nothing about
         # existing in-memory/JSON-save usage changes for callers who don't
@@ -309,6 +310,24 @@ class Blockchain:
     def get_nfts(self, address: str) -> List[ArtNFT]:
         return [n for n in self.nfts.values() if n.owner == address]
 
+    def find_tx(self, tx_hash: str):
+        """(block, tx) of a confirmed transaction by its full hash or a prefix, or None. A full hash is looked up in
+        the index (the entry is checked against the block, so a stale entry after a reorg falls back to the scan);
+        a prefix scans the chain from the tip."""
+        q = (tx_hash or "").lower()
+        if len(q) == 64:
+            idx = getattr(self, "_txh_index", {}).get(q)
+            if idx is not None and idx < len(self.chain):
+                b = self.chain[idx]
+                for tx in b.transactions:
+                    if tx.tx_hash() == q:
+                        return b, tx
+        for b in reversed(self.chain):
+            for tx in b.transactions:
+                if tx.tx_hash().startswith(q):
+                    return b, tx
+        return None
+
     def get_address_txs(self, address: str) -> list:
         """O(1) lookup -- uses _tx_index"""
         return list(self._tx_index.get(address, []))
@@ -316,8 +335,10 @@ class Blockchain:
     def _index_block_txs(self, block) -> None:
         """Update the tx index every time a block is confirmed"""
         for tx in block.transactions:
+            h = tx.tx_hash()
+            self._txh_index[h] = block.index
             entry = {
-                "tx_hash":   tx.tx_hash(),
+                "tx_hash":   h,
                 "block_idx": block.index,
                 "amount":    tx.amount,
                 "fee":       tx.fee,
@@ -1627,11 +1648,40 @@ class Blockchain:
         self._utx_cache = (tip.index, tip.hash, count)
         return count
 
+    def _chain_aggregates(self) -> dict:
+        """Totals over the main chain (transactions, art scores, header validity), extended block by block: /stats
+        used to re-hash every block and every transaction of the chain on each call (seconds on a 25,000-block chain,
+        under the chain lock, so every other request waited). A reorg (the cached block is no longer on the chain)
+        recomputes from genesis."""
+        c = getattr(self, "_agg_cache", None)
+        if c and c["n"] <= len(self.chain) and self.chain[c["n"] - 1].hash == c["hash"]:
+            start = c["n"]
+        else:
+            c = {"n": 1, "hash": self.chain[0].hash, "valid": True, "total_tx": len(self.chain[0].transactions),
+                 "score_sum": 0.0, "score_max": None, "score_n": 0}
+            start = 1
+        for i in range(start, len(self.chain)):
+            cur, prv = self.chain[i], self.chain[i - 1]
+            c["total_tx"] += len(cur.transactions)
+            sc = cur.art_score.get("total", 0)
+            c["score_sum"] += sc
+            c["score_n"] += 1
+            c["score_max"] = sc if c["score_max"] is None else max(c["score_max"], sc)
+            if c["valid"]:
+                ok = (cur.hash == cur.compute_hash() and cur.previous_hash == prv.hash
+                      and merkle_root([tx.tx_hash() for tx in cur.transactions]) == cur.merkle_root
+                      and meets_difficulty(cur.hash, cur.difficulty)
+                      and self.checkpoints.verify(cur.index, cur.hash)[0])
+                c["valid"] = bool(ok)
+        c["n"], c["hash"] = len(self.chain), self.chain[-1].hash
+        self._agg_cache = c
+        return c
+
     def stats(self):
         from collections import Counter
-        scores    = [b.art_score.get("total",0) for b in self.chain[1:]]
+        agg       = self._chain_aggregates()
         rarity_cnt= Counter(n.rarity for n in self.nfts.values())
-        total_tx  = sum(len(b.transactions) for b in self.chain)
+        total_tx  = agg["total_tx"]
         user_tx   = self._user_tx_count()
         block_reward = self.block_reward()
         miner_reward = block_reward - self.validator_pool_amount(self.height) \
@@ -1659,11 +1709,11 @@ class Blockchain:
             "user_tx":           user_tx,          # without coinbases and attestations: what users sent
             "reward_pool":       self.reward_pool,
             "reward_pool_art":   artoshi_to_str(self.reward_pool),
-            "avg_art":           round(sum(scores)/len(scores),4) if scores else 0,
-            "best_art":          round(max(scores),4) if scores else 0,
+            "avg_art":           round(agg["score_sum"]/agg["score_n"],4) if agg["score_n"] else 0,
+            "best_art":          round(agg["score_max"],4) if agg["score_n"] else 0,
             "total_supply":      total_supply,
             "total_supply_art":  artoshi_to_str(total_supply),
-            "valid":             self.is_valid(),
+            "valid":             agg["valid"],
             "testnet":           self.testnet,
             "fee_recommend":     self.fee_market.recommend(len(self.pending_tx)),
             "checkpoints":       len(self.checkpoints.HARDCODED),
@@ -1742,6 +1792,7 @@ class Blockchain:
             return cls._rebuild_from_blocks(store, testnet)
         bc.confirmed_tx_hashes = set()
         bc._tx_index = defaultdict(list)
+        bc._txh_index = {}
         for blk in bc.chain:
             bc._index_block_txs(blk)
             bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
@@ -1812,6 +1863,7 @@ class Blockchain:
         bc.store         = None
         bc.confirmed_tx_hashes = set()
         bc._tx_index = defaultdict(list)
+        bc._txh_index = {}
         for blk in bc.chain:
             bc._index_block_txs(blk)
             bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
@@ -1949,6 +2001,7 @@ class Blockchain:
         bc.store         = None
         # Rebuild TX index
         bc._tx_index = defaultdict(list)
+        bc._txh_index = {}
         for blk in bc.chain:
             bc._index_block_txs(blk)
         bc.orphan_blocks         = {}
@@ -2182,6 +2235,7 @@ class Blockchain:
         self.attest_book         = shadow.attest_book
         self.attestation_pool    = {}
         self._tx_index           = shadow._tx_index
+        self._txh_index          = getattr(shadow, "_txh_index", {})
         self.fee_market          = shadow.fee_market
 
     def _recover_after_internal_error(self, err: Exception, n0: int) -> Tuple[bool, str]:

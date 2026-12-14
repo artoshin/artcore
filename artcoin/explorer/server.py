@@ -136,6 +136,8 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         with open(os.path.join(ASSETS_DIR, name), "rb") as f:
             return Response(f.read(), mimetype=_BRAND_FILES[name], headers={"Cache-Control": "public, max-age=86400"})
 
+    _holders_cache: dict = {}
+
     @app.route("/stats")
     def stats():
         return jsonify(chain_ref[0].stats())
@@ -168,18 +170,18 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
     @app.route("/tx/<tx_hash>")
     def tx_detail(tx_hash):
         bc = chain_ref[0]
-        for b in reversed(bc.chain):
-            for tx in b.transactions:
-                if tx.tx_hash().startswith(tx_hash):
-                    return jsonify({
-                        **tx.to_dict(),
-                        "block_idx":    b.index,
-                        "block_hash":   b.hash,
-                        "confirmations": bc.height - b.index + 1,
-                    })
-        for tx in bc.pending_tx:
-            if tx.tx_hash().startswith(tx_hash):
+        for tx in bc.pending_tx:                              # the mempool first: it is small, and a payment being
+            if tx.tx_hash().startswith(tx_hash):              # watched for its InstantLock is there
                 return jsonify({**tx.to_dict(), "status": "pending", "instant": chain_ref[0].ilock_status(tx.tx_hash())})
+        found = bc.find_tx(tx_hash)
+        if found:
+            b, tx = found
+            return jsonify({
+                **tx.to_dict(),
+                "block_idx":    b.index,
+                "block_hash":   b.hash,
+                "confirmations": bc.height - b.index + 1,
+            })
         return jsonify({"error": "TX not found"}), 404
 
     def _primary_name(bc, addr):
@@ -195,7 +197,11 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
     def address_detail(addr):
         bc  = chain_ref[0]
         bal = bc.get_balance(addr)
-        nfts = [n.to_dict() for n in bc.get_nfts(addr)]
+        owned = bc.get_nfts(addr)
+        # ?nft_limit=N: only the first N NFTs (nft_count still counts all). A wallet with thousands of NFTs answered
+        # several MB here; the wallet extension and the explorer show only the first hundred or so.
+        nft_limit = _int_arg("nft_limit", 0, 0, 10**7)
+        nfts = [n.to_dict() for n in (owned[:nft_limit] if nft_limit else owned)]
         txs  = bc.get_address_txs(addr)
         v = bc.registry.get_info(addr)
         first_tx = txs[0] if txs else None
@@ -230,7 +236,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             "breakdown": breakdown,
             "nonce":   bc.account_nonces.get(addr, 0),     # .get: a defaultdict lookup would create a record for every address ever asked about        # confirmed
             "next_nonce": bc.next_nonce(addr),         # confirmed + still in the mempool
-            "nft_count": len(nfts),
+            "nft_count": len(owned),
             "nfts":    nfts,
             "tx_count": len(txs),
             "txs":     txs[-20:],
@@ -307,17 +313,16 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                 b = bc.chain[idx]
                 return jsonify({"type": "block", "data": b.to_dict()})
 
-        # Block hash
-        if len(q) >= 8:
+        # Block hash (an address is never a hash: skip the scans for it)
+        if len(q) >= 8 and not q.startswith("ART1"):
             for b in reversed(bc.chain):
                 if b.hash.startswith(q):
                     return jsonify({"type": "block", "data": b.to_dict()})
-            # TX hash
-            for b in reversed(bc.chain):
-                for tx in b.transactions:
-                    if tx.tx_hash().startswith(q):
-                        return jsonify({"type": "tx", "data": {
-                            **tx.to_dict(), "block_idx": b.index}})
+            # TX hash (a full hash is an index lookup)
+            found = bc.find_tx(q)
+            if found:
+                b, tx = found
+                return jsonify({"type": "tx", "data": {**tx.to_dict(), "block_idx": b.index}})
             # Pending TX
             for tx in bc.pending_tx:
                 if tx.tx_hash().startswith(q):
@@ -328,12 +333,13 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         if q.startswith("ART1"):
             bal  = bc.get_balance(q)
             nfts = bc.get_nfts(q)
+            nft_limit = _int_arg("nft_limit", 0, 0, 10**7)       # see /address: nft_count still counts all
             txs  = bc.get_address_txs(q)
             first_tx = txs[0] if txs else None
             last_tx  = txs[-1] if txs else None
             return jsonify({"type": "address", "data": {
                 "address": q, "balance": bal,
-                "nfts": [n.to_dict() for n in nfts],
+                "nfts": [n.to_dict() for n in (nfts[:nft_limit] if nft_limit else nfts)],
                 "nft_count": len(nfts),
                 "tx_count": len(txs),
                 "txs": txs[-20:],
@@ -356,6 +362,10 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         from ..core.units import art_to_artoshi
         bc = chain_ref[0]
         limit = _int_arg("limit", 100, 1, 1000)
+        # the ranking changes only with a block: computed once per tip (it reads every address and NFT)
+        key = (bc.chain[-1].hash, limit)
+        if _holders_cache.get("key") == key:
+            return jsonify(_holders_cache["body"])
         # A holder is anyone who owns ART (spendable OR staked) or any NFT.
         # Using only utxo.owners() with a spendable balance > 0 hid addresses
         # whose ART is all staked and addresses that only hold NFTs.
@@ -385,7 +395,9 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         for i, r in enumerate(rows[:limit]):
             r["rank"] = i + 1
             r["pct"]  = round(100 * r["total"] / total, 4)
-        return jsonify({"holders": rows[:limit], "total_holders": len(rows)})
+        body = {"holders": rows[:limit], "total_holders": len(rows)}
+        _holders_cache.clear(); _holders_cache.update(key=key, body=body)
+        return jsonify(body)
 
     @app.route("/fee")
     def fee_recommend():

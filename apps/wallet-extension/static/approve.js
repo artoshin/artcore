@@ -149,7 +149,7 @@ function showTx(tx) {
 /* ---------- actions ---------- */
 async function signAndSend(tx) {
   const node = getNodeUrl();
-  const d = await (await fetch(`${node}/address/${S.address}`)).json();
+  const d = await (await fetch(`${node}/address/${S.address}?nft_limit=1`)).json();   // only the nonce and chain id
   const nonce = d.next_nonce || ((d.nonce || 0) + 1), chainId = d.chain_id || '';
   if (!chainId) throw new Error('The node did not return a chain id');
   assertPinnedChain(chainId);

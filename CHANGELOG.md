@@ -4,6 +4,18 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Speed (REST, no consensus change):
+
+- **`/stats` no longer re-hashes the whole chain on every call.** It re-verified every block and transaction hash
+  (`is_valid`) and summed every block, under the chain lock -- 3.8 s on the testnet seed, so every other request
+  waited behind it (`/mempool` 1.4 s, `/assets/stats` 1.5 s). The totals now grow block by block and are recomputed
+  only after a reorg.
+- **`/tx/<hash>` and `/search` look a full transaction hash up in an index** instead of hashing every transaction of
+  the chain; an address search no longer scans transaction hashes at all.
+- **`/address/<addr>?nft_limit=N`** (and `/search?nft_limit=N`): a wallet with thousands of NFTs answered 4.5 MB.
+  The wallet extension asks for 120 (and for 1 when it only needs the nonce), the explorer for 24.
+- `/holders` is computed once per block.
+
 Fix (display only):
 
 - **Wallet extension: a validator's extra stake on itself showed as "Unbonding".** Stake a validator adds to itself
