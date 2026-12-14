@@ -215,6 +215,9 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             "utxo":                        utxo_bal,
             "locked":                      locked,       # validator stake + delegations + unbonding
             "registered_validator_stake":  art_to_artoshi(bc.registry.self_stake(v)) if v and not v.exited else 0,
+            # ART leaving a stake, back after VALIDATOR_UNBONDING blocks (it is part of "locked" until then)
+            "unbonding":                   sum(art_to_artoshi(u["amount"]) for u in bc.registry.unbonding_queue
+                                               if u.get("staker") == addr),
             "unclaimed_staker_rewards":    unclaimed,    # minted only when a `claim` transaction is confirmed
             "unclaimed_validator_earnings": art_to_artoshi(v.total_earned) if v else 0,
             "raw_balance":                 utxo_bal - locked,

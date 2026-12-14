@@ -29,7 +29,7 @@ mining and attestation endpoints, 60 per minute for `/network/map`. A `429` repl
 
 | Endpoint | Returns |
 |---|---|
-| `GET /address/<addr>` | `balance` (spendable), `breakdown` (UTXO, locked stake, immature coinbase, unclaimed rewards), `nonce`, `next_nonce`, `chain_id`, ArtNFTs, the last 20 transactions, pending rewards |
+| `GET /address/<addr>` | `balance` (spendable), `breakdown` (UTXO, locked stake, own validator stake, unbonding, immature coinbase, unclaimed rewards), `nonce`, `next_nonce`, `chain_id`, ArtNFTs, the last 20 transactions, pending rewards |
 | `GET /assets/address/<addr>` | tokens, collection items, LP shares, created tokens and collections, open listings, auctions, bids and orders |
 | `GET /holders` | the largest ART balances |
 | `GET /staker/<addr>` | the validators an address has staked with, and its pending rewards |

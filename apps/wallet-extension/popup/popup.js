@@ -264,10 +264,14 @@ function openStake() { err('k-err'); renderStake(); if (S) loadExtra(S.address);
 function renderStake() {
   const st = extra && extra.staker, b = (info && info.breakdown) || {};
   const stakes = (st && st.stakes) || [];
-  let staked = 0n;
-  const list = stakes.filter(x => x.validator !== S.address)          // a validator's own stake is not a delegation
+  let staked = 0n, ownExtra = 0n;
+  // a validator's stake on itself is its own stake, not a delegation: the registration stake is
+  // registered_validator_stake and every later `stake` to itself is listed among its stakes
+  stakes.filter(x => x.validator === S.address).forEach(x => { ownExtra += artToArtoshi(String(x.amount)); });
+  const list = stakes.filter(x => x.validator !== S.address)
     .map(x => { const a = artToArtoshi(String(x.amount)); staked += a; return { v: x.validator, a }; });
-  const own = big(b.registered_validator_stake), unb = big(b.locked) - staked - own;
+  const own = big(b.registered_validator_stake) + ownExtra;
+  const unb = b.unbonding !== undefined ? big(b.unbonding) : big(b.locked) - staked - own;
   const rew = big(b.unclaimed_staker_rewards) + big(b.unclaimed_validator_earnings);
   $('k-staked').textContent = '₳' + fmtArt(staked) + (own > 0n ? ' (+₳' + fmtArt(own) + ' own validator stake)' : '');
   $('k-unb').textContent = '₳' + fmtArt(unb > 0n ? unb : 0n);

@@ -4,6 +4,13 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Fix (display only):
+
+- **Wallet extension: a validator's extra stake on itself showed as "Unbonding".** Stake a validator adds to itself
+  after registering is kept with its delegations (staker == validator); the extension hid those entries from the
+  delegation list but subtracted only the registration stake, so the rest appeared as unbonding. It now counts them as
+  own validator stake, and `/address` reports `breakdown.unbonding` (ART leaving a stake) directly.
+
 Fix (mempool policy, no consensus change; Python and Rust):
 
 - **A full mempool no longer drops accepted transactions in bulk.** At 95 % fill the node evicted every transaction
