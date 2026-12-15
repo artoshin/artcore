@@ -146,6 +146,42 @@ function showTx(tx) {
   if (warns.length) { $('q-warn').textContent = warns.join(' '); $('q-warn').classList.remove('hidden'); }
 }
 
+/* ---------- art_pay: a payment request (artcoin: URI, …/pay link, or its fields) ---------- */
+let PAY = null;
+async function checkPay(p) {
+  const r = typeof p === 'string' ? ArtPay.parse(p) : p && typeof p.request === 'string' ? ArtPay.parse(p.request) : ArtPay.check(p || {});
+  const want = expectedChain().network;
+  if (r.net && r.net !== want) throw new Error('This request is for ' + r.net + '; the wallet is on ' + want);
+  if (ArtPay.expired(r)) throw new Error('This payment request has expired');
+  if (r.amount === null) throw new Error('A payment request from a website must name the amount');
+  let to = r.to;
+  if (r.name) {
+    const d = await (await fetch(`${getNodeUrl()}/name/resolve/${encodeURIComponent(r.name.slice(0, -4))}`)).json().catch(() => ({}));
+    if (!d || !d.address) throw new Error(r.name + ' is not registered');
+    if (to && d.address !== to) throw new Error(r.name + ' does not point to the address in this request');
+    to = d.address;
+  }
+  if (!isValidAddress(to)) throw new Error('Invalid recipient address');
+  if (r.amount < 10000n) throw new Error('A transfer moves at least 0.0001 ART');
+  const memo = ArtPay.memo(r);
+  return { r, tx: { tx_type: 'transfer', recipient: to, amount: Number(r.amount), memo, fee: calcMinFee(memo) } };
+}
+function showPay(p, host) {
+  const r = p.r, tx = p.tx;
+  $('q-title').textContent = 'Pay';
+  $('q-lead').textContent = (r.label || host) + ' asks you to pay this request. Check the amount and who receives it.';
+  if (r.label) row('Pay to', r.label);
+  if (r.message) row('For', r.message);
+  if (r.name) row('ArtName', r.name);
+  row('Address', short(tx.recipient));
+  if (r.invoice) row('Invoice', r.invoice);
+  row('Amount', '₳' + fmtArt(tx.amount), true);
+  row('Network fee', '₳' + fmtArt(tx.fee));
+  row('Total paid', '₳' + fmtArt(tx.amount + tx.fee), true);
+  if (r.exp) row('Pay before', new Date(r.exp * 1000).toLocaleString());
+  row('Network', expectedChain().network);
+}
+
 /* ---------- actions ---------- */
 async function signAndSend(tx) {
   const node = getNodeUrl();
@@ -194,8 +230,15 @@ async function approve() {
       $('q-yes').textContent = 'Sending…';
       return answer({ result: await signAndSend(TX) });
     }
+    if (REQ.method === 'art_pay') {
+      $('q-yes').textContent = 'Paying…';
+      const again = await checkPay(REQ.params);           // the expiry and the name once more, right before signing
+      if (again.tx.recipient !== PAY.tx.recipient) throw new Error('The receiver changed while this window was open. Nothing was paid.');
+      const res = await signAndSend(PAY.tx);
+      return answer({ result: { ...res, to: PAY.tx.recipient, amount: PAY.tx.amount, invoice: PAY.r.invoice || null } });
+    }
   } catch (e) {
-    err(e.message || String(e)); b.disabled = false; $('q-yes').textContent = 'Approve';
+    err(e.message || String(e)); b.disabled = false; $('q-yes').textContent = REQ.method === 'art_pay' ? 'Pay' : 'Approve';
   }
 }
 
@@ -237,6 +280,11 @@ async function start() {
       row('Account', who);
       $('q-msg').textContent = m; $('q-msg').classList.remove('hidden');
       $('q-yes').textContent = 'Sign';
+    } else if (REQ.method === 'art_pay') {
+      PAY = await checkPay(REQ.params);
+      showPay(PAY, new URL(REQ.origin).host);
+      row('From', who);
+      $('q-yes').textContent = 'Pay';
     } else if (REQ.method === 'art_sendTransaction') {
       TX = checkTx(REQ.params);
       showTx(TX);

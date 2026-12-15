@@ -1,6 +1,7 @@
 /* ArtCoin Wallet: window.artcoin, the provider dApps use (runs in the page world).
    const [address] = await artcoin.request({ method: 'art_requestAccounts' });
    const { hash } = await artcoin.request({ method: 'art_sendTransaction', params: { tx_type, recipient, amount, memo } });
+   const paid = await artcoin.request({ method: 'art_pay', params: { request: 'artcoin:ART1…?amount=4.5&invoice=INV-7' } });
    Docs: docs/developers/wallet-connect.md */
 (() => {
   'use strict';

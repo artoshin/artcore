@@ -30,6 +30,9 @@ mining and attestation endpoints, 60 per minute for `/network/map`. A `429` repl
 | Endpoint | Returns |
 |---|---|
 | `GET /address/<addr>` | `balance` (spendable), `breakdown` (UTXO, locked stake, own validator stake, unbonding, immature coinbase, unclaimed rewards), `nonce`, `next_nonce`, `chain_id`, ArtNFTs (`?nft_limit=N` returns only the first N; `nft_count` counts all), the last 20 transactions, pending rewards |
+| `GET /address/<addr>/txs` | the address' history, newest first: `?type=all\|art\|token\|nft\|names\|validator\|mining\|other`, `?limit=1..100` (25), `?offset=N`; `total`, `counts` of every kind, each row's `kind`, `direction` (in / out / self), payload or transfer `memo`, and `pending` (its transactions in the mempool, with `memo` and `instant_locked`) |
+| `GET /address/<addr>/nfts` | its ArtNFTs a page at a time, rarest first: `?rarity=<rarity>\|locked`, `?limit=1..96` (24), `?offset=N`; `counts` by rarity and `locked` |
+| `GET /address/<addr>/validator` | its validator (status, active from, weight share, own and delegated stake, locked NFTs, uptime this epoch, delegators), the validators it stakes to, its unbonding stake |
 | `GET /assets/address/<addr>` | tokens, collection items, LP shares, created tokens and collections, open listings, auctions, bids and orders |
 | `GET /holders` | the largest ART balances |
 | `GET /staker/<addr>` | the validators an address has staked with, and its pending rewards |

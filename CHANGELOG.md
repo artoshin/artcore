@@ -4,6 +4,25 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Payments (no consensus change):
+
+- **Pay to an ArtName in the wallet extension.** Send, token send and NFT send take `name.art`: the wallet shows
+  `name.art → ART1…` as you type, shows both on the review screen, and resolves the name again right before signing; if
+  it moved to another address in between, nothing is sent.
+- **Payment requests: `artcoin:` URIs, QR codes and `/pay` links** (`docs/developers/payment-requests.md`). Fields:
+  address, amount, label, message, invoice, expiry, network, ArtName. The payment is an ordinary transfer whose memo is
+  the invoice reference. A wallet refuses an expired request, a request for the other network, and one whose ArtName no
+  longer points to its address. One parser, `apps/wallet-extension/popup/payuri.js`, serves the extension and the
+  explorer.
+- **Extension: Receive → Request a payment.** Amount, label, what for, invoice reference (made for you), validity;
+  shows the QR code, copies the `artcoin:` URI or the pay link, and watches for the payment: *Payment seen* in the
+  mempool, *Paid (Instant) ✓* once an InstantLock holds it, *Paid ✓* in a block. Recent requests are kept with their
+  state. Paste a request into Send → To to pay it (the amount is filled and locked).
+- **Extension: `art_pay`.** A website (the explorer's `/pay` page, a shop) asks the wallet to pay a request; it needs
+  no connection, and the approval window shows who is paid, for what, the invoice and the expiry.
+- **`/address/<addr>/txs` returns the memo of transfers** (in confirmed rows and in `pending`), so a receiver matches an
+  invoice before the block.
+
 Explorer (no consensus change):
 
 - **`/address/<addr>/txs`: an address' whole history, a page at a time and by kind.** `?type=all|art|token|nft|names|

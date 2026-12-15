@@ -311,14 +311,16 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                             r["payload"] = json.loads(tx.memo)
                         except ValueError:
                             pass
-                    elif e["tx_type"] == "transfer" and len(tx.memo) <= 200:
+                    elif e["tx_type"] == "transfer" and len(tx.memo) <= 256:
                         r["memo"] = tx.memo
                     elif e["tx_type"] == "nft_transfer":
                         r["nft_id"] = tx.memo
             out.append(r)
         pending = [{"tx_hash": t.tx_hash(), "tx_type": t.tx_type, "kind": tx_kind(t.tx_type), "amount": t.amount,
                     "fee": t.fee, "sender": t.sender, "recipient": t.recipient, "timestamp": t.timestamp,
-                    "instant_locked": bool(bc.is_ilocked(t)) if hasattr(bc, "is_ilocked") else False}
+                    "instant_locked": bool(bc.is_ilocked(t)) if hasattr(bc, "is_ilocked") else False,
+                    # a payment request's reference travels as the transfer memo: the receiver matches it before the block
+                    **({"memo": t.memo} if t.tx_type == "transfer" and t.memo and len(t.memo) <= 256 else {})}
                    for t in bc.pending_tx if t.sender == addr or t.recipient == addr][:50]
         return jsonify({"address": addr, "type": kind, "total": len(picked), "counts": counts,
                         "limit": limit, "offset": offset, "height": bc.height, "txs": out, "pending": pending})

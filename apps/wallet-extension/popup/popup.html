@@ -94,7 +94,9 @@
   <section class="scr" id="s-send">
     <div class="bar"><button class="icon back" data-back>‹</button><h2>Send</h2></div>
     <div class="body">
-      <label>To</label><input id="x-to" placeholder="ART1…" autocomplete="off" spellcheck="false">
+      <label>To</label><input id="x-to" placeholder="ART1…, name.art or a payment request" autocomplete="off" spellcheck="false">
+      <div class="toh muted small" id="x-toh"></div>
+      <div class="payreq hidden" id="x-req"></div>
       <div class="lbl-row"><label>Amount</label><button class="link small" id="x-max">Max</button></div>
       <div class="amt-in"><input id="x-amt" type="text" inputmode="decimal" placeholder="0.0"><span>ART</span></div>
       <div class="muted small" id="x-avail"></div>
@@ -112,7 +114,11 @@
     <div class="body">
       <div class="big-amt" id="r-amt"></div>
       <div class="rows">
+        <div class="hidden" id="r-namerow"><span>ArtName</span><b id="r-name"></b></div>
         <div><span>To</span><b class="mono" id="r-to"></b></div>
+        <div class="hidden" id="r-forrow"><span>For</span><b id="r-for"></b></div>
+        <div class="hidden" id="r-invrow"><span>Invoice</span><b class="mono" id="r-inv"></b></div>
+        <div class="hidden" id="r-exprow"><span>Pay before</span><b id="r-exp"></b></div>
         <div><span>Network fee</span><b id="r-fee"></b></div>
         <div><span>Total</span><b id="r-tot"></b></div>
       </div>
@@ -173,7 +179,8 @@
     <div class="body">
       <div class="big-amt" id="tk-bal"></div>
       <div class="rows" id="tk-rows"></div>
-      <label>Send to</label><input id="tk-to" placeholder="ART1…" autocomplete="off" spellcheck="false">
+      <label>Send to</label><input id="tk-to" placeholder="ART1… or name.art" autocomplete="off" spellcheck="false">
+      <div class="toh muted small" id="tk-toh"></div>
       <div class="lbl-row"><label>Amount</label><button class="link small" id="tk-max">Max</button></div>
       <div class="amt-in"><input id="tk-amt" type="text" inputmode="decimal" placeholder="0.0"><span id="tk-sym"></span></div>
       <div class="err" id="tk-err"></div>
@@ -188,6 +195,41 @@
       <div class="qr" id="q-qr"></div>
       <div class="mono addr-full" id="q-addr"></div>
       <button class="btn primary" id="q-copy">Copy address</button>
+      <button class="btn ghost" data-go="request">Request a payment</button>
+    </div>
+  </section>
+
+  <!-- request a payment -->
+  <section class="scr" id="s-request">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Request a payment</h2></div>
+    <div class="body">
+      <label>Amount</label>
+      <div class="amt-in"><input id="rq-amt" type="text" inputmode="decimal" placeholder="Payer chooses"><span>ART</span></div>
+      <label>Your name or shop <span class="muted">(shown to the payer)</span></label><input id="rq-label" maxlength="100" placeholder="Coffee Shop">
+      <label>What for <span class="muted">(optional)</span></label><input id="rq-msg" maxlength="100" placeholder="Latte">
+      <label>Invoice reference</label><input id="rq-inv" maxlength="64" spellcheck="false">
+      <p class="muted small">The payment carries this reference, so you can see which request was paid.</p>
+      <label>Valid for</label>
+      <div class="seg" id="rq-exp"><button data-e="900">15 min</button><button data-e="3600" class="on">1 hour</button><button data-e="86400">1 day</button><button data-e="604800">7 days</button><button data-e="0">Always</button></div>
+      <div class="err" id="rq-err"></div>
+      <div id="rq-list"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="rq-go">Create request</button></div>
+  </section>
+
+  <section class="scr" id="s-invoice">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="iv-title">Payment request</h2></div>
+    <div class="body center-body">
+      <div class="big-amt" id="iv-amt"></div>
+      <div class="muted small" id="iv-for"></div>
+      <div class="qr" id="iv-qr"></div>
+      <div class="ivstat" id="iv-stat">Waiting for payment…</div>
+      <div class="rows" style="width:100%">
+        <div><span>Invoice</span><b class="mono" id="iv-inv"></b></div>
+        <div><span>To</span><b class="mono" id="iv-to"></b></div>
+        <div><span>Valid until</span><b id="iv-exp"></b></div>
+      </div>
+      <div class="foot two" style="width:100%;padding:0"><button class="btn ghost" id="iv-uri">Copy artcoin: URI</button><button class="btn primary" id="iv-link">Copy payment link</button></div>
     </div>
   </section>
 
@@ -196,7 +238,8 @@
     <div class="bar"><button class="icon back" data-back>‹</button><h2>Send NFT</h2></div>
     <div class="body">
       <div class="nft-one"><canvas id="n-cv"></canvas><div><b id="n-rar"></b><div class="muted small mono" id="n-id"></div></div></div>
-      <label>To</label><input id="n-to" placeholder="ART1…" autocomplete="off" spellcheck="false">
+      <label>To</label><input id="n-to" placeholder="ART1… or name.art" autocomplete="off" spellcheck="false">
+      <div class="toh muted small" id="n-toh"></div>
       <div class="err" id="n-err"></div>
     </div>
     <div class="foot"><button class="btn primary" id="n-go">Send NFT</button></div>
@@ -282,6 +325,7 @@
 <script src="js/s2.js"></script>
 <script src="js/s4.js"></script>
 <script src="core.js"></script>
+<script src="payuri.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

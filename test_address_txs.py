@@ -59,3 +59,14 @@ def test_kind_of_every_type():
                                  "validator_register", "attestation", "msig_create", "shield_deposit")] == \
         ["art", "mining", "token", "token", "token", "nft", "nft", "nft", "names", "validator", "validator",
          "validator", "other", "other"]
+
+
+def test_payment_reference_visible_before_and_after_the_block():
+    bc, a, b, nid = _chain()
+    c = create_explorer([bc]).test_client()
+    assert bc.add_transaction(a.create_tx(bc, b.address, 2.5, memo="INV-7K2Q"))[0]
+    p = c.get(f"/address/{b.address}/txs?type=art").get_json()["pending"]
+    assert [(t["memo"], t["amount"], t["instant_locked"]) for t in p] == [("INV-7K2Q", 250000000, False)]
+    assert bc.submit_block(mine_instant(bc, a.address))[0]
+    t = c.get(f"/address/{b.address}/txs?type=art&limit=1").get_json()["txs"][0]
+    assert t["memo"] == "INV-7K2Q" and t["direction"] == "in" and t["confirmations"] == 1

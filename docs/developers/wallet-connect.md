@@ -43,6 +43,7 @@ const { hash } = await p.request({ method: 'art_sendTransaction', params: {
 | `art_network` | – | `{ network, chainId }` | no |
 | `art_sendTransaction` | `{ tx_type, recipient, amount, memo, fee? }` | `{ hash, id, nonce }` once the node accepted it | yes |
 | `art_signMessage` | `{ message }` (text, up to 4,096 characters) | `{ address, public_key, message, signature }` | yes |
+| `art_pay` | `{ request }`: an `artcoin:` URI or a `…/pay` link ([payment requests](payment-requests.md)) | `{ hash, id, nonce, to, amount, invoice }` | yes; no connection needed |
 | `wallet_disconnect` | – | `true` | no |
 
 `art_sendTransaction` takes the action fields only: the wallet adds the sender, nonce, timestamp, chain id and the

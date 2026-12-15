@@ -15,6 +15,7 @@ There is no contract to write or audit and no indexer to run.
 | [trading.md](trading.md) | marketplace, auctions, order book and AMM pools in detail |
 | [rest-api.md](rest-api.md) | every read endpoint of a node |
 | [sdk.md](sdk.md) | the JavaScript SDK: keys, signing, every action, the node client, sign-in with ArtCoin |
+| [payment-requests.md](payment-requests.md) | `artcoin:` payment requests, QR codes and `…/pay` links; invoices a shop can match to payments |
 | [wallet-connect.md](wallet-connect.md) | `window.artcoin`: connect a website to the ArtCoin Wallet extension |
 | [token-registry.md](token-registry.md) | get a ✓ for your token or collection in the explorer |
 | [fair-mint.md](fair-mint.md) | build a launchpad: fair-mint tokens anyone can mint, and app fees for your app |

@@ -21,7 +21,7 @@ function show(id, push = true) {
   $('menu').classList.add('hidden');
   const f = document.querySelector('#s-' + id + ' input:not([type=checkbox])'); if (f) setTimeout(() => f.focus(), 30);
   ({ home: renderHome, send: openSend, receive: openReceive, accounts: renderAccounts, settings: openSettings,
-     stake: openStake, vpick: openPick, stakeamt: openStakeAmt, token: openToken, wmanage: openManage, privacy: openPrivacy })[id]?.();
+     stake: openStake, vpick: openPick, stakeamt: openStakeAmt, token: openToken, wmanage: openManage, privacy: openPrivacy, request: openRequest })[id]?.();
   if (id !== 'privacy') hideSecret();
 }
 function back() { const p = hist.pop(); if (p) show(p, false); else home(); }
@@ -360,7 +360,7 @@ async function doClaim() {
 /* ---------- token detail and send ---------- */
 function openToken() {
   const t = tokenPick; if (!t) return;
-  err('tk-err'); $('tk-to').value = ''; $('tk-amt').value = '';
+  err('tk-err'); $('tk-to').value = ''; $('tk-amt').value = ''; $('tk-toh').textContent = '';
   $('tk-title').textContent = t.name; $('tk-sym').textContent = t.symbol;
   $('tk-bal').textContent = fmtUnits(t.balance, t.decimals) + ' ' + t.symbol;
   const v = tokenValue(t);
@@ -369,8 +369,8 @@ function openToken() {
 }
 async function sendToken() {
   const t = tokenPick; err('tk-err');
-  const to = $('tk-to').value.trim();
-  if (!isValidAddress(to)) return err('tk-err', 'This is not a valid ArtCoin address');
+  let to;
+  try { to = (await finalTo('tk-to')).address; } catch (e) { return err('tk-err', e.message); }
   if (to === S.address) return err('tk-err', 'This is your own address');
   const u = parseUnits($('tk-amt').value, t.decimals);
   if (u === null || u <= 0n) return err('tk-err', 'Enter an amount (up to ' + t.decimals + ' decimals)');
@@ -385,6 +385,44 @@ async function sendToken() {
     info = null; extra = null; hist.length = 0; show('done', false); setTimeout(refresh, 4000);
   } catch (e) { err('tk-err', e.message); }
   busy(b, false); await saveSession();
+}
+
+/* ---------- recipients: an address, or an ArtName (name.art) resolved on the wallet's own node ---------- */
+const bareName = (s) => { const n = String(s || '').trim().toLowerCase(); return ArtPay.NAME.test(n) ? n.slice(0, -4) : null; };
+async function resolveTo(input) {
+  const s = String(input || '').trim();
+  if (isValidAddress(s)) return { address: s, name: '' };
+  const n = bareName(s);
+  if (!n) throw new Error('Enter an ART1 address or a name ending in .art');
+  let d = null;
+  try { d = await getJson('/name/resolve/' + encodeURIComponent(n)); } catch (e) { throw new Error(n + '.art is not registered'); }
+  if (!d || !d.address || !isValidAddress(d.address)) throw new Error(n + '.art does not point to an address');
+  return { address: d.address, name: n + '.art' };
+}
+// live "name.art → ART1…" under a recipient field; the value shown is what is checked again right before signing
+const toHint = {};
+function watchTo(inp, hint) {
+  let t = null;
+  $(inp).addEventListener('input', () => {
+    clearTimeout(t); toHint[inp] = null;
+    const v = $(inp).value.trim(), h = $(hint); h.className = 'toh muted small'; h.textContent = '';
+    if (inp === 'x-to') applyRequest(v);
+    if (!v || isValidAddress(v) || ArtPay.isRequest(v)) return;
+    if (!bareName(v)) return;
+    h.textContent = 'Looking up ' + v.toLowerCase() + '…';
+    t = setTimeout(async () => {
+      try { const r = await resolveTo(v); if ($(inp).value.trim() !== v) return; toHint[inp] = r; h.className = 'toh ok small'; h.textContent = r.name + ' → ' + r.address; }
+      catch (e) { if ($(inp).value.trim() === v) { h.className = 'toh bad small'; h.textContent = e.message; } }
+    }, 350);
+  });
+}
+// resolve again right before signing: stop if the name now points somewhere else than what the user saw
+async function finalTo(inp) {
+  const r = await resolveTo($(inp).value);
+  const seen = toHint[inp];
+  if (r.name && seen && seen.address !== r.address) throw new Error(r.name + ' changed owner a moment ago. Check the address and try again.');
+  if (r.name && !seen) throw new Error('Wait for the name to be looked up, then check the address');
+  return r;
 }
 
 /* ---------- send ART ---------- */
@@ -402,17 +440,47 @@ function showFee() {
   document.querySelectorAll('#x-fee button').forEach(b => b.classList.toggle('on', b.dataset.f === feePick));
   $('x-feev').textContent = '₳' + fmtArt(feeArtoshi());
 }
-function reviewSend() {
+let payReq = null;     // a payment request pasted into "To" (artcoin: URI or …/pay link)
+function applyRequest(v) {
+  payReq = null; $('x-req').classList.add('hidden'); $('x-amt').disabled = false;
+  if (!ArtPay.isRequest(v)) return;
+  try {
+    const r = ArtPay.parse(v), want = expectedChain().network;
+    if (r.net && r.net !== want) throw new Error('This request is for ' + r.net + '; the wallet is on ' + want);
+    if (ArtPay.expired(r)) throw new Error('This payment request expired on ' + new Date(r.exp * 1000).toLocaleString());
+    payReq = r;
+    if (r.amount !== null) { $('x-amt').value = ArtPay.artString(r.amount); $('x-amt').disabled = true; }
+    $('x-req').innerHTML = [r.label && '<b>' + esc(r.label) + '</b>', r.message && esc(r.message), r.invoice && 'Invoice ' + esc(r.invoice),
+      r.name && esc(r.name), r.exp && 'valid until ' + esc(new Date(r.exp * 1000).toLocaleString())].filter(Boolean).join(' · ') || 'Payment request';
+    $('x-req').classList.remove('hidden');
+    $('x-toh').className = 'toh muted small'; $('x-toh').textContent = r.to ? 'Pays ' + r.to : 'Pays ' + r.name;
+    if (!r.to && r.name) resolveTo(r.name).then(x => { if (payReq === r) { r.to = x.address; r.resolved = true; $('x-toh').textContent = r.name + ' → ' + x.address; } }, e => { $('x-toh').className = 'toh bad small'; $('x-toh').textContent = e.message; });
+  } catch (e) { $('x-toh').className = 'toh bad small'; $('x-toh').textContent = e.message; }
+}
+async function reviewSend() {
   err('x-err');
-  const to = $('x-to').value.trim(), amtS = $('x-amt').value.trim().replace(',', '.');
-  if (!isValidAddress(to)) return err('x-err', 'This is not a valid ArtCoin address');
+  const raw = $('x-to').value.trim(), amtS = $('x-amt').value.trim().replace(',', '.');
+  let to, name = '', req = null;
+  try {
+    if (ArtPay.isRequest(raw)) {
+      if (!payReq) return err('x-err', $('x-toh').textContent || 'This payment request cannot be paid');
+      req = payReq;
+      if (req.name) { const r = await resolveTo(req.name); if (req.to && r.address !== req.to) return err('x-err', req.name + ' no longer points to the address in this request. Do not pay; ask for a new request.'); to = r.address; name = r.name; }
+      else to = req.to;
+      if (!isValidAddress(to)) return err('x-err', 'The address in this request is not valid');
+    } else { const r = await finalTo('x-to'); to = r.address; name = r.name; }
+  } catch (e) { return err('x-err', e.message); }
   if (to === S.address) return err('x-err', 'This is your own address');
   if (!/^\d+(\.\d{1,8})?$/.test(amtS) || artToArtoshi(amtS) <= 0n) return err('x-err', 'Enter an amount');
-  const amt = artToArtoshi(amtS), fee = feeArtoshi();
+  const amt = artToArtoshi(amtS), memo = req ? ArtPay.memo(req) : '';
+  const fee = feeArtoshi() + BigInt(calcMinFee(memo) - calcMinFee(''));     // the memo adds bytes, so the same fee rate costs a little more
   if (info && amt + fee > BigInt(info.balance)) return err('x-err', 'Not enough ART (amount + fee is ₳' + fmtArt(amt + fee) + ')');
-  pending = { to, amt, fee };
+  pending = { to, name, amt, fee, memo, req };
   $('r-amt').textContent = '₳' + fmtArt(amt) + ' ART';
   $('r-to').textContent = to; $('r-fee').textContent = '₳' + fmtArt(fee); $('r-tot').textContent = '₳' + fmtArt(amt + fee);
+  const rowIf = (id, v) => { $(id + 'row').classList.toggle('hidden', !v); $(id).textContent = v || ''; };
+  rowIf('r-name', name); rowIf('r-for', req ? [req.label, req.message].filter(Boolean).join(' · ') : '');
+  rowIf('r-inv', memo); rowIf('r-exp', req && req.exp ? new Date(req.exp * 1000).toLocaleString() : '');
   err('r-err'); show('review');
 }
 async function signAndSend(txType, recipient, amount, fee, memo) {
@@ -433,10 +501,12 @@ async function signAndSend(txType, recipient, amount, fee, memo) {
 async function confirmSend() {
   const b = $('r-go'); busy(b, true, 'Sending…'); err('r-err');
   try {
-    await signAndSend('transfer', pending.to, pending.amt, pending.fee, '');
+    if (pending.req && ArtPay.expired(pending.req)) throw new Error('This payment request has expired');
+    if (pending.name) { const r = await resolveTo(pending.name); if (r.address !== pending.to) throw new Error(pending.name + ' changed owner. Nothing was sent.'); }
+    await signAndSend('transfer', pending.to, pending.amt, pending.fee, pending.memo || '');
     $('d-title').textContent = 'Sent ₳' + fmtArt(pending.amt);
     $('d-text').textContent = 'It is confirmed when the next block is mined.';
-    $('x-to').value = ''; $('x-amt').value = ''; pending = null; info = null;
+    $('x-to').value = ''; $('x-amt').value = ''; $('x-amt').disabled = false; $('x-req').classList.add('hidden'); $('x-toh').textContent = ''; payReq = null; pending = null; info = null;
     hist.length = 0; show('done', false); setTimeout(refresh, 4000);
   } catch (e) { err('r-err', e.message); }
   busy(b, false); await saveSession();
@@ -446,11 +516,12 @@ async function confirmSend() {
 function openNft() {
   if (!nftPick) return;
   drawGrid($('n-cv'), hashToGrid(nftPick.art_hash || nftPick.nft_id), nftPick.rarity);
-  $('n-rar').textContent = nftPick.rarity + ' ArtNFT'; $('n-id').textContent = short(nftPick.nft_id); $('n-to').value = ''; err('n-err');
+  $('n-rar').textContent = nftPick.rarity + ' ArtNFT'; $('n-id').textContent = short(nftPick.nft_id); $('n-to').value = ''; $('n-toh').textContent = ''; err('n-err');
 }
 async function sendNftNow() {
-  const to = $('n-to').value.trim(); err('n-err');
-  if (!isValidAddress(to)) return err('n-err', 'This is not a valid ArtCoin address');
+  err('n-err'); let to;
+  try { to = (await finalTo('n-to')).address; } catch (e) { return err('n-err', e.message); }
+  if (to === S.address) return err('n-err', 'This is your own address');
   const b = $('n-go'); busy(b, true, 'Sending…');
   try {
     const memo = nftPick.nft_id;
@@ -467,6 +538,69 @@ function openReceive() {
   $('q-qr').innerHTML = q.createSvgTag({ cellSize: 5, margin: 0, scalable: true });
   $('q-addr').textContent = S.address;
 }
+/* ---------- requesting a payment: QR + link, then watch for the payment (InstantLock shows it within seconds) ---------- */
+const RQ_KEY = () => 'aw_requests_' + (S ? S.address : '');
+const rqList = () => { try { return JSON.parse(localStorage.getItem(RQ_KEY()) || '[]'); } catch (e) { return []; } };
+const rqSave = (l) => localStorage.setItem(RQ_KEY(), JSON.stringify(l.slice(0, 20)));
+let rqExp = 3600, ivReq = null, ivTimer = null;
+function openRequest() {
+  err('rq-err'); $('rq-amt').value = ''; $('rq-msg').value = ''; $('rq-inv').value = ArtPay.newInvoice();
+  if (!$('rq-label').value) $('rq-label').value = localStorage.getItem('aw_rq_label') || '';
+  document.querySelectorAll('#rq-exp button').forEach(b => b.classList.toggle('on', +b.dataset.e === rqExp));
+  const l = rqList();
+  $('rq-list').innerHTML = l.length ? '<label>Recent requests</label>' + l.map((r, i) => `<div class="rqrow" data-rq="${i}"><span>${esc(r.invoice)}${r.message ? ' · ' + esc(r.message) : ''}</span><b>${r.amount ? '₳' + esc(r.amount) : 'any'} · ${esc(r.state || 'open')}</b></div>`).join('') : '';
+}
+function createRequest() {
+  err('rq-err');
+  try {
+    const a = $('rq-amt').value.trim().replace(',', '.');
+    const f = { to: S.address, amount: a || null, label: $('rq-label').value, message: $('rq-msg').value, invoice: $('rq-inv').value.trim() || ArtPay.newInvoice(),
+                exp: rqExp ? Math.floor(Date.now() / 1000) + rqExp : null, net: expectedChain().network };
+    const r = ArtPay.check(f);
+    localStorage.setItem('aw_rq_label', r.label);
+    const rec = { ...f, amount: r.amount === null ? '' : ArtPay.artString(r.amount), label: r.label, message: r.message, invoice: r.invoice, at: Date.now(), state: 'open' };
+    rqSave([rec, ...rqList().filter(x => x.invoice !== rec.invoice)]);
+    showInvoice(rec);
+  } catch (e) { err('rq-err', e.message); }
+}
+function showInvoice(rec) {
+  ivReq = rec; show('invoice');
+  const r = ArtPay.check(rec), uri = ArtPay.build(rec);
+  $('iv-amt').textContent = r.amount === null ? 'Any amount' : '₳' + ArtPay.artString(r.amount) + ' ART';
+  $('iv-for').textContent = [r.label, r.message].filter(Boolean).join(' · ');
+  const q = qrcode(0, 'M'); q.addData(uri); q.make(); $('iv-qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  $('iv-inv').textContent = r.invoice; $('iv-to').textContent = short(r.to);
+  $('iv-exp').textContent = r.exp ? new Date(r.exp * 1000).toLocaleString() : 'no expiry';
+  setStat(rec.state === 'paid' ? 'paid' : 'wait', rec.paidText);
+  clearInterval(ivTimer); if (rec.state !== 'paid') { watchPayment(); ivTimer = setInterval(watchPayment, 2000); }
+}
+function setStat(kind, txt) {
+  const e = $('iv-stat'); e.className = 'ivstat ' + ({ paid: 'paid', seen: 'seen', gone: 'gone' }[kind] || '');
+  e.textContent = txt || ({ wait: 'Waiting for payment…', gone: 'Expired, not paid' }[kind] || '');
+}
+async function watchPayment() {
+  const rec = ivReq;
+  if (!rec || !S || !$('s-invoice').classList.contains('on')) { clearInterval(ivTimer); return; }
+  const r = ArtPay.check(rec);
+  try {
+    const d = await getJson(`/address/${S.address}/txs?type=art&limit=50`);
+    if (ivReq !== rec) return;
+    const conf = (d.txs || []).find(t => ArtPay.pays(t, r, S.address)), pend = (d.pending || []).find(t => ArtPay.pays(t, r, S.address));
+    let state = null, text = '';
+    if (conf) { state = 'paid'; text = `Paid ✓ ₳${fmtArt(conf.amount)} · confirmed in block ${conf.block_idx}`; }
+    else if (pend && pend.instant_locked) { state = 'paid'; text = `Paid (Instant) ✓ ₳${fmtArt(pend.amount)}`; }
+    else if (pend) { setStat('seen', `Payment seen (₳${fmtArt(pend.amount)}) · confirming…`); return; }
+    if (state) {
+      setStat('paid', text);
+      rqSave(rqList().map(x => x.invoice === rec.invoice ? { ...x, state: 'paid', paidText: text } : x));
+      if (conf) clearInterval(ivTimer);
+      return;
+    }
+    if (ArtPay.expired(r)) { setStat('gone'); rqSave(rqList().map(x => x.invoice === rec.invoice ? { ...x, state: 'expired' } : x)); clearInterval(ivTimer); }
+  } catch (e) { setStat('wait', 'Waiting for payment… (node not reachable)'); }
+}
+function copyText(t, m) { navigator.clipboard.writeText(t); toastMsg(m); }
+
 function copyAddr() { navigator.clipboard.writeText(S.address); toastMsg('Address copied'); }
 
 /* ---------- accounts ---------- */
@@ -620,6 +754,8 @@ document.addEventListener('click', e => {
   const us = e.target.closest('[data-unstake]'); if (us) { unstakeFrom = renderStake.list[+us.dataset.unstake]; stakeTo = null; return show('stakeamt'); }
   const ad = e.target.closest('[data-addto]'); if (ad) { stakeTo = renderStake.list[+ad.dataset.addto].v; unstakeFrom = null; return show('stakeamt'); }
   const f = e.target.closest('#x-fee button'); if (f) { feePick = f.dataset.f; return showFee(); }
+  const ex = e.target.closest('#rq-exp button'); if (ex) { rqExp = +ex.dataset.e; document.querySelectorAll('#rq-exp button').forEach(b => b.classList.toggle('on', b === ex)); return; }
+  const rq = e.target.closest('[data-rq]'); if (rq) { const r = rqList()[+rq.dataset.rq]; if (r) showInvoice(r); return; }
   const m = e.target.closest('[data-m]');
   if (m) {
     $('menu').classList.add('hidden');
@@ -645,12 +781,16 @@ $('wm-rename').onclick = renameWallet; $('wm-hide').onclick = toggleHide; $('wm-
 $('wm-ok').onchange = () => { $('wm-remove').disabled = !$('wm-ok').checked; };
 $('pv-go').onclick = revealSecret; $('pv-copy').onclick = () => { if (pvSecret) { navigator.clipboard.writeText(pvSecret); toastMsg('Copied: paste it only where you mean to'); } };
 $('h-unit').onclick = () => { localStorage.setItem('aw_unit', localStorage.getItem('aw_unit') === 'usd' ? 'art' : 'usd'); renderAssets(); };
+$('rq-go').onclick = createRequest;
+$('iv-uri').onclick = () => ivReq && copyText(ArtPay.build(ivReq), 'artcoin: URI copied');
+$('iv-link').onclick = () => ivReq && copyText(ArtPay.link(EXPLORER, ivReq), 'Payment link copied');
+watchTo('x-to', 'x-toh'); watchTo('tk-to', 'tk-toh'); watchTo('n-to', 'n-toh');
 $('k-claim').onclick = doClaim; $('sa-go').onclick = doStake; $('tk-go').onclick = sendToken;
 $('sa-max').onclick = () => { $('sa-amt').value = artoshiToArtStr(maxStake()); };
 $('tk-max').onclick = () => { if (tokenPick) $('tk-amt').value = fmtUnits(tokenPick.balance, tokenPick.decimals); };
 $('v-q').oninput = () => renderPick(false);
 $('x-max').onclick = () => { if (!info) return; const m = BigInt(info.balance) - feeArtoshi(); $('x-amt').value = m > 0n ? artoshiToArtStr(m) : '0'; };
-const ENTER = { 'pv-pass': revealSecret, 'wm-pass': removeWallet, 'u-pass': doUnlock, 'c-p2': doCreate, 'i-p2': doImport, 'x-amt': reviewSend, 'n-to': sendNftNow, 'sa-amt': doStake, 'tk-amt': sendToken };
+const ENTER = { 'rq-msg': createRequest, 'pv-pass': revealSecret, 'wm-pass': removeWallet, 'u-pass': doUnlock, 'c-p2': doCreate, 'i-p2': doImport, 'x-amt': reviewSend, 'n-to': sendNftNow, 'sa-amt': doStake, 'tk-amt': sendToken };
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && ENTER[e.target.id]) { e.preventDefault(); ENTER[e.target.id](); } });
 if (new URLSearchParams(location.search).has('tab')) document.body.classList.add('tab');
 setInterval(() => { if (S && $('s-home').classList.contains('on')) refresh(); }, 15000);

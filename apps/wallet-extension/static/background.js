@@ -7,7 +7,7 @@
      chrome.storage.session  req_<id>      a request waiting for the user;  win_<windowId> -> id
 */
 'use strict';
-const APPROVAL_METHODS = new Set(['art_requestAccounts', 'art_sendTransaction', 'art_signMessage']);
+const APPROVAL_METHODS = new Set(['art_requestAccounts', 'art_sendTransaction', 'art_signMessage', 'art_pay']);
 const MAX_OPEN_PER_ORIGIN = 3;
 
 const err = (code, message) => ({ error: { code, message } });
@@ -34,7 +34,9 @@ async function handle(msg, sender) {
   }
   if (!APPROVAL_METHODS.has(msg.method)) return err(4200, `Unsupported method: ${msg.method}`);
   if (msg.method === 'art_requestAccounts' && isConnected && st.address) return { result: [st.address] };
-  if (msg.method !== 'art_requestAccounts' && !isConnected) return err(4100, 'Connect first (art_requestAccounts)');
+  // art_pay (a payment request, docs/developers/payment-requests.md) needs no connection: the site learns nothing
+  // unless the user pays, and every payment is shown and approved on its own
+  if (msg.method !== 'art_requestAccounts' && msg.method !== 'art_pay' && !isConnected) return err(4100, 'Connect first (art_requestAccounts)');
   return openApproval(origin, sender, msg);
 }
 
