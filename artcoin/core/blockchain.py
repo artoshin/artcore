@@ -70,6 +70,25 @@ ZERO_ADDR         = "0" * 64
 MAX_ORPHANS       = 256
 
 
+def _payload_receivers(memo: str) -> list:
+    """ART1 addresses an action's JSON payload sends something to (every "to" key, nested lists included)."""
+    try:
+        d = json.loads(memo)
+    except (ValueError, TypeError):
+        return []
+    out, stack = [], [d]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            to = x.get("to")
+            if isinstance(to, str) and to.startswith("ART1") and to not in out:
+                out.append(to)
+            stack.extend(v for v in x.values() if isinstance(v, (dict, list)))
+        elif isinstance(x, list):
+            stack.extend(v for v in x if isinstance(v, (dict, list)))
+    return out
+
+
 class Blockchain:
     _state_dirty = False   # see _mutates_state
 
@@ -347,10 +366,20 @@ class Blockchain:
                 "sender":    tx.sender,
                 "recipient": tx.recipient,
             }
-            if tx.sender not in ("0"*64,):
-                self._tx_index[tx.sender].append(entry)
-            if tx.recipient not in ("ArtCoin_Genesis",):
-                self._tx_index[tx.recipient].append(entry)
+            # every address the transaction touches gets it ONCE: the sender, the recipient, and the receivers named in
+            # an action's payload (token/NFT/name transfers, multisends and vaults carry them as "to", the recipient
+            # field of those actions is the zero address). A send to oneself used to be listed twice.
+            touched = []
+            if tx.sender != ZERO_ADDR:
+                touched.append(tx.sender)
+            if tx.recipient not in ("ArtCoin_Genesis", ZERO_ADDR) and tx.recipient not in touched:
+                touched.append(tx.recipient)
+            if tx.memo and tx.tx_type in ACTION_TYPES and tx.memo[:1] == "{":
+                for a in _payload_receivers(tx.memo):
+                    if a not in touched:
+                        touched.append(a)
+            for a in touched:
+                self._tx_index[a].append(entry)
 
     # ── TX Validation ─────────────────────────────────────────
     def validate_tx(self, tx: Transaction, _readd: bool = False) -> Tuple[bool, str]:

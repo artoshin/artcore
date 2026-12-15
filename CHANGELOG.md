@@ -4,6 +4,23 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Explorer (no consensus change):
+
+- **`/address/<addr>/txs`: an address' whole history, a page at a time and by kind.** `?type=all|art|token|nft|names|
+  validator|mining|other`, `?limit=1..100` (default 25), `?offset=N`; newest first. It answers the total of the chosen
+  kind, the count of every kind, the direction of each row (in / out / self), the action's payload when it is small,
+  and the address' transactions still in the mempool (marked when an InstantLock holds them). `/address` still
+  returns only the last 20.
+- **Receivers of token, NFT item, ArtName and multisend transfers see them in their history.** Those actions name
+  the receiver in their payload (`"to"`), not in the recipient field, so they were indexed only under the sender. A
+  transaction to oneself is listed once (it was listed twice), and actions are no longer collected under the zero
+  address.
+- **`/address/<addr>/nfts`: the NFT gallery a page at a time.** `?rarity=Mythic|...|Common|locked`, `?limit=1..96`
+  (default 24), `?offset=N`; rarest first. Answers the count of every rarity and of the NFTs locked by a validator.
+- **`/address/<addr>/validator`: the staking section of an address.** The validator it runs (status, the block it
+  becomes active, share of the active validators' weight, own and delegated stake, locked NFTs, uptime in the current
+  epoch against the 80% reward threshold, delegators), the validators it stakes to, and its unbonding stake.
+
 Fix:
 
 - **A wallet file of an older stand-alone miner (`public_key` / `private_key`) loads in every tool.** The testnet

@@ -5,6 +5,31 @@ from flask import Flask, jsonify, request, g
 from flask_cors import CORS
 
 from ..core import constants as C
+from ..core.models import ACTION_TYPES
+
+import json
+
+# The kinds of transaction the explorer's address page lists separately (/address/<addr>/txs?type=...).
+TX_KINDS = ("all", "art", "token", "nft", "names", "validator", "mining", "other")
+_KIND_OF = {"transfer": "art", "art_multisend": "art", "coinbase": "mining",
+            "nft_transfer": "nft", "nft_merge": "nft", "nft_merge_fee": "nft", "public_mint": "nft",
+            "collection_sale": "nft", "stake": "validator", "unstake": "validator", "claim": "validator",
+            "attestation": "validator", "ilock": "validator", "unstake_release": "validator",
+            "staker_reward": "validator", "validator_reward": "validator", "validator_reg": "validator"}
+_KIND_PREFIX = (("token_", "token"), ("pool_", "token"), ("order_", "token"), ("collection_", "nft"),
+                ("item_", "nft"), ("listing_", "nft"), ("auction_", "nft"), ("name_", "names"),
+                ("validator_", "validator"))
+
+
+def tx_kind(tx_type: str) -> str:
+    """The address-page kind of a transaction type: art, token, nft, names, validator, mining or other."""
+    k = _KIND_OF.get(tx_type)
+    if k:
+        return k
+    for pre, k in _KIND_PREFIX:
+        if tx_type.startswith(pre):
+            return k
+    return "other"
 
 
 def _int_arg(name: str, default: int, lo: int, hi: int) -> int:
@@ -247,6 +272,134 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             "chain_id": getattr(bc, "chain_id", ""),
             "primary_name": _primary_name(bc, addr),
         })
+
+    @app.route("/address/<addr>/txs")
+    def address_txs(addr):
+        """An address' transactions, newest first, a page at a time and by kind (the explorer's address page).
+        ?type=all|art|token|nft|names|validator|mining|other  ?limit=1..100 (default 25)  ?offset=N
+        Answers the total for the chosen kind, the count of every kind, and the page; each row carries its kind,
+        its direction for this address (in / out / self) and the parsed action payload when it is small."""
+        bc    = chain_ref[0]
+        kind  = request.args.get("type", "all")
+        if kind not in TX_KINDS:
+            return jsonify({"error": "type must be one of " + ", ".join(TX_KINDS)}), 400
+        limit  = _int_arg("limit", 25, 1, 100)
+        offset = _int_arg("offset", 0, 0, 10**9)
+        rows   = bc._tx_index.get(addr, [])
+        counts = dict.fromkeys(TX_KINDS, 0)
+        picked = []
+        for e in rows:
+            k = tx_kind(e["tx_type"])
+            counts[k] += 1
+            if kind == "all" or k == kind:
+                picked.append(e)
+        counts["all"] = len(rows)
+        page = picked[::-1][offset:offset + limit]
+        out = []
+        for e in page:
+            r = dict(e)
+            r["kind"] = tx_kind(e["tx_type"])
+            r["direction"] = ("self" if e["sender"] == addr and e["recipient"] == addr else
+                              "out" if e["sender"] == addr else "in")
+            r["confirmations"] = bc.height - e["block_idx"] + 1
+            if e["tx_type"] in ACTION_TYPES or e["tx_type"] == "transfer":
+                blk = bc.chain[e["block_idx"]] if 0 <= e["block_idx"] < len(bc.chain) else None
+                tx = next((t for t in blk.transactions if t.tx_hash() == e["tx_hash"]), None) if blk else None
+                if tx is not None and tx.memo:
+                    if tx.memo[:1] == "{" and len(tx.memo) <= 2000:
+                        try:
+                            r["payload"] = json.loads(tx.memo)
+                        except ValueError:
+                            pass
+                    elif e["tx_type"] == "transfer" and len(tx.memo) <= 200:
+                        r["memo"] = tx.memo
+                    elif e["tx_type"] == "nft_transfer":
+                        r["nft_id"] = tx.memo
+            out.append(r)
+        pending = [{"tx_hash": t.tx_hash(), "tx_type": t.tx_type, "kind": tx_kind(t.tx_type), "amount": t.amount,
+                    "fee": t.fee, "sender": t.sender, "recipient": t.recipient, "timestamp": t.timestamp,
+                    "instant_locked": bool(bc.is_ilocked(t)) if hasattr(bc, "is_ilocked") else False}
+                   for t in bc.pending_tx if t.sender == addr or t.recipient == addr][:50]
+        return jsonify({"address": addr, "type": kind, "total": len(picked), "counts": counts,
+                        "limit": limit, "offset": offset, "height": bc.height, "txs": out, "pending": pending})
+
+    @app.route("/address/<addr>/nfts")
+    def address_nfts(addr):
+        """An address' ArtNFTs a page at a time (the explorer's gallery). ?rarity=Mythic|...|Common|locked  ?limit=1..96
+        (default 24)  ?offset=N. Rarest and best-scored first. Answers the count of every rarity and of the locked ones
+        (locked by a validator, they give its boost), and each NFT's pixel grid."""
+        from ..core.poaw import hash_to_grid
+        from ..core.nft import RARITY_ORDER
+        bc     = chain_ref[0]
+        rarity = request.args.get("rarity", "")
+        if rarity and rarity != "locked" and rarity not in RARITY_ORDER:
+            return jsonify({"error": "rarity must be one of " + ", ".join(RARITY_ORDER) + " or locked"}), 400
+        limit  = _int_arg("limit", 24, 1, 96)
+        offset = _int_arg("offset", 0, 0, 10**9)
+        owned  = bc.get_nfts(addr)
+        counts = {r: 0 for r in RARITY_ORDER}
+        locked = 0
+        for n in owned:
+            counts[n.rarity] = counts.get(n.rarity, 0) + 1
+            locked += bool(n.staked_to)
+        rank = {r: i for i, r in enumerate(RARITY_ORDER)}
+        sel = [n for n in owned if (not rarity or (n.staked_to if rarity == "locked" else n.rarity == rarity))]
+        sel.sort(key=lambda n: (-rank.get(n.rarity, -1), -n.art_score, n.nft_id))
+        page = []
+        for n in sel[offset:offset + limit]:
+            d = n.to_dict()
+            try:
+                d["grid"] = hash_to_grid(n.art_hash)
+            except (ValueError, IndexError, TypeError):
+                d["grid"] = None
+            page.append(d)
+        return jsonify({"address": addr, "rarity": rarity or "all", "total": len(sel), "all": len(owned),
+                        "counts": counts, "locked": locked, "limit": limit, "offset": offset, "nfts": page})
+
+    @app.route("/address/<addr>/validator")
+    def address_validator(addr):
+        """What an address does in staking (the explorer's validator section): its validator record, if it runs one
+        (status, weight share, own and delegated stake, locked NFTs, uptime in the current epoch, delegators), the
+        validators it stakes to, its unbonding stake and its unclaimed rewards."""
+        from ..validator.registry import MIN_ACTIVE_BLOCKS
+        bc  = chain_ref[0]
+        reg = bc.registry
+        out = {"address": addr, "height": bc.height, "validator": None,
+               "stakes": [], "unbonding": [], "rewards": bc.get_pending_rewards(addr)}
+        v = reg.get_info(addr)
+        if v:
+            d = v.to_dict()
+            active = reg.get_active(bc.height)
+            tot = sum(x.weight_int() for x in active) or 0
+            ep_no = bc.height // C.EPOCH_BLOCKS
+            ep = reg.epochs.get(ep_no) or {}
+            blocks, att = int(ep.get("heights", 0)), int(ep.get("attested", {}).get(addr, 0))
+            dels = sorted(((s, a) for s, a in reg.staker_balances.get(addr, {}).items() if s != addr and a > 0),
+                          key=lambda x: -x[1])
+            d.update({
+                "is_active": v.is_active(bc.height),
+                "active_from": v.registered_at + MIN_ACTIVE_BLOCKS,
+                "self_stake": reg.self_stake(v), "delegated_stake": reg.external_stake(addr),
+                "weight_pct": round(100 * v.weight_int() / tot, 2) if tot and v.is_active(bc.height) else 0.0,
+                "active_validators": len(active),
+                "locked_nfts": [{"nft_id": i, "rarity": bc.nfts[i].rarity, "boost_pct": bc.nfts[i].boost_pct}
+                                for i in v.nft_ids if i in bc.nfts],
+                "epoch": {"number": ep_no, "first_block": ep_no * C.EPOCH_BLOCKS,
+                          "last_block": ep_no * C.EPOCH_BLOCKS + C.EPOCH_BLOCKS - 1, "blocks": blocks, "attested": att,
+                          "uptime_pct": round(100 * att / blocks, 1) if blocks else None,
+                          "threshold_pct": round(100 * C.UPTIME_THRESHOLD)},
+                "delegators": [{"staker": s, "amount": a} for s, a in dels[:100]], "delegator_count": len(dels),
+            })
+            out["validator"] = d
+        for val, bals in reg.staker_balances.items():
+            a = bals.get(addr, 0)
+            if a > 0 and val != addr:
+                vi = reg.get_info(val)
+                out["stakes"].append({"validator": val, "name": vi.name if vi else "", "amount": a,
+                                      "active": bool(vi and vi.is_active(bc.height))})
+        out["stakes"].sort(key=lambda x: -x["amount"])
+        out["unbonding"] = [u for u in reg.unbonding_queue if u.get("staker") == addr]
+        return jsonify(out)
 
     @app.route("/nfts")
     def nfts():
