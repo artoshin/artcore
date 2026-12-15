@@ -227,9 +227,10 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         # several MB here; the wallet extension and the explorer show only the first hundred or so.
         nft_limit = _int_arg("nft_limit", 0, 0, 10**7)
         nfts = [n.to_dict() for n in (owned[:nft_limit] if nft_limit else owned)]
-        txs  = bc.get_address_txs(addr)
+        refs = bc.address_tx_refs(addr)
         v = bc.registry.get_info(addr)
-        first_tx = txs[0] if txs else None
+        txs  = bc.get_address_txs(addr, last=20)
+        first_tx = bc.tx_ref_entry(refs[0]) if refs else None
         last_tx  = txs[-1] if txs else None
 
         # Where the money is. "balance" above is only the SPENDABLE part:
@@ -263,8 +264,8 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             "next_nonce": bc.next_nonce(addr),         # confirmed + still in the mempool
             "nft_count": len(owned),
             "nfts":    nfts,
-            "tx_count": len(txs),
-            "txs":     txs[-20:],
+            "tx_count": len(refs),
+            "txs":     txs,
             "first_seen": {"block_idx": first_tx["block_idx"], "timestamp": first_tx["timestamp"]} if first_tx else None,
             "last_seen":  {"block_idx": last_tx["block_idx"],  "timestamp": last_tx["timestamp"]}  if last_tx  else None,
             "pending_rewards": bc.get_pending_rewards(addr),
@@ -285,26 +286,31 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             return jsonify({"error": "type must be one of " + ", ".join(TX_KINDS)}), 400
         limit  = _int_arg("limit", 25, 1, 100)
         offset = _int_arg("offset", 0, 0, 10**9)
-        rows   = bc._tx_index.get(addr, [])
+        rows   = bc.address_tx_refs(addr)
         counts = dict.fromkeys(TX_KINDS, 0)
         picked = []
-        for e in rows:
-            k = tx_kind(e["tx_type"])
+        for ref in rows:
+            bt = bc.tx_ref(ref)
+            if bt is None:
+                continue
+            k = tx_kind(bt[1].tx_type)
             counts[k] += 1
             if kind == "all" or k == kind:
-                picked.append(e)
-        counts["all"] = len(rows)
+                picked.append(ref)
+        counts["all"] = sum(v for k, v in counts.items() if k != "all")
         page = picked[::-1][offset:offset + limit]
         out = []
-        for e in page:
+        for ref in page:
+            e = bc.tx_ref_entry(ref)
+            if e is None:
+                continue
             r = dict(e)
             r["kind"] = tx_kind(e["tx_type"])
             r["direction"] = ("self" if e["sender"] == addr and e["recipient"] == addr else
                               "out" if e["sender"] == addr else "in")
             r["confirmations"] = bc.height - e["block_idx"] + 1
             if e["tx_type"] in ACTION_TYPES or e["tx_type"] == "transfer":
-                blk = bc.chain[e["block_idx"]] if 0 <= e["block_idx"] < len(bc.chain) else None
-                tx = next((t for t in blk.transactions if t.tx_hash() == e["tx_hash"]), None) if blk else None
+                tx = bc.tx_ref(ref)[1]
                 if tx is not None and tx.memo:
                     if tx.memo[:1] == "{" and len(tx.memo) <= 2000:
                         try:
@@ -489,15 +495,16 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             bal  = bc.get_balance(q)
             nfts = bc.get_nfts(q)
             nft_limit = _int_arg("nft_limit", 0, 0, 10**7)       # see /address: nft_count still counts all
-            txs  = bc.get_address_txs(q)
-            first_tx = txs[0] if txs else None
+            refs = bc.address_tx_refs(q)
+            txs  = bc.get_address_txs(q, last=20)
+            first_tx = bc.tx_ref_entry(refs[0]) if refs else None
             last_tx  = txs[-1] if txs else None
             return jsonify({"type": "address", "data": {
                 "address": q, "balance": bal,
                 "nfts": [n.to_dict() for n in (nfts[:nft_limit] if nft_limit else nfts)],
                 "nft_count": len(nfts),
-                "tx_count": len(txs),
-                "txs": txs[-20:],
+                "tx_count": len(refs),
+                "txs": txs,
                 "first_seen": {"block_idx": first_tx["block_idx"], "timestamp": first_tx["timestamp"]} if first_tx else None,
                 "last_seen":  {"block_idx": last_tx["block_idx"],  "timestamp": last_tx["timestamp"]}  if last_tx  else None,
             }})

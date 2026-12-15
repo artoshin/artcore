@@ -67,6 +67,9 @@ USER_TYPES        = ("transfer",) + ACTION_TYPES
 LEGACY_SYSTEM_TYPES = ("unstake_release", "staker_reward", "validator_reward",
                        "validator_reg", "governance_proposal", "nft_merge_fee")
 ZERO_ADDR         = "0" * 64
+UNINDEXED_TYPES   = (ATTEST_TYPE, "ilock")    # not in the address / tx-hash indexes (see Blockchain._index_block_txs)
+TX_LOOKUP_RECENT  = 2_000                      # blocks find_tx searches for a full hash the index does not have
+_REF_BITS, _REF_MASK = 20, (1 << 20) - 1       # address index ref = (height << 20) | position in the block
 MAX_ORPHANS       = 256
 
 
@@ -341,31 +344,59 @@ class Blockchain:
                 for tx in b.transactions:
                     if tx.tx_hash() == q:
                         return b, tx
+            # not indexed: attestations and ilocks are left out of the index (see _index_block_txs), and an entry can be
+            # stale for a moment after a reorg. Look through the recent blocks only: a full scan for every unknown hash
+            # would let anyone make the node hash the whole chain with one request.
+            for b in reversed(self.chain[-TX_LOOKUP_RECENT:]):
+                for tx in b.transactions:
+                    if tx.tx_hash() == q:
+                        return b, tx
+            return None
         for b in reversed(self.chain):
             for tx in b.transactions:
                 if tx.tx_hash().startswith(q):
                     return b, tx
         return None
 
-    def get_address_txs(self, address: str) -> list:
-        """O(1) lookup -- uses _tx_index"""
-        return list(self._tx_index.get(address, []))
+    # The address index keeps ONE small int per (address, transaction): (block height << 20) | position in the block.
+    # Everything else is read from the block when a page is shown. A dict per entry (hash, amount, fee, type, time,
+    # sender, recipient) cost ~10x more memory, and the index grows with every block.
+    def address_tx_refs(self, address: str):
+        """The address' transactions as index refs, oldest first (the index's own list: do not change it)."""
+        return self._tx_index.get(address, ())
+
+    def tx_ref(self, ref: int):
+        """(block, tx) of an index ref, or None when the ref no longer points into the chain."""
+        h, pos = ref >> _REF_BITS, ref & _REF_MASK
+        if h >= len(self.chain):
+            return None
+        txs = self.chain[h].transactions
+        return (self.chain[h], txs[pos]) if pos < len(txs) else None
+
+    def tx_ref_entry(self, ref: int) -> Optional[dict]:
+        bt = self.tx_ref(ref)
+        if bt is None:
+            return None
+        b, tx = bt
+        return {"tx_hash": tx.tx_hash(), "block_idx": b.index, "amount": tx.amount, "fee": tx.fee, "tx_type": tx.tx_type,
+                "timestamp": tx.timestamp, "sender": tx.sender, "recipient": tx.recipient}
+
+    def get_address_txs(self, address: str, last: Optional[int] = None) -> list:
+        """The address' transactions as dicts, oldest first; `last`: only the newest `last` of them."""
+        refs = self.address_tx_refs(address)
+        if last is not None:
+            refs = refs[-last:] if last > 0 else ()
+        return [e for e in map(self.tx_ref_entry, refs) if e is not None]
 
     def _index_block_txs(self, block) -> None:
-        """Update the tx index every time a block is confirmed"""
-        for tx in block.transactions:
-            h = tx.tx_hash()
-            self._txh_index[h] = block.index
-            entry = {
-                "tx_hash":   h,
-                "block_idx": block.index,
-                "amount":    tx.amount,
-                "fee":       tx.fee,
-                "tx_type":   tx.tx_type,
-                "timestamp": tx.timestamp,
-                "sender":    tx.sender,
-                "recipient": tx.recipient,
-            }
+        """Update the tx index every time a block is confirmed. Attestations and ilocks are not indexed: every validator
+        signs every block, so they would be most of the index (and of its memory) while no address history shows them;
+        a validator's uptime comes from the registry, and /tx still finds the recent ones (find_tx)."""
+        for pos, tx in enumerate(block.transactions):
+            if tx.tx_type in UNINDEXED_TYPES:
+                continue
+            self._txh_index[tx.tx_hash()] = block.index
+            entry = (block.index << _REF_BITS) | pos
             # every address the transaction touches gets it ONCE: the sender, the recipient, and the receivers named in
             # an action's payload (token/NFT/name transfers, multisends and vaults carry them as "to", the recipient
             # field of those actions is the zero address). A send to oneself used to be listed twice.

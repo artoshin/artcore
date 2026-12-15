@@ -4,6 +4,20 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Node memory (no consensus change):
+
+- **The address index keeps one int per entry and leaves attestations out.** Every validator signs every block, so
+  attestations were 61% of all transactions on testnet 3 and most of the address index; each entry was a dict of eight
+  fields. An entry is now `(height << 20) | position`, and the fields are read from the block when a page is shown.
+  Measured on testnet 3 at block 9,837: the index held 29,354 entries in 10.3 MB; without attestations about 12,000
+  ints remain (under 1 MB). API answers are unchanged, except that validators' `tx_count` no longer counts their
+  attestations.
+- **`/tx/<hash>` no longer scans the whole chain for a hash it does not know.** It looks through the last 2,000 blocks
+  (recent attestations, a moment after a reorg) and stops; before, any unknown hash made the node hash every
+  transaction ever.
+- **`tools/mem_report.py`**: loads a copy of a node's `chain.db` and shows what holds its memory (blocks, indexes,
+  UTXO set, NFTs, assets) and how many KB each block adds.
+
 Payments (no consensus change):
 
 - **Pay to an ArtName in the wallet extension.** Send, token send and NFT send take `name.art`: the wallet shows
