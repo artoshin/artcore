@@ -67,6 +67,13 @@ def test_star_topology_heals_into_a_mesh_and_survives_the_hub_dying():
     hub.down()                                                                      # the hub crashes
     assert _wait(lambda: _addr(hub) not in b.live_listen())
     assert _addr(c) in b.live_listen() and _addr(b) in c.live_listen()              # B <-> C still connected
+    # B and C may have dialled each other both ways: wait until the duplicate link is gone and the one left has finished
+    # its handshake on both ends, or the block below goes down the link that is being closed (a race in the TEST)
+    def one_link():
+        bl = [p for p in list(b.net.peers.values()) if p.connected and getattr(p, "listen_addr", None) == _addr(c)]
+        cl = [p for p in list(c.net.peers.values()) if p.connected and getattr(p, "listen_addr", None) == _addr(b)]
+        return len(bl) == 1 == len(cl) and bl[0].handshaked and cl[0].handshaked
+    assert _wait(one_link), "B and C never settled on one link"
     # blocks keep flowing between the survivors
     blk = mine_instant(b.bc, b.w.address); assert b.bc.submit_block(blk)[0]
     b.net.broadcast("block", {"block": blk.to_dict()})

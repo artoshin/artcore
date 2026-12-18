@@ -4,6 +4,16 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+P2P (no consensus change):
+
+- **A node stopped answering under a flood: a send to a peer blocked while it held the chain lock.** Seen on testnet 3
+  during the stress test of 18 December: node1's log stopped, CPU idle, 169 KB stuck in the send queue of its link to
+  the seed. A REST request that relays an ilock or an attestation (and the miner announcing a block) holds the chain
+  lock and called `sendall()` on the peer's socket, which has no timeout on outbound links; when the peer did not read
+  (it was itself waiting for its chain lock, behind its own send to us), both nodes waited for ever. Now each peer has
+  an outbound queue and a writer thread: sending only queues, so no lock holder waits for the network. A peer that
+  lets more than 64 MB pile up is dropped.
+
 Validators (no consensus change):
 
 - **A validator stopped attesting for good after one contradicted InstantLock promise, and slowed every node it used.**

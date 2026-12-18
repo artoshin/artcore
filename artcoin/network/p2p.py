@@ -24,6 +24,7 @@ MAGIC            = b"ART2"          # 4-byte network magic marker
 MAX_MSG_SIZE     = 4 * 1024 * 1024  # 4 MB
 PING_INTERVAL    = 60               # seconds
 IDLE_LIMIT       = 3 * PING_INTERVAL + 10   # nothing received for this long: the link is dead, drop it
+OUTQ_MAX_BYTES   = 64 * 1024 * 1024  # a peer that lets this much of our outbound data pile up is too slow: drop it
 
 
 def _keepalive(sock) -> None:
@@ -143,6 +144,14 @@ class PeerConnection:
         # The node's MiningGate does not mine while a peer is ahead (network/sync.py).
         self.best_height     = -1
         self.last_recv       = time.time()
+        # Outbound queue, written by this peer's own writer thread (start()). send() only queues, so a thread that holds
+        # the chain lock (a REST request relaying an ilock or an attestation, the miner announcing a block) never waits
+        # for the network. It used to call sendall() itself: on testnet 3 a node stopped answering under a flood when
+        # sendall() to a slow peer blocked while it held the chain lock, and every other request waited behind it.
+        self._outq        = []
+        self._out_bytes   = 0
+        self._out_cv      = threading.Condition()
+        self._writer      = None
         if autostart:
             self.start()
 
@@ -150,17 +159,63 @@ class PeerConnection:
         """Start the reader / ping threads. P2PNetwork registers the peer BEFORE calling this:
         a thread that ran first could handle `version`, drop the link and try to unregister it
         before it was registered, leaving a dead entry in `peers` forever."""
+        self._writer = threading.Thread(target=self._write_loop, daemon=True)
+        self._writer.start()
         threading.Thread(target=self._recv_loop, daemon=True).start()
         threading.Thread(target=self._ping_loop, daemon=True).start()
 
     def send(self, command: str, payload: dict) -> bool:
+        """Queue a message for this peer (never blocks on the network once the peer is started). A peer that does not read
+        and lets more than OUTQ_MAX_BYTES pile up is dropped."""
         try:
-            with self._lock:
-                self.sock.sendall(encode_msg(command, payload))
-            return True
+            data = encode_msg(command, payload)
         except Exception:
+            return False
+        if self._writer is None:                      # not started (tests, the handshake of a peer built by hand)
+            try:
+                with self._lock:
+                    self.sock.sendall(data)
+                return True
+            except Exception:
+                self._disconnect()
+                return False
+        with self._out_cv:
+            if not self.connected:
+                return False
+            if self._out_bytes + len(data) > OUTQ_MAX_BYTES:
+                overflow = True
+            else:
+                overflow = False
+                self._outq.append(data)
+                self._out_bytes += len(data)
+                self._out_cv.notify()
+        if overflow:
             self._disconnect()
             return False
+        return True
+
+    def _write_loop(self):
+        while True:
+            with self._out_cv:
+                while self.connected and not self._outq:
+                    self._out_cv.wait(1.0)
+                if not self.connected:
+                    return
+            with self._lock:                           # take the item only while holding the socket: a closing
+                with self._out_cv:                     # flush (_flush_pending) then waits for it instead of losing it
+                    if not self._outq:
+                        continue
+                    data = self._outq.pop(0)
+                    self._out_bytes -= len(data)
+                try:
+                    self.sock.sendall(data)
+                except Exception:
+                    ok = False
+                else:
+                    ok = True
+            if not ok:
+                self._disconnect()
+                return
 
     def _recv_loop(self):
         while self.connected:
@@ -221,11 +276,29 @@ class PeerConnection:
 
     def _disconnect(self):
         self.connected = False
+        self._flush_pending()
         try: self.sock.shutdown(socket.SHUT_RDWR)
         except Exception: pass
         try: self.sock.close()
         except Exception: pass
         self.on_disconnect(self)
+
+    def _flush_pending(self):
+        """On closing: what was queued just before (a `reject` telling the peer why) still goes out, briefly."""
+        cv, pending = getattr(self, "_out_cv", None), []
+        if cv is not None:
+            with cv:
+                pending, self._outq, self._out_bytes = self._outq, [], 0
+                cv.notify_all()
+        if pending and threading.current_thread() is not getattr(self, "_writer", None) and self._lock.acquire(timeout=2):
+            try:
+                self.sock.settimeout(2)
+                for d in pending:
+                    self.sock.sendall(d)
+            except Exception:
+                pass
+            finally:
+                self._lock.release()
 
     def force_close(self):
         """
@@ -238,6 +311,7 @@ class PeerConnection:
         0 bytes returned.
         """
         self.connected = False
+        self._flush_pending()
         try: self.sock.shutdown(socket.SHUT_RDWR)
         except Exception: pass
         try: self.sock.close()
