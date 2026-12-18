@@ -21,6 +21,7 @@ from .assets import AssetState
 from .poaw import aesthetic_score, meets_difficulty, nft_rarity_q
 from .utxo import UTXOSet
 from .fee_market import FeeMarket
+from .mempool import Mempool
 from .finality import confirm_status, get_confirmation_level
 from .security import (
     validate_timestamp, get_last_n_timestamps, min_next_timestamp,
@@ -94,6 +95,36 @@ def _payload_receivers(memo: str) -> list:
 
 class Blockchain:
     _state_dirty = False   # see _mutates_state
+
+    # the mempool: a list with indexes (core/mempool.py); anything assigned to it becomes one
+    @property
+    def pending_tx(self) -> Mempool:
+        return self.__dict__["_mempool"]
+
+    @pending_tx.setter
+    def pending_tx(self, v) -> None:
+        self.__dict__["_mempool"] = v if isinstance(v, Mempool) else Mempool(v)
+
+    # -- the mempool's minimum fee (node policy, not a consensus rule) ------------------------------------------------
+    # Up to half full, a transaction needs the normal minimum fee. From 60 % it doubles for every further 10 % (2x, 4x,
+    # 8x, 16x) and stops at 32x when full; when the load drains away it falls back at once. A flood of cheap
+    # transactions from many addresses gets dearer as it fills the mempool, while the cap keeps fees from running away.
+    # Blocks are not affected: a block may hold any valid transaction, whatever its fee.
+    MEMPOOL_FEE_FREE_FILL = 0.5
+    MEMPOOL_FEE_STEP      = 0.1
+    MEMPOOL_FEE_MAX_MULT  = 32
+
+    def mempool_fee_multiplier(self, size: Optional[int] = None) -> int:
+        n = len(self.pending_tx) if size is None else size
+        fill = n / max(C.MAX_MEMPOOL_SIZE, 1)
+        if fill < self.MEMPOOL_FEE_FREE_FILL + self.MEMPOOL_FEE_STEP - 1e-9:
+            return 1
+        steps = int((fill - self.MEMPOOL_FEE_FREE_FILL) / self.MEMPOOL_FEE_STEP + 1e-9)
+        return min(1 << steps, self.MEMPOOL_FEE_MAX_MULT)
+
+    def mempool_min_fee(self, tx: Transaction) -> int:
+        """The fee (int artoshi) `tx` needs to enter the mempool right now."""
+        return tx.calc_min_fee() * self.mempool_fee_multiplier()
 
     def __init__(self, testnet: bool = False, prune_blocks: int = C.DEFAULT_PRUNE_BLOCKS,
                 db_path: Optional[str] = None):
@@ -409,7 +440,7 @@ class Blockchain:
 
     # -- mempool chaining ------------------------------------------------------
     def _pending_of(self, sender: str) -> list:
-        return [t for t in self.pending_tx if t.sender == sender and t.tx_type in USER_TYPES]
+        return [t for t in self.pending_tx.of_sender(sender) if t.tx_type in USER_TYPES]
 
     def next_nonce(self, address: str) -> int:
         """Nonce for the address' NEXT transaction: confirmed nonce, plus every
@@ -558,18 +589,30 @@ class Blockchain:
             return False, "Mempool full"
 
         # RBF (replaces in place, so it works in a full mempool too)
-        for i, existing in enumerate(self.pending_tx):
-            if (existing.sender == tx.sender and
-                existing.nonce  == tx.nonce and
-                tx.tx_type in FEE_TYPES):
+        if tx.tx_type in FEE_TYPES:
+            for existing in self.pending_tx.of_sender(tx.sender):
+                if existing.nonce != tx.nonce:
+                    continue
                 if existing.tx_hash() == tx.tx_hash():       # the same transaction sent again (e.g. after a timeout)
                     return False, "Duplicate transaction"
                 if tx.fee >= existing.fee * 1.1:
                     ok, msg = self.validate_tx(tx, _readd)
                     if not ok: return False, msg
+                    i = next(j for j, t in enumerate(self.pending_tx) if t is existing)
                     self.pending_tx[i] = tx
                     return True, f"RBF: {existing.fee:.6f}→{tx.fee:.6f}"
                 return False, f"RBF fee insufficient (min {existing.fee*1.1:.6f})"
+
+        # A busy mempool asks for a higher fee (mempool_fee_multiplier), checked before the costly validation. Not for a
+        # transaction coming back from a block a reorg undid, nor for validator messages (attestations, ilocks).
+        if tx.tx_type in FEE_TYPES and not _readd:
+            mult = self.mempool_fee_multiplier()
+            if mult > 1:
+                need = tx.calc_min_fee() * mult
+                if tx.fee < need:
+                    pct = round(100 * len(self.pending_tx) / max(C.MAX_MEMPOOL_SIZE, 1))
+                    return False, (f"Network busy: fee too low ({tx.fee} artoshi, the mempool is {pct}% full and needs "
+                                   f"at least {need} artoshi, {mult}x the minimum)")
 
         # Full: the new transaction takes the place of the one paying the lowest fee rate, if it pays more; otherwise it
         # is refused with the rate it would need -- decided BEFORE the (costly) validation, so a flood against a full
@@ -587,8 +630,7 @@ class Blockchain:
         ok, msg = self.validate_tx(tx, _readd)
         if not ok: return False, msg
         if tx.tx_type not in FEE_TYPES:             # user transactions: a duplicate was caught by the (sender, nonce) loop
-            h = tx.tx_hash()
-            if any(t.tx_hash() == h for t in self.pending_tx):
+            if self.pending_tx.has_hash(tx.tx_hash()):
                 return False, "Duplicate transaction"
         if victim is not None:
             self.pending_tx = [t for t in self.pending_tx if t is not victim]
@@ -1565,9 +1607,7 @@ class Blockchain:
         ws = self.ilock_weights()
         if address not in ws:
             return []
-        by_sender = defaultdict(list)
-        for t in self.pending_tx:
-            by_sender[t.sender].append(t)
+        by_sender = self.pending_tx.senders()       # indexed (core/mempool.py): no walk of the whole mempool
         out = []
         for snd, txs in by_sender.items():
             txs.sort(key=lambda t: t.nonce)
@@ -1768,7 +1808,8 @@ class Blockchain:
             "total_supply_art":  artoshi_to_str(total_supply),
             "valid":             agg["valid"],
             "testnet":           self.testnet,
-            "fee_recommend":     self.fee_market.recommend(len(self.pending_tx)),
+            "fee_recommend":     self.fee_market.recommend(len(self.pending_tx), max_mempool=C.MAX_MEMPOOL_SIZE,
+                                                       min_mult=self.mempool_fee_multiplier()),
             "checkpoints":       len(self.checkpoints.HARDCODED),
         }
 

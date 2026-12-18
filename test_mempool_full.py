@@ -13,6 +13,7 @@ def tx(sender, nonce, fee, memo=""):
 
 def pool(monkeypatch, size=5, locked=()):
     monkeypatch.setattr(C, "MAX_MEMPOOL_SIZE", size)
+    monkeypatch.setattr(Blockchain, "MEMPOOL_FEE_MAX_MULT", 1)    # eviction alone (the busy fee: test_mempool_busy_fee.py)
     bc = Blockchain.__new__(Blockchain)
     bc.pending_tx = []
     bc.ilock_conflict = lambda t: False

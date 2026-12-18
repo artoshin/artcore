@@ -20,7 +20,7 @@ mining and attestation endpoints, 60 per minute for `/network/map`. A `429` repl
 | `GET /block/<height>` | one block with its transactions and `total_fees` |
 | `GET /tx/<txid>` | a transaction (a prefix of the hash works): `block_idx` and `confirmations` when confirmed, `"status": "pending"` and `instant: {locked, weight_pct, validators}` (InstantLock) in the mempool |
 | `GET /mempool` | mempool statistics and the first 50 waiting transactions |
-| `GET /fee?size=250` | fee rates per byte (`low_priority`, `medium_priority`, `high_priority`) and totals for a transaction of `size` bytes |
+| `GET /fee?size=250` | fee rates per byte (`low_priority`, `medium_priority`, `high_priority`) and totals for a transaction of `size` bytes; `min_multiplier`, `min_fee` and `busy`: what a busy mempool asks right now (never above 32x the minimum; docs/developers/stress-test.md) |
 | `GET /chainlock` | the highest ChainLocked block, lock depth, the validator set's weight |
 | `GET /ilock/<txid>` | InstantLock status of an unmined transaction and the validator signatures this node holds ([31-instant-lock.md](../31-instant-lock.md)) |
 | `GET /search?q=` | finds a block number, block hash, txid (or its prefix, so a token or collection id finds the transaction that created it), address or NFT id |

@@ -4,6 +4,23 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Mempool (node policy, no consensus change):
+
+- **A busy mempool asks for a higher fee.** Up to 59 % full the normal minimum; from 60 % it doubles for every further
+  10 % (2x, 4x, 8x, 16x) and stops at 32x when full. It falls back as soon as the mempool drains. A spam of cheap
+  transactions from many addresses is refused (`Network busy: fee too low (...)`) before it fills the mempool, and one
+  that pays has to pay more the fuller it gets; the cap keeps ordinary fees from running away. Blocks are not affected.
+  `GET /fee` reports `min_multiplier`, `min_fee` and `busy`, and never quotes a tier below what the node asks; the
+  extension (send, tokens, NFTs, staking, dApp requests) pays it. A transaction coming back from a block a reorg undid
+  is not refused for its fee.
+- **The mempool is indexed.** The node looked up every incoming transaction by walking the whole mempool under the
+  chain lock (the duplicate check hashed every pending transaction; RBF, the nonce chain and the InstantLock work list
+  scanned it): with 5,000 pending transactions under a flood, the kind of lock hold that stopped nodes on testnet 3.
+  These lookups are now dictionary reads (`core/mempool.py`).
+- `tools/stress_spam.py`: many addresses flood the mempool while an ordinary payment is made at the quoted fee; checks
+  that the node keeps answering, the fee stays within 32x, the payment gets in, and the mempool drains afterwards
+  (docs/developers/stress-test.md).
+
 Wallets (no consensus change):
 
 - **The web wallet's script did not run at all.** Its send function declared `timestamp` twice, a syntax error that

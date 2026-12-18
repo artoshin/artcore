@@ -79,8 +79,9 @@ The report shows:
 - the time to confirm by fee level (1x, 2-4x, 5x and more)
 - that no block took more lots of the flood token than its `per_block` limit
 
-What to expect on testnet: the mempool holds 500 transactions (mainnet 5,000) and a full mempool refuses new
-transactions even when they pay more, so the flood drains at about 500 transactions per block. The fair mint's
+What to expect on testnet: the mempool holds 500 transactions (mainnet 5,000). From 60 % full the node asks a higher
+fee (below), so the cheapest flood transactions are refused with `Network busy: fee too low (...)` before the mempool
+fills; a full mempool takes a newcomer only in place of a cheaper one. The fair mint's
 `per_block` limit makes mints wait for the next block; they stay in the mempool and are not refused.
 
 ## Options
@@ -98,3 +99,34 @@ transactions even when they pay more, so the flood drains at about 500 transacti
 | `--rate` | 95 | Transactions per minute outside the flood |
 | `--out` | `~/artcoin_fairstress` | Wallets, state and reports |
 | `--wait-activation` | off | Wait for the activation height instead of stopping |
+
+## The busy mempool fee
+
+A node raises the fee it asks for as its mempool fills. This is node policy, not a consensus rule: a block may hold any
+valid transaction, whatever its fee.
+
+| Mempool | Minimum fee |
+|---|---|
+| up to 59 % | the normal minimum |
+| 60 % | 2x |
+| 70 % | 4x |
+| 80 % | 8x |
+| 90 % | 16x |
+| full | 32x (never more; beyond that only the full-mempool rule applies) |
+
+It falls back as soon as the mempool drains. `GET /fee` reports it (`min_multiplier`, `min_fee`, `busy`) and never
+quotes a tier below it, so a wallet that pays the quote gets in. A transaction that comes back to the mempool from a
+block undone by a reorg is not refused for its fee.
+
+## Spam test: `tools/stress_spam.py`
+
+Many addresses flood the mempool with transfers while the funder keeps making an ordinary payment at the quoted fee.
+
+    venv/bin/python tools/stress_spam.py --wallet wallets/miner1.json --plan
+    venv/bin/python tools/stress_spam.py --wallet wallets/miner1.json --count 300 --minutes 10 \
+        --spam-nodes http://localhost:5001,http://149.28.21.138 --yes
+
+`--attacker pay` (default) pays what the node asks, up to `--max-mult`; `--attacker cheap` always pays the minimum (it
+is refused from 60 % full). The report (`report.md`) checks that the node answered every 2-second probe within 10 s,
+that the fee stayed within 32x, that every ordinary payment was accepted and mined, and how many blocks the mempool took
+to drain after the spam; `samples.csv` holds the fill, the multiplier, the answer time and the ChainLock lag every 2 s.

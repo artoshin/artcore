@@ -505,7 +505,7 @@ async function doStake() {
   const memo = canon({ amount: Number(amt), validator: v });
   const b = $('sa-go'); busy(b, true, 'Signing…');
   try {
-    const out = await signAndSend(unstakeFrom ? 'unstake' : 'stake', '0'.repeat(64), 0n, BigInt(calcMinFee(memo)), memo);
+    const out = await signAndSend(unstakeFrom ? 'unstake' : 'stake', '0'.repeat(64), 0n, await netFee(calcMinFee(memo)), memo);
     $('d-title').textContent = (unstakeFrom ? 'Unstaking ₳' : 'Staked ₳') + fmtArt(amt);
     $('d-text').textContent = unstakeFrom ? 'It becomes spendable 10 blocks after the next block.' : 'It counts from the next block; rewards are paid every epoch.';
     $('sa-amt').value = ''; extra = null; hist.length = 0; show('done', false, true); trackTx(out.hash);
@@ -516,7 +516,7 @@ async function doClaim() {
   const b = $('k-claim'); busy(b, true, '…'); err('k-err');
   try {
     const rew = $('k-rew').textContent;
-    const out = await signAndSend('claim', '0'.repeat(64), 0n, BigInt(calcMinFee('')), '');
+    const out = await signAndSend('claim', '0'.repeat(64), 0n, await netFee(calcMinFee('')), '');
     $('d-title').textContent = 'Claimed ' + rew; $('d-text').textContent = 'Rewards are added to your balance with the next block (spendable after they mature).';
     extra = null; hist.length = 0; show('done', false, true); trackTx(out.hash);
   } catch (e) { err('k-err', e.message); }
@@ -542,7 +542,7 @@ async function sendToken() {
   if (u === null || u <= 0n) return err('tk-err', 'Enter an amount (up to ' + t.decimals + ' decimals)');
   if (u > big(t.balance)) return err('tk-err', 'More than your balance');
   const memo = `{"amount":${u.toString()},"asset":${JSON.stringify(t.asset)},"to":${JSON.stringify(to)}}`;   // sorted keys; units may exceed 2^53
-  const fee = BigInt(calcMinFee(memo));
+  const fee = await netFee(calcMinFee(memo));
   if (big(info && info.balance) < fee) return err('tk-err', 'Not enough ART for the network fee (₳' + fmtArt(fee) + ')');
   const b = $('tk-go'); busy(b, true, 'Sending…');
   try {
@@ -596,15 +596,23 @@ async function openSend() {
   err('x-err'); renderRecent();
   $('x-avail').textContent = info ? 'Available: ₳' + fmtArt(info.balance) : '';
   feeTiers = null; showFee();
-  try { const r = await fetch(`${getNodeUrl()}/fee?size=${200 + 64 + 96}`); if (r.ok) { feeTiers = await r.json(); showFee(); } } catch (e) {}
+  // a transfer is ~370 bytes, more with a reference
+  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) { feeTiers = await r.json(); showFee(); } } catch (e) {}
 }
 function feeArtoshi() {
   const k = { low: 'low_priority', med: 'medium_priority', high: 'high_priority' }[feePick];
   const t = feeTiers && feeTiers[k]; return BigInt(t && t.total_fee ? t.total_fee : calcMinFee(''));
 }
+// the minimum fee times what a busy mempool asks right now (/fee: min_multiplier, 1 when it is not busy)
+async function netFee(minFee) {
+  let m = 1;
+  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) m = Math.max(1, Number((await r.json()).min_multiplier) || 1); } catch (e) {}
+  return BigInt(minFee) * BigInt(m);
+}
 function showFee() {
   document.querySelectorAll('#x-fee button').forEach(b => b.classList.toggle('on', b.dataset.f === feePick));
-  $('x-feev').textContent = '₳' + fmtArt(feeArtoshi());
+  $('x-feev').textContent = '₳' + fmtArt(feeArtoshi()) +
+    (feeTiers && feeTiers.busy ? ` · the network is busy: fees are ${feeTiers.min_multiplier}× the usual until it clears` : '');
 }
 let payReq = null;     // a payment request pasted into "To" (artcoin: URI or …/pay link)
 function applyRequest(v) {
@@ -699,7 +707,7 @@ async function sendNftNow() {
   const b = $('n-go'); busy(b, true, 'Sending…');
   try {
     const memo = nftPick.nft_id;
-    const out = await signAndSend('nft_transfer', to, 0n, BigInt(calcMinFee(memo + 'x'.repeat(16))), memo);
+    const out = await signAndSend('nft_transfer', to, 0n, await netFee(calcMinFee(memo + 'x'.repeat(16))), memo);
     $('d-title').textContent = 'NFT sent'; $('d-text').textContent = 'It moves when the next block is mined.';
     hist.length = 0; show('done', false, true); trackTx(out.hash);
   } catch (e) { err('n-err', e.message); }

@@ -77,6 +77,11 @@ const reject = (code = 4001, message = 'The user rejected the request') => answe
 
 /* ---------- checking what the dApp asked for ---------- */
 function isInt(v) { return Number.isSafeInteger(v) && v >= 0; }
+// what a busy mempool asks right now: a multiple of the minimum fee (/fee: min_multiplier; 1 when it is not busy)
+let BUSY = 1;
+async function loadBusy() {
+  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) BUSY = Math.max(1, Number((await r.json()).min_multiplier) || 1); } catch (e) {}
+}
 function checkTx(p) {
   if (!p || typeof p !== 'object') throw new Error('params must be an object');
   const t = p.tx_type || 'transfer';
@@ -88,7 +93,7 @@ function checkTx(p) {
   else if (recipient !== ZERO) throw new Error('Actions are sent to the zero recipient');
   if (t === 'transfer' && amount < 10000) throw new Error('A transfer moves at least 0.0001 ART');
   const min = calcMinFee(memo);
-  const fee = p.fee === undefined || p.fee === null ? min : Number(p.fee);
+  const fee = p.fee === undefined || p.fee === null ? min * BUSY : Number(p.fee);   // a busy network asks for more (/fee)
   if (!isInt(fee) || fee < min) throw new Error('fee below the minimum of ' + min + ' artoshi');
   return { tx_type: t, recipient, amount, memo, fee };
 }
@@ -138,7 +143,7 @@ function showTx(tx) {
   row('Network', expectedChain().network);
   if (tx.memo) { $('q-raw').classList.remove('hidden'); $('q-raw-text').textContent = tx.memo; }
   const warns = [];
-  if (tx.fee > 10 * calcMinFee(tx.memo)) warns.push('The site set a fee more than 10 times the minimum.');
+  if (tx.fee > 10 * calcMinFee(tx.memo) * BUSY) warns.push('The site set a fee more than 10 times what the network asks now.');
   if (d && d.app_fee && d.app_fee.amount > tx.amount / 2)
     warns.push('More than half of what you pay is an app fee to the site, not the action itself.');
   if (tx.tx_type === 'validator_exit') warns.push('Exiting starts the unbonding of your validator stake.');
@@ -165,7 +170,7 @@ async function checkPay(p) {
   if (!isValidAddress(to)) throw new Error('Invalid recipient address');
   if (r.amount < 10000n) throw new Error('A transfer moves at least 0.0001 ART');
   const memo = ArtPay.memo(r);
-  return { r, tx: { tx_type: 'transfer', recipient: to, amount: Number(r.amount), memo, fee: calcMinFee(memo) } };
+  return { r, tx: { tx_type: 'transfer', recipient: to, amount: Number(r.amount), memo, fee: calcMinFee(memo) * BUSY } };
 }
 function showPay(p, host) {
   const r = p.r, tx = p.tx;
@@ -283,11 +288,13 @@ async function start() {
       $('q-msg').textContent = m; $('q-msg').classList.remove('hidden');
       $('q-yes').textContent = 'Sign';
     } else if (REQ.method === 'art_pay') {
+      await loadBusy();
       PAY = await checkPay(REQ.params);
       showPay(PAY, new URL(REQ.origin).host);
       row('From', who);
       $('q-yes').textContent = 'Pay';
     } else if (REQ.method === 'art_sendTransaction') {
+      await loadBusy();
       TX = checkTx(REQ.params);
       showTx(TX);
       row('From', who);

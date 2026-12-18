@@ -14,7 +14,7 @@ count -- no float drift between nodes recommending a fee).
 """
 
 from typing import List, Tuple
-from .constants import FEE_PER_BYTE
+from .constants import FEE_PER_BYTE, MIN_TX_FEE
 
 
 class FeeMarket:
@@ -51,7 +51,7 @@ class FeeMarket:
                 self._fee_rate_history = self._fee_rate_history[-100:]
 
     def recommend(self, mempool_size: int, max_mempool: int = 5000,
-                 tx_size_bytes: int = 250) -> dict:
+                 tx_size_bytes: int = 250, min_mult: int = 1) -> dict:
         """
         mempool.space-style 4-tier fee recommendation, in artoshi/vB:
         - no_priority:     may take several+ blocks to confirm
@@ -64,7 +64,10 @@ class FeeMarket:
         mempool.space's own "0.2 sat/vB / $0.02" card).
         """
         fill_rate = mempool_size / max(max_mempool, 1)
-        min_rate  = max(FEE_PER_BYTE, 1)
+        # min_mult: what a busy mempool asks for right now (Blockchain.mempool_fee_multiplier); no tier quotes less
+        min_mult  = max(int(min_mult), 1)
+        min_rate  = max(FEE_PER_BYTE, 1) * min_mult
+        min_total = max(tx_size_bytes * FEE_PER_BYTE, MIN_TX_FEE) * min_mult
 
         if self._fee_rate_history:
             recent    = self._fee_rate_history[-10:]
@@ -85,8 +88,11 @@ class FeeMarket:
             rate = max(min_rate, base_rate * mult_x10 // 10)
             result[tier] = {
                 "rate":      rate,
-                "total_fee": rate * tx_size_bytes,
+                "total_fee": max(rate * tx_size_bytes, min_total),
             }
+        result["min_multiplier"] = min_mult
+        result["min_fee"]        = min_total
+        result["busy"]           = min_mult > 1
 
         # Backward-compatible flat aliases (some callers still read a
         # single slow/normal/fast total-fee number rather than the tiered

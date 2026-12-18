@@ -566,7 +566,8 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
     def fee_recommend():
         bc   = chain_ref[0]
         size = _int_arg("size", 250, 1, 1_000_000)
-        rec  = bc.fee_market.recommend(len(bc.pending_tx), max_mempool=C.MAX_MEMPOOL_SIZE, tx_size_bytes=size)
+        rec  = bc.fee_market.recommend(len(bc.pending_tx), max_mempool=C.MAX_MEMPOOL_SIZE, tx_size_bytes=size,
+                                        min_mult=bc.mempool_fee_multiplier())
         rec["mempool_size"], rec["mempool_max"] = len(bc.pending_tx), C.MAX_MEMPOOL_SIZE
         return jsonify(rec)
 
