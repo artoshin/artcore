@@ -397,18 +397,8 @@ class Blockchain:
                 continue
             self._txh_index[tx.tx_hash()] = block.index
             entry = (block.index << _REF_BITS) | pos
-            # every address the transaction touches gets it ONCE: the sender, the recipient, and the receivers named in
-            # an action's payload (token/NFT/name transfers, multisends and vaults carry them as "to", the recipient
-            # field of those actions is the zero address). A send to oneself used to be listed twice.
-            touched = []
-            if tx.sender != ZERO_ADDR:
-                touched.append(tx.sender)
-            if tx.recipient not in ("ArtCoin_Genesis", ZERO_ADDR) and tx.recipient not in touched:
-                touched.append(tx.recipient)
-            if tx.memo and tx.tx_type in ACTION_TYPES and tx.memo[:1] == "{":
-                for a in _payload_receivers(tx.memo):
-                    if a not in touched:
-                        touched.append(a)
+            # (a send to oneself used to be listed twice)
+            touched = self._touched_addrs(tx)
             for a in touched:
                 self._tx_index[a].append(entry)
 
@@ -1860,6 +1850,7 @@ class Blockchain:
             bc._index_block_txs(blk)
             bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
         bc._restore_difficulty_state(data)   # now that the chain is loaded (anchor fallback)
+        bc._load_anchors(store, data, snap_height)
 
         bc.store = None
         tail = list(store.iter_blocks(snap_height + 1))
@@ -1875,6 +1866,10 @@ class Blockchain:
         bc.store = store
         if tail:
             store.save_state_snapshot(bc.height, bc._state_snapshot_dict())
+        lowest = bc.height - C.MAX_REORG_DEPTH
+        anchors = bc.__dict__.get("_anchors", [])
+        bc.__dict__["_anchors"] = [a for a in anchors if a[0] <= lowest][-1:] + [a for a in anchors if a[0] > lowest]
+        bc._store_anchors()
 
         return bc
 
@@ -1890,15 +1885,81 @@ class Blockchain:
             return
         h = self.height
         anchors = self.__dict__.setdefault("_anchors", [])
-        if h > 0 and h % self.ANCHOR_STEP == 0 and (not anchors or anchors[-1][0] < h):
+        changed = False
+        if (h > 0 and h % self.ANCHOR_STEP == 0 and (not anchors or anchors[-1][0] < h)
+                and h >= self.__dict__.get("_anchor_from", 0)):
             import json as _json
             anchors.append((h, self.chain[-1].hash, _json.dumps(self._state_snapshot_dict(), separators=(",", ":"))))
+            changed = True
         lowest = h - C.MAX_REORG_DEPTH
         keep = [a for a in anchors if a[0] <= lowest]
-        self.__dict__["_anchors"] = keep[-1:] + [a for a in anchors if a[0] > lowest]
+        trimmed = keep[-1:] + [a for a in anchors if a[0] > lowest]
+        changed = changed or len(trimmed) != len(anchors)
+        self.__dict__["_anchors"] = trimmed
+        if changed:
+            self._store_anchors()
+
+    def _store_anchors(self) -> None:
+        store = getattr(self, "store", None)
+        if store is not None and hasattr(store, "save_anchors"):
+            try:
+                store.save_anchors(self.__dict__.get("_anchors", []))
+            except Exception as e:                      # an anchor is an optimisation: never fail a block over it
+                print(f"  WARNING: could not store the reorg anchors: {e}", flush=True)
+
+    def _load_anchors(self, store, data: Optional[dict] = None, snap_height: Optional[int] = None) -> None:
+        """After a restart: the anchors stored on disk that still belong to our chain. With none (a database written before
+        anchors were stored), the loaded snapshot itself becomes the first one, so a reorg above it is bounded at once."""
+        import json as _json
+        anchors = []
+        try:
+            for h, hsh, txt in store.load_anchors():
+                if 0 < h < len(self.chain) and self.chain[h].hash == hsh:
+                    anchors.append((h, hsh, txt))
+        except Exception:
+            anchors = []
+        if (not anchors and data is not None and snap_height is not None and 0 < snap_height < len(self.chain)
+                and not self.__dict__.get("_no_anchors")):
+            anchors.append((snap_height, self.chain[snap_height].hash, _json.dumps(data, separators=(",", ":"))))
+        self.__dict__["_anchors"] = anchors
+
+    @staticmethod
+    def _touched_addrs(tx) -> list:
+        """Every address a transaction touches ONCE: the sender, the recipient, and the receivers named in an action's
+        payload (token/NFT/name transfers, multisends and vaults carry them as "to", the recipient field of those actions
+        is the zero address)."""
+        touched = []
+        if tx.sender != ZERO_ADDR:
+            touched.append(tx.sender)
+        if tx.recipient not in ("ArtCoin_Genesis", ZERO_ADDR) and tx.recipient not in touched:
+            touched.append(tx.recipient)
+        if tx.memo and tx.tx_type in ACTION_TYPES and tx.memo[:1] == "{":
+            for a in _payload_receivers(tx.memo):
+                if a not in touched:
+                    touched.append(a)
+        return touched
+
+    def _unindex_block_txs(self, block) -> None:
+        """Undo _index_block_txs for a block that left the main chain (refs are appended in block order, so every ref of
+        this block or a later one sits at the END of each address list)."""
+        floor = block.index << _REF_BITS
+        for tx in block.transactions:
+            if tx.tx_type in UNINDEXED_TYPES:
+                continue
+            h = tx.tx_hash()
+            if self._txh_index.get(h) == block.index:
+                del self._txh_index[h]
+            for a in self._touched_addrs(tx):
+                lst = self._tx_index.get(a)
+                if lst is None:
+                    continue
+                while lst and lst[-1] >= floor:
+                    lst.pop()
+                if not lst:
+                    del self._tx_index[a]
 
     @classmethod
-    def _from_snapshot(cls, data: dict, blocks: list, testnet: bool) -> "Blockchain":
+    def _from_snapshot(cls, data: dict, blocks: list, testnet: bool, index: bool = True) -> "Blockchain":
         """A Blockchain whose state is snapshot `data`, taken at the last of `blocks` (genesis .. that height). No store."""
         import json as _json
         data = _json.loads(data) if isinstance(data, str) else data
@@ -1927,16 +1988,28 @@ class Blockchain:
         bc.confirmed_tx_hashes = set()
         bc._tx_index = defaultdict(list)
         bc._txh_index = {}
-        for blk in bc.chain:
-            bc._index_block_txs(blk)
-            bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+        if index:                                   # O(chain length): a reorg passes index=False (see _anchor_shadow)
+            for blk in bc.chain:
+                bc._index_block_txs(blk)
+                bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
         return bc
 
     def _anchor_shadow(self, fork_at: int):
-        """A fresh Blockchain holding the state at the newest anchor below `fork_at` (None = none: replay from genesis)."""
+        """A fresh Blockchain holding the state at the newest anchor below `fork_at` (None = none: replay from genesis).
+        Its address index is left EMPTY (rebuilding it walked every block of the chain, under the node lock, on every
+        reorg): _adopt_chain keeps our own index and only corrects the blocks that changed. Its confirmed-hash set is ours
+        minus the blocks above the anchor, which the replay adds back."""
+        from collections import deque
         for h, hsh, data in reversed(self.__dict__.get("_anchors", [])):
             if h < fork_at and h < len(self.chain) and self.chain[h].hash == hsh:
-                return self._from_snapshot(data, self.chain[:h + 1], self.testnet)
+                shadow = self._from_snapshot(data, self.chain[:h + 1], self.testnet, index=False)
+                above = {tx.tx_hash() for blk in self.chain[h + 1:] for tx in blk.transactions}
+                shadow.confirmed_tx_hashes = {x for x in self.confirmed_tx_hashes if x not in above}
+                order = self.__dict__.get("_confirmed_order")
+                shadow.__dict__["_confirmed_order"] = deque(
+                    x for x in (order if order is not None else self.confirmed_tx_hashes) if x not in above)
+                shadow.__dict__["_partial_index"] = True
+                return shadow
         return None
 
     @classmethod
@@ -1944,6 +2017,7 @@ class Blockchain:
         """Recompute the whole state from the stored blocks (every consensus rule is applied again), discard the old
         snapshot and write a fresh one. Used when the snapshot is damaged, edited, or --verify-db was asked for."""
         bc = cls(testnet=testnet)
+        bc.__dict__["_anchor_from"] = store.tip_height() - C.MAX_REORG_DEPTH - cls.ANCHOR_STEP
         for blk in store.iter_blocks(1):
             ok, msg = bc.submit_block(blk, _trusted_replay=True)
             if not ok:
@@ -1952,6 +2026,7 @@ class Blockchain:
                 break
         bc.store = store
         store.save_state_snapshot(bc.height, bc._state_snapshot_dict())
+        bc._store_anchors()
         return bc
 
     def flush_state(self):
@@ -2331,6 +2406,11 @@ class Blockchain:
         start = shadow.height + 1 if shadow is not None else 1
         if shadow is None:
             shadow = Blockchain(testnet=self.testnet, prune_blocks=0)
+        if self.__dict__.get("_no_anchors"):
+            shadow.__dict__["_no_anchors"] = True
+        # only the anchors a later reorg can still use: a replay from genesis used to serialise the whole state every
+        # ANCHOR_STEP blocks of the entire chain
+        shadow.__dict__["_anchor_from"] = len(candidate) - 1 - C.MAX_REORG_DEPTH - self.ANCHOR_STEP
         self.__dict__["last_replay"] = len(candidate) - start
         for i, blk in enumerate(candidate):
             if i < start:
@@ -2350,8 +2430,18 @@ class Blockchain:
                 return False, f"Candidate block #{i} invalid: {msg}"
         old_tail = list(self.chain[fork_at:])          # blocks leaving the main chain
         old_anchors = [a for a in self.__dict__.get("_anchors", []) if a[0] < fork_at]
+        partial = shadow.__dict__.get("_partial_index")
+        own_index, own_txh = self._tx_index, self._txh_index
         self._take_state(shadow)
+        if partial:
+            # the shadow indexed only what it replayed: keep our index, take out the blocks that left, add the new ones
+            self._tx_index, self._txh_index = own_index, own_txh
+            for blk in reversed(old_tail):
+                self._unindex_block_txs(blk)
+            for blk in self.chain[fork_at:]:
+                self._index_block_txs(blk)
         self.__dict__["_anchors"] = old_anchors + [a for a in shadow.__dict__.get("_anchors", []) if a[0] >= fork_at]
+        self._store_anchors()
         ws = self.lock_weights()                               # a lock the adopted branch carries (Rust `adopt_chain`)
         lk = self._locked_in(self.chain[fork_at:], ws, self.locked_height) if ws else None
         if lk is not None:

@@ -121,6 +121,12 @@ class ChainStore:
                     key   TEXT PRIMARY KEY,
                     value TEXT
                 );
+                CREATE TABLE IF NOT EXISTS anchors (
+                    height INTEGER PRIMARY KEY,
+                    hash   TEXT NOT NULL,
+                    data   TEXT NOT NULL,
+                    mac    TEXT NOT NULL
+                );
             """)
 
     # -- Block store (append-only) -----------------------------------------
@@ -263,6 +269,33 @@ class ChainStore:
         if not m_row or not hmac.compare_digest(self._mac(int(h_row[0]), row[0]), m_row[0]):
             raise SnapshotCorrupt("chainstate snapshot is not authenticated (missing, edited, damaged or foreign)")
         return int(h_row[0]), json.loads(row[0])
+
+    # -- Reorg anchors (state copies a reorganisation starts from) ---------
+
+    @_locked
+    def save_anchors(self, anchors) -> None:
+        """Make the stored anchors exactly `anchors` [(height, block hash, state json)]: rows not in it are deleted, new ones
+        written. Kept on disk so a node that was just restarted still has them: without them its first reorg replayed the
+        whole chain from genesis under the node lock (testnet, block 34,99x: the node stopped answering for minutes)."""
+        want = {int(h): (hsh, data) for h, hsh, data in anchors}
+        have = {int(h): hsh for h, hsh in self.conn.execute("SELECT height, hash FROM anchors")}
+        with self.conn:
+            for h, hsh in have.items():
+                if h not in want or want[h][0] != hsh:
+                    self.conn.execute("DELETE FROM anchors WHERE height = ?", (h,))
+            for h, (hsh, data) in want.items():
+                if have.get(h) != hsh:
+                    self.conn.execute("INSERT OR REPLACE INTO anchors (height, hash, data, mac) VALUES (?, ?, ?, ?)",
+                                      (h, hsh, data, self._mac(h, hsh + "|" + data)))
+
+    @_locked
+    def load_anchors(self) -> list:
+        """The stored anchors whose MAC checks out, lowest first (an edited or foreign one is skipped, never trusted)."""
+        out = []
+        for h, hsh, data, mac in self.conn.execute("SELECT height, hash, data, mac FROM anchors ORDER BY height"):
+            if hmac.compare_digest(self._mac(int(h), hsh + "|" + data), mac):
+                out.append((int(h), hsh, data))
+        return out
 
     @_locked
     def close(self):

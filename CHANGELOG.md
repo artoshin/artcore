@@ -4,6 +4,18 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Node (no consensus change):
+
+- **A node stopped answering for minutes after a restart: its first reorg replayed the whole chain from genesis.** Seen
+  on testnet 3 during the stress test of 18 December, at block 34,99x: node1 (restarted 20 minutes earlier) lost a
+  one-block race to the seed and spent minutes at 90% CPU under the chain lock. A reorg starts from the newest reorg
+  anchor (a state copy taken every 72 blocks) below the fork, but anchors lived only in memory, so for 72 blocks after
+  every restart (12 hours on mainnet) there was none and the reorg re-validated every block since genesis. Anchors are
+  now stored in the chain database (authenticated like the chainstate snapshot) and read back at start; a database
+  without them uses its loaded snapshot as the first anchor. A reorg also no longer rebuilds the address index from
+  every block of the chain: it keeps the node's own index and corrects only the blocks that left or joined the main
+  chain. A replay from genesis (`--verify-db`, a damaged snapshot) no longer serialises the state every 72 blocks.
+
 P2P (no consensus change):
 
 - **A node stopped answering under a flood: a send to a peer blocked while it held the chain lock.** Seen on testnet 3

@@ -59,3 +59,87 @@ def test_anchors_stay_within_the_finality_window():
     hs = [h for h, _, _ in a.__dict__["_anchors"]]
     assert hs and hs == sorted(hs) and all(h % Blockchain.ANCHOR_STEP == 0 for h in hs)
     assert len([h for h in hs if h <= a.height - C.MAX_REORG_DEPTH]) <= 1
+
+
+def _index_of(bc):
+    return ({a: list(v) for a, v in bc._tx_index.items() if v}, dict(bc._txh_index))
+
+
+def test_after_an_anchor_reorg_the_address_index_equals_a_full_rebuild():
+    RegtestConfig.apply()
+    C.COINBASE_MATURITY = 1
+    a, b = Blockchain(testnet=True), Blockchain(testnet=True)
+    ma, mb, u, v = Wallet("idx-a"), Wallet("idx-b"), Wallet("idx-u"), Wallet("idx-v")
+    for i in range(160):
+        txs = [ma.create_tx(a, u.address, 1.0, fee=0.001)] if i > 3 and i % 5 == 0 else []
+        relay(a, b, _mine(a, ma.address, txs))
+    _mine(a, ma.address, [ma.create_tx(a, v.address, 2.0, fee=0.001)])     # A's own block, with a payment in it
+    branch = [_mine(b, mb.address, [ma.create_tx(b, u.address, 3.0, fee=0.001)] if k == 1 else []) for k in range(3)]
+    res = [relay(b, a, blk) for blk in branch]
+    assert res[-1][0], res
+    assert a.__dict__["last_replay"] < Blockchain.ANCHOR_STEP + 5
+    fresh = Blockchain(testnet=True)
+    for blk in a.chain[1:]:
+        ok, msg = fresh.submit_block(blk)
+        assert ok, msg
+    assert _index_of(a) == _index_of(fresh)
+    assert a.confirmed_tx_hashes == fresh.confirmed_tx_hashes
+
+
+def test_a_restarted_node_keeps_its_anchors_and_does_not_replay_from_genesis(tmp_path):
+    RegtestConfig.apply()
+    C.COINBASE_MATURITY = 1
+    db = str(tmp_path / "chain.db")
+    a, b = Blockchain(testnet=True, db_path=db), Blockchain(testnet=True)
+    ma, mb = Wallet("rs-a"), Wallet("rs-b")
+    for _ in range(170):
+        relay(a, b, _mine(a, ma.address))
+    stored = [h for h, _, _ in a.__dict__["_anchors"]]
+    assert stored
+    a.flush_state()
+    a.store.close()
+    a2 = Blockchain.open_db(db, testnet=True)
+    assert [h for h, _, _ in a2.__dict__["_anchors"]] == stored            # read back from disk
+    _mine(a2, ma.address)
+    branch = [_mine(b, mb.address) for _ in range(3)]
+    res = [relay(b, a2, blk) for blk in branch]
+    assert res[-1][0], res
+    assert a2.__dict__["last_replay"] < Blockchain.ANCHOR_STEP + 5
+    assert state_hash(a2) == state_hash(b)
+
+
+def test_a_database_without_stored_anchors_starts_from_its_snapshot(tmp_path):
+    RegtestConfig.apply()
+    C.COINBASE_MATURITY = 1
+    db = str(tmp_path / "chain.db")
+    a, b = Blockchain(testnet=True, db_path=db), Blockchain(testnet=True)
+    ma, mb = Wallet("old-a"), Wallet("old-b")
+    for _ in range(40):
+        relay(a, b, _mine(a, ma.address))
+    a.flush_state()
+    a.store.save_anchors([])                                                # as written before anchors were stored
+    a.store.close()
+    a2 = Blockchain.open_db(db, testnet=True)
+    assert [h for h, _, _ in a2.__dict__["_anchors"]] == [40]
+    _mine(a2, ma.address)
+    _mine(a2, ma.address)
+    branch = [_mine(b, mb.address) for _ in range(4)]
+    res = [relay(b, a2, blk) for blk in branch]
+    assert res[-1][0], res
+    assert a2.__dict__["last_replay"] <= 4
+    assert state_hash(a2) == state_hash(b)
+
+
+def test_an_edited_stored_anchor_is_not_trusted(tmp_path):
+    RegtestConfig.apply()
+    C.COINBASE_MATURITY = 1
+    db = str(tmp_path / "chain.db")
+    a = Blockchain(testnet=True, db_path=db)
+    ma = Wallet("ed-a")
+    for _ in range(80):
+        _mine(a, ma.address)
+    a.flush_state()
+    with a.store.conn:
+        a.store.conn.execute("UPDATE anchors SET data = replace(data, '\"reward_pool\":', '\"reward_pool\": ')")
+    assert a.store.load_anchors() == []
+    a.store.close()
