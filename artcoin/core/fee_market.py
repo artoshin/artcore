@@ -14,7 +14,7 @@ count -- no float drift between nodes recommending a fee).
 """
 
 from typing import List, Tuple
-from .constants import FEE_PER_BYTE, MIN_TX_FEE
+from .constants import FEE_PER_BYTE, MIN_TX_FEE, MAX_BLOCK_BYTES
 
 
 class FeeMarket:
@@ -44,11 +44,12 @@ class FeeMarket:
         each tx's own .fee and .size_bytes().
         """
         rates = [fee // size for fee, size in fee_size_pairs if size > 0]
-        if rates:
-            median_rate = sorted(rates)[len(rates)//2]
-            self._fee_rate_history.append(int(median_rate))
-            if len(self._fee_rate_history) > 100:
-                self._fee_rate_history = self._fee_rate_history[-100:]
+        # a block without user transactions counts as the minimum rate: the history used to keep the rates of the last
+        # busy blocks for ever when nobody else paid, so an empty network went on quoting 10x the minimum
+        median_rate = sorted(rates)[len(rates)//2] if rates else max(FEE_PER_BYTE, 1)
+        self._fee_rate_history.append(int(median_rate))
+        if len(self._fee_rate_history) > 100:
+            self._fee_rate_history = self._fee_rate_history[-100:]
 
     def recommend(self, mempool_size: int, max_mempool: int = 5000,
                  tx_size_bytes: int = 250, min_mult: int = 1) -> dict:
@@ -69,7 +70,12 @@ class FeeMarket:
         min_rate  = max(FEE_PER_BYTE, 1) * min_mult
         min_total = max(tx_size_bytes * FEE_PER_BYTE, MIN_TX_FEE) * min_mult
 
-        if self._fee_rate_history:
+        # Room in the next block for everything waiting (and this transaction): no competition, so every tier is the
+        # minimum and "high" twice that, whatever earlier blocks paid (mempool.space shows the same when it is empty)
+        quiet = (mempool_size + 1) * tx_size_bytes <= MAX_BLOCK_BYTES // 2 and min_mult == 1
+        if quiet:
+            base_rate = min_rate
+        elif self._fee_rate_history:
             recent    = self._fee_rate_history[-10:]
             base_rate = sum(recent) // len(recent)
         else:
@@ -86,6 +92,8 @@ class FeeMarket:
         }
         for tier, mult_x10 in self.TIER_MULTIPLIERS_X10.items():
             rate = max(min_rate, base_rate * mult_x10 // 10)
+            if quiet:
+                rate = min_rate * (2 if tier == "high_priority" else 1)
             result[tier] = {
                 "rate":      rate,
                 "total_fee": max(rate * tx_size_bytes, min_total),

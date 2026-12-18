@@ -137,3 +137,25 @@ def test_adding_to_a_full_mempool_does_not_hash_every_pending_transaction(monkey
     for i in range(50):
         assert bc._add_transaction(tx(f"new{i}", 1, 5000))[0]
     assert calls["n"] < 50 * 5                         # a few per transaction, not 3,000
+
+
+def test_an_empty_network_quotes_the_minimum_whatever_busy_blocks_paid_before():
+    """Testnet, 18 December: mempool 0 %, yet "medium" quoted 122 artoshi/vB (12x the minimum) from the stress tests'
+    blocks, and blocks without user transactions never moved that history."""
+    fm = FeeMarket()
+    for _ in range(10):
+        fm.update([(120 * 400, 400)] * 50)            # busy blocks paying 120 artoshi/vB
+    rec = fm.recommend(0, max_mempool=5_000, tx_size_bytes=440)
+    assert rec["low_priority"]["rate"] == rec["medium_priority"]["rate"] == C.FEE_PER_BYTE
+    assert rec["high_priority"]["rate"] == 2 * C.FEE_PER_BYTE
+    for _ in range(10):
+        fm.update([])                                  # ten blocks with nobody paying
+    assert fm._fee_rate_history[-10:] == [C.FEE_PER_BYTE] * 10
+
+
+def test_a_congested_mempool_still_uses_what_blocks_paid():
+    fm = FeeMarket()
+    for _ in range(10):
+        fm.update([(120 * 400, 400)] * 50)
+    rec = fm.recommend(4_000, max_mempool=5_000, tx_size_bytes=440)     # more than half a block waiting
+    assert rec["medium_priority"]["rate"] > 10 * C.FEE_PER_BYTE

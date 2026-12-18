@@ -13,6 +13,10 @@ Mempool (node policy, no consensus change):
   `GET /fee` reports `min_multiplier`, `min_fee` and `busy`, and never quotes a tier below what the node asks; the
   extension (send, tokens, NFTs, staking, dApp requests) pays it. A transaction coming back from a block a reorg undid
   is not refused for its fee.
+- **An empty network quotes the minimum fee.** `/fee` averaged what the last ten blocks with user transactions paid,
+  and a block without any never moved that average: after the stress tests an empty testnet went on quoting "medium"
+  at 122 artoshi/vB, 12x the minimum. A block without user transactions now counts as the minimum rate, and while
+  everything waiting fits in half a block every tier is the minimum ("high" twice that).
 - **The mempool is indexed.** The node looked up every incoming transaction by walking the whole mempool under the
   chain lock (the duplicate check hashed every pending transaction; RBF, the nonce chain and the InstantLock work list
   scanned it): with 5,000 pending transactions under a flood, the kind of lock hold that stopped nodes on testnet 3.
