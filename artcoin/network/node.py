@@ -48,6 +48,23 @@ def _is_local_admin_request() -> bool:
     return _admin_origin_ok()
 
 
+def _is_local_process_request() -> bool:
+    """True for a request from a program on this machine talking to the node directly (its validator, miner, monitoring):
+    the socket peer is loopback, no reverse proxy forwarded it, and no browser sent it (no Origin header). Such requests
+    are not rate limited: the seed's own validator was refused (429) by its own node and stopped attesting in time."""
+    orig = request.environ.get("werkzeug.proxy_fix.orig") or {}
+    peer = orig.get("REMOTE_ADDR") or request.environ.get("REMOTE_ADDR") or ""
+    try:
+        ip = ipaddress.ip_address(peer)
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if not ip.is_loopback:
+            return False
+    except ValueError:
+        return False
+    return not any(request.headers.get(h) for h in _FORWARD_HEADERS) and not request.headers.get("Origin")
+
+
 def _host_only(value: str) -> str:
     """hostname of a Host header value or of an Origin URL (port and brackets removed)."""
     value = (value or "").strip().lower()
@@ -377,6 +394,8 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         default_limits=[os.environ.get("ARTCOIN_READ_RATE", "200 per minute")],
         storage_uri="memory://",
     )
+    if os.environ.get("ARTCOIN_LIMIT_LOCAL") != "1":
+        limiter.request_filter(_is_local_process_request)
     install_chain_lock(app, chain_ref)      # after the limiter: rejected requests never wait for the lock
 
     def broadcast(ep, data):

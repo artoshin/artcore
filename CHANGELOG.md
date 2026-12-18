@@ -15,6 +15,13 @@ Validators (no consensus change):
   height, and at most `MAX_REORG_DEPTH` blocks below the attested block, so a validator attests again once the block is
   deeper. The stand-alone validator caches the blocks it read and walks back by previous hash: one request per new block.
   A failed request is reported as such, no longer as a contradiction.
+- **What stopped the seed's validator at #25,027 was its own node's rate limit, not a conflict.** Block #25,027 holds
+  only its coinbase. The validator re-read every block since its oldest promise each round; at #25,027 that passed
+  the node's per-address read limit (200 a minute), the node answered 429, and the old check treated an unanswered
+  request as "cannot check: do not sign" and printed it as a contradiction. From then on every round failed the same
+  way. Now a node does not rate-limit programs on its own machine: a loopback request that no reverse proxy forwarded
+  and no browser sent (no `Origin`) is exempt. Visitors through nginx/Caddy and web pages are limited as before;
+  `ARTCOIN_LIMIT_LOCAL=1` turns the exemption off.
 
 Node memory (no consensus change):
 
