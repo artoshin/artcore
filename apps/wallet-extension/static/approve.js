@@ -54,7 +54,8 @@ async function loadSession() {
   if (!r || r.until < Date.now() || !getWalletRec(r.address)) return null;
   return r;
 }
-async function saveSession() { await chrome.storage.session.set({ s: { ...S, until: Date.now() + LOCK_MS } }); }
+const LOCK_MIN = () => (Number(localStorage.getItem('aw_lock_min')) || 15) * 60 * 1000;   // the popup's setting
+async function saveSession() { await chrome.storage.session.set({ s: { ...S, until: Date.now() + LOCK_MIN() } }); }
 function selectedAddress() {
   const idx = getIndex(), last = localStorage.getItem('aw_popup_last');
   return idx.includes(last) ? last : idx[0] || null;
@@ -205,7 +206,8 @@ async function unlockIfNeeded() {
   const addr = selectedAddress(), rec = addr && getWalletRec(addr);
   if (!rec) throw new Error('No wallet');
   const sec = parseSecret(await decryptSecret($('q-pass').value, rec));
-  S = { address: addr, label: rec.label, privHex: sec.priv, pubHex: rec.publicKeyHex };
+  const prev = (await chrome.storage.session.get('s')).s;                 // keep the other unlocked wallets (popup.js)
+  S = { address: addr, label: rec.label, privHex: sec.priv, pubHex: rec.publicKeyHex, keys: { ...((prev && prev.keys) || {}), [addr]: sec.priv } };
   await saveSession();
   return true;
 }

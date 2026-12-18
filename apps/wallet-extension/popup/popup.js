@@ -2,11 +2,23 @@
    web wallet unchanged, so both share one storage format and wallets made in either appear in the other. */
 'use strict';
 const EXPLORER = 'https://artcoinexplorer.vercel.app';
-const LOCK_MS = 15 * 60 * 1000;                       // auto-lock after 15 minutes without use
+const lockMs = () => (Number(localStorage.getItem('aw_lock_min')) || 15) * 60 * 1000;   // auto-lock after N minutes without use
 const hasChrome = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.session;
+const IS_WEB = !hasChrome && /^https?:/.test(location.protocol);
+/* The unlocked session. In the extension: chrome.storage.session (memory only, survives closing the popup). On the web page:
+   sessionStorage (this tab only, gone when the tab closes), so a reload does not lock the wallet. */
+const Sess = hasChrome ? {
+  get: async (k) => (await chrome.storage.session.get(k))[k],
+  set: async (k, v) => chrome.storage.session.set({ [k]: v }),
+  del: async (k) => chrome.storage.session.remove(k),
+} : {
+  get: async (k) => { try { return JSON.parse(sessionStorage.getItem('aw_sess_' + k)); } catch (e) { return null; } },
+  set: async (k, v) => { try { sessionStorage.setItem('aw_sess_' + k, JSON.stringify(v)); } catch (e) {} },
+  del: async (k) => { try { sessionStorage.removeItem('aw_sess_' + k); } catch (e) {} },
+};
 if (!localStorage.getItem('aw_network')) localStorage.setItem('aw_network', 'testnet');   // testnet phase
 
-let S = null;            // unlocked session {address, label, privHex, pubHex}
+let S = null;            // unlocked session {address, label, privHex, pubHex, keys: {address: privHex of every unlocked wallet}}
 let info = null;         // last /address reply
 let feeTiers = null, feePick = 'med', pending = null, nftPick = null, unlockAddr = null;
 let extra = null;        // last assets / staking / prices for the current address
@@ -14,13 +26,16 @@ let stakeTo = null, unstakeFrom = null, tokenPick = null;
 const hist = [];
 
 /* ---------- screens ---------- */
-function show(id, push = true) {
+function show(id, push = true, keepTrack = false) {
+  if (id === 'done' && !keepTrack) { trackHash = null; $('d-track').classList.add('hidden'); $('d-exp').classList.add('hidden'); }
   const cur = document.querySelector('.scr.on');
   if (push && cur && cur.id !== 's-' + id) hist.push(cur.id.slice(2));
   document.querySelectorAll('.scr').forEach(e => e.classList.toggle('on', e.id === 's-' + id));
   $('menu').classList.add('hidden');
-  const f = document.querySelector('#s-' + id + ' input:not([type=checkbox])'); if (f) setTimeout(() => f.focus(), 30);
-  ({ home: renderHome, send: openSend, receive: openReceive, accounts: renderAccounts, settings: openSettings,
+  const f = document.querySelector('#s-' + id + ' :is(input:not([type=checkbox]),textarea):not(:disabled)');   // the first field, whichever comes first
+  if (f && !(f.closest('.hidden'))) setTimeout(() => { if (!document.activeElement || document.activeElement === document.body) f.focus(); }, 30);
+  if (id !== 'home') stopPoll();
+  ({ create: () => prepPw('c'), import: () => prepPw('i'), home: renderHome, send: openSend, receive: openReceive, accounts: renderAccounts, settings: openSettings,
      stake: openStake, vpick: openPick, stakeamt: openStakeAmt, token: openToken, wmanage: openManage, privacy: openPrivacy, request: openRequest })[id]?.();
   if (id !== 'privacy') hideSecret();
 }
@@ -31,8 +46,8 @@ const short = a => a ? a.slice(0, 8) + '…' + a.slice(-6) : '';
 const err = (id, m) => { $(id).textContent = m || ''; };
 function busy(btn, on, label) { btn.disabled = on; if (on) { btn.dataset.l = btn.textContent; btn.textContent = label || '…'; } else if (btn.dataset.l) btn.textContent = btn.dataset.l; }
 
-/* ---------- session (kept in memory-only chrome.storage.session, so closing the popup does not lock) ---------- */
-async function saveSession() { if (hasChrome) { await chrome.storage.session.set({ s: { ...S, until: Date.now() + LOCK_MS } }); await syncDappState(S.address); } }
+/* ---------- session: one unlock opens every wallet that shares the password ---------- */
+async function saveSession() { if (!S) return; await Sess.set('s', { ...S, until: Date.now() + lockMs() }); await syncDappState(S.address); }
 /* what connected websites may read (background.js / content.js): the selected address and the network, never a key */
 async function syncDappState(address) {
   if (!hasChrome || !chrome.storage.local) return;
@@ -41,12 +56,34 @@ async function syncDappState(address) {
   if (JSON.stringify(cur) !== JSON.stringify(next)) await chrome.storage.local.set({ aw_state: next });
 }
 async function loadSession() {
-  if (!hasChrome) return null;
-  const r = (await chrome.storage.session.get('s')).s;
-  if (!r || r.until < Date.now() || !getWalletRec(r.address)) { await chrome.storage.session.remove('s'); return null; }
-  return r;
+  const r = await Sess.get('s');
+  if (!r || r.until < Date.now() || !getWalletRec(r.address)) { await Sess.del('s'); return null; }
+  const keys = {};
+  for (const [a, k] of Object.entries(r.keys || {})) if (getWalletRec(a) && /^[0-9a-f]{64}$/.test(k)) keys[a] = k;
+  keys[r.address] = r.privHex;
+  return { ...r, keys };
 }
-async function lock() { S = null; info = null; if (hasChrome) await chrome.storage.session.remove('s'); start(); }
+async function lock() { S = null; info = null; extra = null; stopPoll(); closeSheets(); await Sess.del('s'); start(); }
+const usable = (rec) => rec && /^[0-9a-f]{192}$/.test(rec.publicKeyHex || '');
+// make `addr` the open wallet; its key must already be in the session
+async function useWallet(addr) {
+  const rec = getWalletRec(addr), keys = (S && S.keys) || {};
+  if (!rec || !keys[addr]) return false;
+  if (!S || S.address !== addr) { info = null; extra = null; actRows = null; nftRows = null; }
+  S = { address: addr, label: rec.label, privHex: keys[addr], pubHex: rec.publicKeyHex, keys };
+  localStorage.setItem('aw_popup_last', addr);
+  await saveSession();
+  return true;
+}
+// after an unlock: the same password opens the other wallets too (one by one in the background; each takes ~0.3 s)
+async function unlockOthers(pw) {
+  for (const a of getIndex()) {
+    if (!S || S.keys[a]) continue;
+    const rec = getWalletRec(a); if (!usable(rec)) continue;
+    try { const sec = parseSecret(await decryptSecret(pw, rec)); if (S) { S.keys[a] = sec.priv; await saveSession(); } } catch (e) { /* another password */ }
+  }
+  if (!$('sheet').classList.contains('hidden')) renderSheet();
+}
 
 async function start() {
   const s = await loadSession();
@@ -61,26 +98,41 @@ async function start() {
 function askUnlock(addr) {
   unlockAddr = addr; const rec = getWalletRec(addr);
   $('u-who').textContent = (rec && rec.label ? rec.label + ' · ' : '') + short(addr);
-  $('u-pass').value = ''; err('u-err'); hist.length = 0; show('unlock', false);
+  $('u-note').classList.toggle('hidden', !S); $('u-cancel').classList.toggle('hidden', !S); $('u-switch').classList.toggle('hidden', !!S);
+  $('u-pass').value = ''; err('u-err'); show('unlock', !!S);
 }
 async function doUnlock() {
   const b = $('u-go'); busy(b, true, 'Unlocking…');
   try {
-    const rec = getWalletRec(unlockAddr);
-    if (!/^[0-9a-f]{192}$/.test(rec.publicKeyHex || '') || !isValidAddress(unlockAddr)) {
+    const rec = getWalletRec(unlockAddr), pw = $('u-pass').value;
+    if (!usable(rec) || !isValidAddress(unlockAddr)) {
       busy(b, false); return err('u-err', 'This wallet uses an earlier ArtCoin address format: import it again from its seed phrase');
     }
-    const sec = parseSecret(await decryptSecret($('u-pass').value, rec));
-    if ((rec.iter || KDF_ITER_LEGACY) < KDF_ITER) { try { saveWalletRec({ ...rec, ...(await encryptSecret($('u-pass').value, packSecret(sec.priv, sec.seed))) }); } catch (_) {} }
-    S = { address: unlockAddr, label: rec.label, privHex: sec.priv, pubHex: rec.publicKeyHex };
-    localStorage.setItem('aw_popup_last', unlockAddr);
-    await saveSession(); hist.length = 0; show('home', false);
+    const sec = parseSecret(await decryptSecret(pw, rec));
+    if ((rec.iter || KDF_ITER_LEGACY) < KDF_ITER) { try { saveWalletRec({ ...rec, ...(await encryptSecret(pw, packSecret(sec.priv, sec.seed))) }); } catch (_) {} }
+    const keys = (S && S.keys) || {}; keys[unlockAddr] = sec.priv;
+    S = { ...(S || {}), keys };
+    await useWallet(unlockAddr);
+    $('u-pass').value = ''; hist.length = 0; show('home', false);
+    unlockOthers(pw);
   } catch (e) { err('u-err', 'Wrong password'); }
   busy(b, false);
 }
 
 /* ---------- create / import ---------- */
-function checkPw(p1, p2, id) {
+// while a wallet is open, a new one takes the same password (checked against the open wallet), so switching needs none
+function prepPw(pre) {
+  const same = !!S;
+  $(pre + '-p1l').textContent = same ? 'Your wallet password' : 'New password';
+  $(pre + '-p1').placeholder = same ? 'The password you unlock with' : 'At least 8 characters';
+  $(pre + '-p1').autocomplete = same ? 'current-password' : 'new-password';
+  $(pre + '-p2w').classList.toggle('hidden', same); $(pre + '-same').classList.toggle('hidden', !same);
+}
+async function checkPw(p1, p2, id) {
+  if (S) {
+    try { await decryptSecret(p1, getWalletRec(S.address)); return true; }
+    catch (e) { err(id, 'This is not the password of your open wallet'); return false; }
+  }
   if (p1.length < 8) { err(id, 'The password needs at least 8 characters'); return false; }
   if (p1 !== p2) { err(id, 'The passwords do not match'); return false; }
   return true;
@@ -88,12 +140,12 @@ function checkPw(p1, p2, id) {
 let newWallet = null;
 async function doCreate() {
   const p1 = $('c-p1').value, p2 = $('c-p2').value; err('c-err');
-  if (!checkPw(p1, p2, 'c-err')) return;
   const b = $('c-go'); busy(b, true, 'Creating…');
+  if (!(await checkPw(p1, p2, 'c-err'))) return busy(b, false);
   const ent = randomHex(16), seed = entropyToMnemonic(ent), priv = privFromEntropy(ent), pub = pubKeyFromPriv(priv) + rescueCommitment(ent, 0), address = deriveAddress(pub);
   const label = $('c-name').value.trim() || 'Account ' + (getIndex().length + 1);
   saveWalletRec({ address, label, publicKeyHex: pub, backedUp: false, ...(await encryptSecret(p1, packSecret(priv, seed))) });
-  newWallet = { address, label, privHex: priv, pubHex: pub };
+  newWallet = { address, priv };
   $('seedWords').innerHTML = seed.split(' ').map(w => `<li>${esc(w)}</li>`).join('');
   $('seedOk').checked = false; $('seedDone').disabled = true;
   ['c-name', 'c-p1', 'c-p2'].forEach(i => $(i).value = '');
@@ -102,8 +154,8 @@ async function doCreate() {
 async function seedDone() {
   const rec = getWalletRec(newWallet.address); if (rec) { rec.backedUp = true; saveWalletRec(rec); }
   $('seedWords').innerHTML = '';
-  S = newWallet; newWallet = null; localStorage.setItem('aw_popup_last', S.address);
-  await saveSession(); hist.length = 0; show('home', false);
+  const keys = (S && S.keys) || {}; keys[newWallet.address] = newWallet.priv; S = { ...(S || {}), keys };
+  await useWallet(newWallet.address); newWallet = null; hist.length = 0; show('home', false);
 }
 async function doImport() {
   const raw = $('i-secret').value.trim().toLowerCase().replace(/\s+/g, ' '), p1 = $('i-p1').value, p2 = $('i-p2').value; err('i-err');
@@ -118,69 +170,182 @@ async function doImport() {
     }
     else { seed = raw; const ent = mnemonicToEntropy(seed); priv = privFromEntropy(ent); rescue = rescueCommitment(ent, 0); }
   } catch (e) { return err('i-err', e.message); }
-  if (!checkPw(p1, p2, 'i-err')) return;
   const b = $('i-go'); busy(b, true, 'Importing…');
+  if (!(await checkPw(p1, p2, 'i-err'))) return busy(b, false);
   const pub = pubKeyFromPriv(priv) + rescue, address = deriveAddress(pub);
   const label = $('i-name').value.trim() || (getWalletRec(address) || {}).label || 'Account ' + (getIndex().length + 1);
   saveWalletRec({ address, label, publicKeyHex: pub, backedUp: true, ...(await encryptSecret(p1, packSecret(priv, seed))) });
   ['i-secret', 'i-name', 'i-p1', 'i-p2'].forEach(i => $(i).value = '');
-  S = { address, label, privHex: priv, pubHex: pub }; localStorage.setItem('aw_popup_last', address);
-  busy(b, false); await saveSession(); hist.length = 0; show('home', false);
+  const keys = (S && S.keys) || {}; keys[address] = priv; S = { ...(S || {}), keys };
+  busy(b, false); await useWallet(address); hist.length = 0; show('home', false);
 }
 
 /* ---------- home ---------- */
 function avatar(addr) { const h = parseInt(sha256Utf8(addr).slice(0, 6), 16); return `linear-gradient(135deg,hsl(${h % 360} 70% 55%),hsl(${(h >> 8) % 360} 70% 45%))`; }
+let actRows = null, actPend = [], actLimit = 25, actMore = false, nftRows = null, nftTotal = 0, chainTip = 0, lockedTip = 0;
 function renderHome() {
   if (!S) return start();
   $('h-name').textContent = S.label || 'Account';
+  $('h-short').textContent = short(S.address);
   $('h-ava').style.background = avatar(S.address);
-  $('h-addr').textContent = short(S.address);
+  $('h-addr').textContent = short(S.address) + '  ⧉';
   $('h-net').querySelector('span').textContent = currentNetwork() === 'mainnet' ? 'Mainnet' : 'Testnet';
-  if (!info || info.address !== S.address) { $('h-bal').innerHTML = '—'; $('h-sub').textContent = ''; $('t-ast').innerHTML = '<div class="empty">Loading…</div>'; $('t-act').innerHTML = ''; $('t-nft').innerHTML = ''; extra = null; }
-  refresh();
+  if (!info || info.address !== S.address) {
+    $('h-bal').innerHTML = '—'; $('h-sub').textContent = ''; $('h-nftn').textContent = ''; $('h-pend').textContent = '';
+    $('t-ast').innerHTML = $('t-act').innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+    $('t-ast').dataset.h = $('t-act').dataset.h = '';
+    $('t-nft').innerHTML = ''; $('nft-more').classList.add('hidden'); actLimit = 25;
+  } else { renderAssets(); renderActivity(); }
+  refresh(true);
+  startPoll();
 }
-async function refresh() {
-  if (!S) return;
+/* Refreshing: a tiny /chainlock call every few seconds; the address itself is reloaded only when a block arrives, while one
+   of its transactions is still pending, or once a minute. The old page reloaded everything every 15 s and redrew it all. */
+let pollT = null, lastFull = 0, busyRefresh = false;
+function startPoll() { stopPoll(); pollT = setInterval(poll, 4000); }
+function stopPoll() { clearInterval(pollT); pollT = null; }
+async function poll() {
+  if (!S || document.hidden || !$('s-home').classList.contains('on')) return;
+  try {
+    const c = await getJson('/chainlock');
+    const moved = c.tip !== chainTip; chainTip = c.tip; lockedTip = c.locked_height || 0;
+    if (moved || actPend.length || Date.now() - lastFull > 60000) refresh(false);
+    $('h-net').className = 'net ok';
+  } catch (e) { $('h-net').className = 'net bad'; }
+}
+async function refresh(full) {
+  if (!S || busyRefresh) return;
+  busyRefresh = true;
   const addr = S.address;
   try {
-    const r = await fetch(`${getNodeUrl()}/address/${addr}?nft_limit=120`);   // nft_count still counts all
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json(); if (!S || S.address !== addr) return;
-    info = { ...d, address: addr };
+    const [d, t] = await Promise.all([getJson(`/address/${addr}?nft_limit=1`), getJson(`/address/${addr}/txs?limit=${actLimit}`).catch(() => null)]);
+    if (!S || S.address !== addr) return;
+    info = { ...d, address: addr }; lastFull = Date.now();
+    if (t) { actRows = t.txs || []; actPend = t.pending || []; actMore = (t.total || 0) > actRows.length; if (t.height) chainTip = t.height; }
     $('h-net').className = 'net ok';
-    renderActivity(d.txs || []); renderNfts(d.nfts || [], d.nft_count);
-    if (extra && extra.address === addr) renderAssets();
-    loadExtra(addr);
+    if (nftRows === null || d.nft_count !== nftTotal) loadNfts(true);
+    renderActivity();
+    renderAssets();
+    if (full || !extra || extra.address !== addr || Date.now() - (extra.at || 0) > 120000) loadExtra(addr);
   } catch (e) {
     $('h-net').className = 'net bad';
-    if (!info) { $('h-bal').innerHTML = '—'; $('t-act').innerHTML = `<div class="empty">Cannot reach the node<br><span class="small">${esc(getNodeUrl())}</span></div>`; }
-  }
+    if (!info) { $('h-bal').innerHTML = '—'; $('t-ast').innerHTML = $('t-act').innerHTML = `<div class="empty">Cannot reach the node<br><span class="small">${esc(getNodeUrl())}</span></div>`; }
+  } finally { busyRefresh = false; }
 }
 const TL = { token_transfer: 'Token transfer', token_multisend: 'Token transfer', art_multisend: 'Multi-send', transfer: 'Transfer', coinbase: 'Mining reward', nft_transfer: 'NFT transfer', validator_reg: 'Validator registration', stake: 'Stake', unstake: 'Unstake', unstake_release: 'Unstake returned', staker_reward: 'Staking reward', validator_reward: 'Validator reward', claim: 'Claim rewards' };
-function renderActivity(txs) {
-  const l = txs.slice().reverse().slice(0, 50);
-  if (!l.length) { $('t-act').innerHTML = '<div class="empty">No transactions yet</div>'; return; }
-  $('t-act').innerHTML = l.map(t => {
-    const out = t.sender === S.address && t.recipient !== S.address;
-    const peer = out ? t.recipient : t.sender, sys = /reward|coinbase|release/.test(t.tx_type);
-    const amt = t.tx_type === 'nft_transfer' ? 'NFT' : (out ? '−' : '+') + '₳' + fmtArt(t.amount);
-    const when = t.timestamp ? new Date(t.timestamp * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    const sub = [sys ? '' : (out ? 'To ' : 'From ') + short(peer), when].filter(Boolean).join(' · ');
-    return `<div class="row"><div class="ic">${out ? '↑' : '↓'}</div><div class="mid"><div>${esc(TL[t.tx_type] || t.tx_type)}</div><div>${esc(sub)}</div></div><div class="val${out ? '' : ' in'}">${esc(amt)}</div></div>`;
-  }).join('');
+const pretty = (t) => TL[t] || String(t || '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+// a token's symbol and decimals, from the tokens this address holds (others show their raw units)
+function tokMeta(asset) { const t = extra && extra.tokens.find(x => x.asset === asset); return t ? { sym: t.symbol, dec: t.decimals } : null; }
+/* one line of the activity list: what happened, in words */
+function describe(t) {
+  const me = S.address, dir = t.direction || (t.sender === me ? (t.recipient === me ? 'self' : 'out') : 'in');
+  const p = t.payload || {}, tt = t.tx_type;
+  let title = pretty(tt), val = '', cls = dir === 'in' ? 'in' : 'out', peer = '';
+  if (tt === 'coinbase' || /reward|release/.test(tt)) { cls = 'sys'; val = '+₳' + fmtArt(t.amount); }
+  else if (tt === 'transfer') { title = dir === 'in' ? 'Received' : dir === 'self' ? 'To yourself' : 'Sent'; peer = dir === 'in' ? t.sender : t.recipient; val = (dir === 'in' ? '+' : '−') + '₳' + fmtArt(t.amount); }
+  else if (tt === 'nft_transfer') { title = dir === 'in' ? 'NFT received' : 'NFT sent'; peer = dir === 'in' ? t.sender : t.recipient; val = 'NFT'; }
+  else if ((tt === 'token_transfer') && p.asset) {
+    const m = tokMeta(p.asset), inn = p.to === me && t.sender !== me; cls = inn ? 'in' : 'out';
+    title = inn ? 'Token received' : 'Token sent'; peer = inn ? t.sender : p.to;
+    val = (inn ? '+' : '−') + (m ? fmtUnits(p.amount, m.dec) + ' ' + m.sym : String(p.amount) + ' units');
+  }
+  else if (tt === 'stake' || tt === 'unstake') { val = p.amount ? '₳' + fmtArt(p.amount) : ''; peer = p.validator || ''; cls = 'sys'; }
+  else if (t.sender === me && t.amount) val = '−₳' + fmtArt(t.amount);
+  return { title, val, cls, peer, dir };
 }
-function renderNfts(nfts, count) {
-  const total = count !== undefined ? count : nfts.length;
-  $('h-nftn').textContent = total ? total : '';
-  if (!nfts.length) { $('t-nft').innerHTML = '<div class="empty" style="grid-column:1/-1">No NFTs yet</div>'; return; }
-  const box = $('t-nft'); box.innerHTML = '';
-  nfts.slice(0, 120).forEach(n => {
-    const t = document.createElement('div'); t.className = 't';
-    const c = document.createElement('canvas'); drawGrid(c, hashToGrid(n.art_hash || n.nft_id), n.rarity);
-    t.appendChild(c); t.appendChild(document.createTextNode(n.rarity || ''));
+function dayLabel(ts) {
+  const d = new Date(ts * 1000), n = new Date(), y = new Date(Date.now() - 864e5);
+  if (d.toDateString() === n.toDateString()) return 'Today';
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: d.getFullYear() === n.getFullYear() ? undefined : 'numeric' });
+}
+let txIndex = [];
+function txRow(t, i, pending) {
+  const x = describe(t), when = t.timestamp ? new Date(t.timestamp * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
+  const chip = pending ? (t.instant_locked ? '<span class="chip inst">⚡ Instant</span>' : '<span class="chip pend">Pending</span>') : '';
+  const sub = [x.peer ? (x.dir === 'in' ? 'From ' : 'To ') + (contactName(x.peer) || short(x.peer)) : '', when].filter(Boolean).join(' · ');
+  const ic = x.cls === 'in' ? '↓' : x.cls === 'sys' ? '◆' : '↑';
+  return `<div class="row click${pending ? ' pending' : ''}" data-tx="${i}"><div class="ic ${x.cls}">${ic}</div><div class="mid"><div>${esc(x.title)}${chip}</div><div>${esc(sub)}</div></div><div class="val${x.cls === 'in' ? ' in' : ''}">${esc(x.val)}</div></div>`;
+}
+function renderActivity() {
+  if (!S || actRows === null) return;
+  txIndex = [...actPend.map(t => ({ ...t, _p: 1 })), ...actRows];
+  $('h-pend').textContent = actPend.length ? actPend.length : '';
+  $('h-pend').className = actPend.length ? 'pend' : '';
+  if (!txIndex.length) { $('t-act').innerHTML = '<div class="empty">No transactions yet</div>'; return; }
+  let html = '', lastDay = '';
+  if (actPend.length) html += '<div class="daysep">Pending</div>' + actPend.map((t, i) => txRow(t, i, true)).join('');
+  actRows.forEach((t, j) => {
+    const dl = t.timestamp ? dayLabel(t.timestamp) : '';
+    if (dl !== lastDay) { html += `<div class="daysep">${esc(dl)}</div>`; lastDay = dl; }
+    html += txRow(t, actPend.length + j, false);
+  });
+  if (actMore) html += '<button class="morebtn" id="act-more">Show more</button>';
+  const box = $('t-act');
+  if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }     // redraw only when something changed
+}
+async function moreActivity() { actLimit = Math.min(actLimit + 25, 100); const b = $('act-more'); if (b) busy(b, true, 'Loading…'); await refresh(false); }
+/* one transaction */
+let txPick = null;
+async function openTx(t) {
+  txPick = t; show('tx');
+  const x = describe(t);
+  $('tx-title').textContent = x.title; $('tx-amt').textContent = x.val || '—';
+  const rows = [];
+  const add = (k, v, cp) => rows.push(`<div><span>${esc(k)}</span><b${cp ? ` class="mono cp" data-copy="${esc(cp)}"` : ''}>${esc(v)}</b></div>`);
+  add('Type', pretty(t.tx_type));
+  if (t.sender && t.sender !== '0'.repeat(64)) add('From', t.sender === S.address ? 'This wallet' : (contactName(t.sender) ? contactName(t.sender) + ' · ' : '') + short(t.sender), t.sender);
+  const to = (t.payload && t.payload.to) || t.recipient;
+  if (to && /^ART1/.test(to)) add('To', to === S.address ? 'This wallet' : (contactName(to) ? contactName(to) + ' · ' : '') + short(to), to);
+  if (t.payload && t.payload.validator) add('Validator', short(t.payload.validator), t.payload.validator);
+  if (t.fee) add('Network fee', '₳' + fmtArt(t.fee));
+  if (t.timestamp) add('Time', new Date(t.timestamp * 1000).toLocaleString());
+  if (t.memo) add('Reference', t.memo);
+  if (t.nft_id) add('NFT', short(t.nft_id), t.nft_id);
+  if (t.block_idx !== undefined) add('Block', '#' + t.block_idx);
+  add('Hash', short(t.tx_hash), t.tx_hash);
+  $('tx-rows').innerHTML = rows.join('');
+  setTxStat(t);
+  if (t._p) {               // pending: follow it while the screen is open
+    const h = t.tx_hash, tick = async () => {
+      if (!txPick || txPick.tx_hash !== h || !$('s-tx').classList.contains('on')) return;
+      try { const d = await getJson('/tx/' + h); if (d.status !== 'pending') { txPick = { ...t, ...d, _p: 0 }; setTxStat(txPick); return; } txPick.instant_locked = !!(d.instant && d.instant.locked); setTxStat(txPick); } catch (e) {}
+      setTimeout(tick, 2000);
+    };
+    setTimeout(tick, 1500);
+  }
+}
+function setTxStat(t) {
+  const e = $('tx-stat');
+  if (t._p) { e.className = 'txstat ' + (t.instant_locked ? 'inst' : 'wait'); e.textContent = t.instant_locked ? '⚡ Instant-locked: safe to rely on, waiting for its block' : 'Pending: waiting for a block'; return; }
+  const fin = lockedTip && t.block_idx <= lockedTip;
+  const conf = t.confirmations || (chainTip && t.block_idx !== undefined ? chainTip - t.block_idx + 1 : 0);
+  e.className = 'txstat ok'; e.textContent = (fin ? '✓ Final (ChainLocked)' : '✓ Confirmed') + (conf ? ' · ' + conf + ' confirmation' + (conf === 1 ? '' : 's') : '');
+}
+/* NFTs: a page at a time */
+async function loadNfts(reset) {
+  if (!S) return;
+  const addr = S.address, off = reset ? 0 : (nftRows || []).length;
+  try {
+    const d = await getJson(`/address/${addr}/nfts?limit=48&offset=${off}`);
+    if (!S || S.address !== addr) return;
+    nftRows = reset ? d.nfts : [...(nftRows || []), ...d.nfts]; nftTotal = d.all;
+    renderNfts(reset);
+  } catch (e) { /* keep what is shown */ }
+}
+function renderNfts(reset) {
+  $('h-nftn').textContent = nftTotal ? nftTotal : '';
+  const box = $('t-nft');
+  if (!nftRows || !nftRows.length) { box.innerHTML = '<div class="empty" style="grid-column:1/-1">No NFTs yet</div>'; $('nft-more').classList.add('hidden'); return; }
+  if (reset) box.innerHTML = '';
+  for (let i = box.children.length; i < nftRows.length; i++) {
+    const n = nftRows[i], t = document.createElement('div'); t.className = 't';
+    const c = document.createElement('canvas'); drawGrid(c, n.grid || hashToGrid(n.art_hash || n.nft_id), n.rarity);
+    t.appendChild(c); t.appendChild(document.createTextNode(n.rarity + (n.staked_to ? ' · locked' : '')));
     t.onclick = () => { nftPick = n; show('nft'); openNft(); };
     box.appendChild(t);
-  });
+  }
+  $('nft-more').classList.toggle('hidden', nftRows.length >= nftTotal);
 }
 
 /* ---------- assets: ART first, then the native tokens this address holds ---------- */
@@ -204,7 +369,7 @@ async function loadExtra(addr) {
   if (!S || S.address !== addr) return;
   const spot = {};
   for (const p of (pools && pools.pools) || []) if (big(p.token) > 0n) spot[p.asset] = (big(p.art) * 10n ** BigInt(p.decimals)) / big(p.token);  // artoshi per whole token
-  extra = { address: addr, tokens: (assets && assets.tokens) || [], lp: (assets && assets.lp_shares) || [], spot, staker, vals: (vals && vals.validators) || [], price };
+  extra = { at: Date.now(), address: addr, tokens: (assets && assets.tokens) || [], lp: (assets && assets.lp_shares) || [], spot, staker, vals: (vals && vals.validators) || [], price };
   renderAssets();
   if ($('s-stake').classList.contains('on')) renderStake();
 }
@@ -256,7 +421,8 @@ function renderAssetsList(utxo, claim, locked, toks, usd) {
     return `<div class="row click" data-tok="${i}"><div class="tic" style="background:hsl(${h} 55% 45%)">${esc(t.symbol.slice(0, 3))}</div><div class="mid"><div>${esc(t.name)}</div><div>${esc(t.symbol)} · ${esc(short(t.asset))}</div></div>
       <div class="val"><div>${esc(fmtUnits(t.balance, t.decimals))} ${esc(t.symbol)}</div><div>${v === null ? 'no market' : esc(money(v))}</div></div></div>`;
   }).join('');
-  $('t-ast').innerHTML = art + (toks.length ? `<div class="secthead">Tokens · ${toks.length}</div>` + rows : (extra ? '<div class="empty small">No other tokens yet</div>' : ''));
+  const html = art + (toks.length ? `<div class="secthead">Tokens · ${toks.length}</div>` + rows : (extra ? '<div class="empty small">No other tokens yet</div>' : ''));
+  if ($('t-ast').dataset.h !== html) { $('t-ast').innerHTML = html; $('t-ast').dataset.h = html; }
 }
 
 /* ---------- staking ---------- */
@@ -339,10 +505,10 @@ async function doStake() {
   const memo = canon({ amount: Number(amt), validator: v });
   const b = $('sa-go'); busy(b, true, 'Signing…');
   try {
-    await signAndSend(unstakeFrom ? 'unstake' : 'stake', '0'.repeat(64), 0n, BigInt(calcMinFee(memo)), memo);
+    const out = await signAndSend(unstakeFrom ? 'unstake' : 'stake', '0'.repeat(64), 0n, BigInt(calcMinFee(memo)), memo);
     $('d-title').textContent = (unstakeFrom ? 'Unstaking ₳' : 'Staked ₳') + fmtArt(amt);
     $('d-text').textContent = unstakeFrom ? 'It becomes spendable 10 blocks after the next block.' : 'It counts from the next block; rewards are paid every epoch.';
-    $('sa-amt').value = ''; info = null; extra = null; hist.length = 0; show('done', false); setTimeout(refresh, 4000);
+    $('sa-amt').value = ''; extra = null; hist.length = 0; show('done', false, true); trackTx(out.hash);
   } catch (e) { err('sa-err', e.message); }
   busy(b, false); await saveSession();
 }
@@ -350,9 +516,9 @@ async function doClaim() {
   const b = $('k-claim'); busy(b, true, '…'); err('k-err');
   try {
     const rew = $('k-rew').textContent;
-    await signAndSend('claim', '0'.repeat(64), 0n, BigInt(calcMinFee('')), '');
+    const out = await signAndSend('claim', '0'.repeat(64), 0n, BigInt(calcMinFee('')), '');
     $('d-title').textContent = 'Claimed ' + rew; $('d-text').textContent = 'Rewards are added to your balance with the next block (spendable after they mature).';
-    info = null; extra = null; hist.length = 0; show('done', false); setTimeout(refresh, 4000);
+    extra = null; hist.length = 0; show('done', false, true); trackTx(out.hash);
   } catch (e) { err('k-err', e.message); }
   busy(b, false); await saveSession();
 }
@@ -380,9 +546,9 @@ async function sendToken() {
   if (big(info && info.balance) < fee) return err('tk-err', 'Not enough ART for the network fee (₳' + fmtArt(fee) + ')');
   const b = $('tk-go'); busy(b, true, 'Sending…');
   try {
-    await signAndSend('token_transfer', '0'.repeat(64), 0n, fee, memo);
+    const out = await signAndSend('token_transfer', '0'.repeat(64), 0n, fee, memo);
     $('d-title').textContent = 'Sent ' + fmtUnits(u, t.decimals) + ' ' + t.symbol; $('d-text').textContent = 'It moves when the next block is mined.';
-    info = null; extra = null; hist.length = 0; show('done', false); setTimeout(refresh, 4000);
+    extra = null; hist.length = 0; show('done', false, true); trackTx(out.hash);
   } catch (e) { err('tk-err', e.message); }
   busy(b, false); await saveSession();
 }
@@ -427,7 +593,7 @@ async function finalTo(inp) {
 
 /* ---------- send ART ---------- */
 async function openSend() {
-  err('x-err');
+  err('x-err'); renderRecent();
   $('x-avail').textContent = info ? 'Available: ₳' + fmtArt(info.balance) : '';
   feeTiers = null; showFee();
   try { const r = await fetch(`${getNodeUrl()}/fee?size=${200 + 64 + 96}`); if (r.ok) { feeTiers = await r.json(); showFee(); } } catch (e) {}
@@ -481,6 +647,11 @@ async function reviewSend() {
   const rowIf = (id, v) => { $(id + 'row').classList.toggle('hidden', !v); $(id).textContent = v || ''; };
   rowIf('r-name', name); rowIf('r-for', req ? [req.label, req.message].filter(Boolean).join(' · ') : '');
   rowIf('r-inv', memo); rowIf('r-exp', req && req.exp ? new Date(req.exp * 1000).toLocaleString() : '');
+  const known = knownAddrs(), look = known.find(k => k !== to && lookAlike(k, to));
+  const w = $('r-warn'); w.classList.add('hidden'); w.classList.remove('danger');
+  if (look) { w.innerHTML = '<b>Check this address carefully.</b> It starts and ends like ' + esc(contactName(look) || short(look)) + ' (' + esc(short(look)) + ') but it is a different address. Scammers send tiny amounts from look-alike addresses so that you copy the wrong one from your history.'; w.classList.add('danger'); w.classList.remove('hidden'); }
+  else if (!known.includes(to) && !name) { w.textContent = 'You have not sent to this address before. Check the whole address with the recipient.'; w.classList.remove('hidden'); }
+  $('r-new').classList.toggle('hidden', !!contactName(to) || getIndex().includes(to)); $('r-cname').value = '';
   err('r-err'); show('review');
 }
 async function signAndSend(txType, recipient, amount, fee, memo) {
@@ -496,18 +667,21 @@ async function signAndSend(txType, recipient, amount, fee, memo) {
   const res = await fetch(`${getNodeUrl()}/tx/receive`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const out = await res.json();
   if (!out.ok) throw new Error(out.error || out.msg || 'The node refused the transaction');
-  return out;
+  return { ...out, hash: sg.hash || txHash(f) };
 }
 async function confirmSend() {
   const b = $('r-go'); busy(b, true, 'Sending…'); err('r-err');
   try {
     if (pending.req && ArtPay.expired(pending.req)) throw new Error('This payment request has expired');
     if (pending.name) { const r = await resolveTo(pending.name); if (r.address !== pending.to) throw new Error(pending.name + ' changed owner. Nothing was sent.'); }
-    await signAndSend('transfer', pending.to, pending.amt, pending.fee, pending.memo || '');
+    const out = await signAndSend('transfer', pending.to, pending.amt, pending.fee, pending.memo || '');
+    const cn = $('r-cname').value.trim(); if (cn) saveContact(pending.to, cn);
+    addRecent(pending.to, pending.name);
     $('d-title').textContent = 'Sent ₳' + fmtArt(pending.amt);
-    $('d-text').textContent = 'It is confirmed when the next block is mined.';
-    $('x-to').value = ''; $('x-amt').value = ''; $('x-amt').disabled = false; $('x-req').classList.add('hidden'); $('x-toh').textContent = ''; payReq = null; pending = null; info = null;
-    hist.length = 0; show('done', false); setTimeout(refresh, 4000);
+    $('d-text').textContent = 'To ' + (pending.name || contactName(pending.to) || short(pending.to));
+    trackTx(out.hash);
+    $('x-to').value = ''; $('x-amt').value = ''; $('x-amt').disabled = false; $('x-req').classList.add('hidden'); $('x-toh').textContent = ''; payReq = null; pending = null;
+    hist.length = 0; show('done', false, true);
   } catch (e) { err('r-err', e.message); }
   busy(b, false); await saveSession();
 }
@@ -525,9 +699,9 @@ async function sendNftNow() {
   const b = $('n-go'); busy(b, true, 'Sending…');
   try {
     const memo = nftPick.nft_id;
-    await signAndSend('nft_transfer', to, 0n, BigInt(calcMinFee(memo + 'x'.repeat(16))), memo);
+    const out = await signAndSend('nft_transfer', to, 0n, BigInt(calcMinFee(memo + 'x'.repeat(16))), memo);
     $('d-title').textContent = 'NFT sent'; $('d-text').textContent = 'It moves when the next block is mined.';
-    info = null; hist.length = 0; show('done', false); setTimeout(refresh, 4000);
+    hist.length = 0; show('done', false, true); trackTx(out.hash);
   } catch (e) { err('n-err', e.message); }
   busy(b, false);
 }
@@ -603,6 +777,87 @@ function copyText(t, m) { navigator.clipboard.writeText(t); toastMsg(m); }
 
 function copyAddr() { navigator.clipboard.writeText(S.address); toastMsg('Address copied'); }
 
+/* ---------- address book and recent recipients (this browser only) ---------- */
+const jget = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
+const contacts = () => jget('aw_contacts', {});
+const contactName = (a) => (a && contacts()[a]) || '';
+function saveContact(a, n) { const c = contacts(); if (n) c[a] = n.slice(0, 40); else delete c[a]; localStorage.setItem('aw_contacts', JSON.stringify(c)); }
+const recents = () => jget('aw_recent', []).filter(r => r && isValidAddress(r.address));
+function addRecent(a, name) { localStorage.setItem('aw_recent', JSON.stringify([{ address: a, name: name || '', at: Date.now() }, ...recents().filter(r => r.address !== a)].slice(0, 8))); }
+// addresses this browser knows: contacts, recent recipients and its own wallets
+const knownAddrs = () => [...new Set([...Object.keys(contacts()), ...recents().map(r => r.address), ...getIndex()])];
+// same first 6 and last 4 characters after "ART1", but another address: the shape of an address-poisoning attack
+const lookAlike = (a, b) => a !== b && a.slice(4, 10) === b.slice(4, 10) && a.slice(-4) === b.slice(-4);
+function renderRecent() {
+  const box = $('x-recent'), c = contacts(), r = recents().filter(x => !c[x.address]);
+  const own = getIndex().filter(a => S && a !== S.address);
+  const item = (a, title) => `<button class="rc" data-to="${esc(a)}"><span class="dot-id" style="background:${avatar(a)}"></span><span class="mid"><div>${esc(title)}</div><div>${esc(short(a))}</div></span></button>`;
+  let h = '';
+  if (Object.keys(c).length) h += '<div class="hd">Address book</div>' + Object.entries(c).slice(0, 8).map(([a, n]) => item(a, n)).join('');
+  if (r.length) h += '<div class="hd">Recent</div>' + r.slice(0, 5).map(x => item(x.address, x.name || 'Address')).join('');
+  if (own.length) h += '<div class="hd">My wallets</div>' + own.slice(0, 5).map(a => item(a, (getWalletRec(a) || {}).label || 'Account')).join('');
+  box.innerHTML = h; box.classList.toggle('hidden', !!$('x-to').value.trim());
+}
+function renderContactsSettings() {
+  const c = contacts(), box = $('st-contacts');
+  const ks = Object.keys(c);
+  if (!ks.length) { box.innerHTML = '<p class="muted small">Name an address when you send to it, and it appears here and in Send.</p>'; return; }
+  box.innerHTML = ks.map(a => `<div class="site-row"><span><b>${esc(c[a])}</b><br><span class="muted small mono">${esc(short(a))}</span></span><button class="link" data-uncontact="${esc(a)}">Remove</button></div>`).join('');
+}
+
+/* ---------- after sending: follow the transaction live ---------- */
+let trackHash = null;
+function trackTx(hash) {
+  trackHash = hash; const t0 = Date.now();
+  ['d-s1', 'd-s2', 'd-s3', 'd-s4'].forEach((id, i) => { $(id).className = i === 0 ? 'done' : i === 1 ? 'now' : ''; $(id).querySelector('small')?.remove(); });
+  $('d-track').classList.remove('hidden'); $('d-exp').classList.remove('hidden');
+  const mark = (id, txt) => { const e = $(id); if (e.className === 'done') return; e.className = 'done'; if (txt) { const s = document.createElement('small'); s.textContent = txt; e.appendChild(s); } };
+  const tick = async () => {
+    if (trackHash !== hash || !$('s-done').classList.contains('on')) return;
+    let next = 1500;
+    try {
+      const d = await getJson('/tx/' + hash);
+      if (d.status === 'pending') {
+        if (d.instant && d.instant.locked) { mark('d-s2', ((Date.now() - t0) / 1000).toFixed(1) + ' s'); $('d-s3').className = 'now'; }
+      } else if (d.block_idx !== undefined) {
+        if ($('d-s2').className !== 'done') { $('d-s2').className = 'skip'; }
+        mark('d-s3', '#' + d.block_idx); $('d-s4').className = 'now'; next = 4000;
+        const c = await getJson('/chainlock').catch(() => null);
+        if (c && !c.enabled) { $('d-s4').className = 'skip'; return; }       // no validators on this network: no locks
+        if (c && c.locked_height >= d.block_idx) { mark('d-s4'); refresh(false); return; }
+      }
+    } catch (e) { next = 3000; }
+    if (Date.now() - t0 < 15 * 60 * 1000) setTimeout(tick, next);
+  };
+  setTimeout(tick, 600);
+}
+
+/* ---------- wallet switcher (no password for wallets already unlocked) ---------- */
+function closeSheets() { $('sheet').classList.add('hidden'); $('addsheet').classList.add('hidden'); }
+const balCache = {};
+function renderSheet() {
+  const box = $('sh-list'), hid = hiddenList();
+  box.innerHTML = getIndex().filter(a => !hid.includes(a) || (S && S.address === a)).map(a => {
+    const rec = getWalletRec(a) || {}, open = S && S.keys && S.keys[a], cur = S && S.address === a;
+    const b = balCache[a];
+    return `<div class="row${cur ? ' cur' : ''}" data-sw="${esc(a)}"><span class="dot-id" style="background:${avatar(a)}"></span><div class="mid"><div>${esc(rec.label || 'Account')}</div><div class="mono">${esc(short(a))}</div></div>
+      <div class="val"><div>${b === undefined ? '' : '₳' + esc(fmtShortArt(b))}</div><div class="lk">${cur ? '✓ open' : open ? '' : '🔒 password'}</div></div></div>`;
+  }).join('') || '<div class="empty">No wallets</div>';
+}
+async function openSheet() {
+  renderSheet(); $('sheet').classList.remove('hidden');
+  for (const a of getIndex()) {
+    if (balCache[a] !== undefined && Date.now() - (balCache._t || 0) < 30000) continue;
+    getJson(`/address/${a}?nft_limit=1`).then(d => { balCache[a] = big(d.balance) + big((d.breakdown || {}).locked); balCache._t = Date.now(); if (!$('sheet').classList.contains('hidden')) renderSheet(); }).catch(() => {});
+  }
+}
+async function switchTo(a) {
+  closeSheets();
+  if (S && S.address === a) return home();
+  if (S && S.keys && S.keys[a]) { await useWallet(a); hist.length = 0; toastMsg('Switched to ' + (S.label || 'wallet')); return show('home', false); }
+  askUnlock(a);
+}
+
 /* ---------- accounts ---------- */
 const hiddenList = () => { try { return JSON.parse(localStorage.getItem('aw_hidden') || '[]'); } catch (e) { return []; } };
 const setHidden = (l) => localStorage.setItem('aw_hidden', JSON.stringify([...new Set(l)]));
@@ -619,7 +874,7 @@ function renderAccounts() {
     d.onclick = async (e) => {
       if (e.target.closest('[data-manage]')) { manageAddr = a; return show('wmanage'); }
       if (S && S.address === a) return home();
-      S = null; info = null; if (hasChrome) await chrome.storage.session.remove('s'); askUnlock(a);
+      return switchTo(a);
     };
     $('a-list').appendChild(d);
   });
@@ -661,8 +916,9 @@ async function removeWallet() {
   if (localStorage.getItem('aw_popup_last') === a) localStorage.removeItem('aw_popup_last');
   busy(b, false); $('wm-pass').value = '';
   toastMsg('Wallet removed');
-  if (S && S.address === a) { S = null; info = null; extra = null; if (hasChrome) await chrome.storage.session.remove('s'); await syncDappState(null); return start(); }
-  back();
+  if (S && S.keys) delete S.keys[a];
+  if (S && S.address === a) { const next = Object.keys(S.keys || {})[0]; if (next) { await useWallet(next); hist.length = 0; return show('home', false); } S = null; info = null; extra = null; await Sess.del('s'); await syncDappState(null); return start(); }
+  await saveSession(); back();
 }
 
 /* ---------- privacy: show the seed phrase or the private key (after the password) ---------- */
@@ -712,7 +968,8 @@ async function switchNetwork(n) {
 }
 
 /* ---------- settings ---------- */
-function openSettings() { setNetSeg(currentNetwork() === 'mainnet' ? 'mainnet' : 'testnet'); $('st-node').value = getNodeUrl(); $('st-price').value = localStorage.getItem('aw_price_url') || ''; err('st-err'); renderSites(); }
+function setLockSeg(m) { document.querySelectorAll('#st-lock button').forEach(b => b.classList.toggle('on', +b.dataset.l === m)); setLockSeg.v = m; }
+function openSettings() { setLockSeg(Number(localStorage.getItem('aw_lock_min')) || 15); renderContactsSettings(); setNetSeg(currentNetwork() === 'mainnet' ? 'mainnet' : 'testnet'); $('st-node').value = getNodeUrl(); $('st-price').value = localStorage.getItem('aw_price_url') || ''; err('st-err'); renderSites(); }
 function setNetSeg(n) { $('st-net').value = n; document.querySelectorAll('#st-netseg button').forEach(b => b.classList.toggle('on', b.dataset.n === n)); }
 /* websites connected through window.artcoin (background.js keeps the list) */
 async function renderSites() {
@@ -736,6 +993,7 @@ function saveSettings() {
   if (pu && !/^https:\/\/[^\s]+$/.test(pu)) return err('st-err', 'The price source must be an https:// URL');
   localStorage.setItem('aw_node_url', u); localStorage.setItem('aw_node_' + $('st-net').value, u); localStorage.setItem('aw_network', $('st-net').value);
   if (pu) localStorage.setItem('aw_price_url', pu); else localStorage.removeItem('aw_price_url');
+  if (setLockSeg.v) { localStorage.setItem('aw_lock_min', String(setLockSeg.v)); saveSession(); }
   info = null; syncDappState(S ? S.address : localStorage.getItem('aw_popup_last')); toastMsg('Saved'); home();
 }
 
@@ -745,7 +1003,7 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-back]')) return back();
   if (e.target.closest('[data-home]')) return home();
   const t = e.target.closest('.tabs button');
-  if (t) { document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === t)); ['ast', 'act', 'nft'].forEach(k => $('t-' + k).classList.toggle('hidden', t.dataset.tab !== k)); return; }
+  if (t) { document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === t)); ['ast', 'act', 'nftw'].forEach(k => $('t-' + k).classList.toggle('hidden', t.dataset.tab !== k.slice(0, 3))); return; }
   const ns = e.target.closest('#st-netseg button'); if (ns) { setNetSeg(ns.dataset.n); $('st-node').value = nodeFor(ns.dataset.n); return; }
   const pk2 = e.target.closest('#pv-kind button'); if (pk2) { pvKind = pk2.dataset.k; document.querySelectorAll('#pv-kind button').forEach(b => b.classList.toggle('on', b === pk2)); hideSecret(); return; }
   const nm = e.target.closest('[data-net]'); if (nm) { $('netmenu').classList.add('hidden'); return switchNetwork(nm.dataset.net); }
@@ -756,10 +1014,18 @@ document.addEventListener('click', e => {
   const f = e.target.closest('#x-fee button'); if (f) { feePick = f.dataset.f; return showFee(); }
   const ex = e.target.closest('#rq-exp button'); if (ex) { rqExp = +ex.dataset.e; document.querySelectorAll('#rq-exp button').forEach(b => b.classList.toggle('on', b === ex)); return; }
   const rq = e.target.closest('[data-rq]'); if (rq) { const r = rqList()[+rq.dataset.rq]; if (r) showInvoice(r); return; }
+  const tx = e.target.closest('[data-tx]'); if (tx) return openTx(txIndex[+tx.dataset.tx]);
+  if (e.target.closest('#act-more')) return moreActivity();
+  const cp = e.target.closest('[data-copy]'); if (cp) return copyText(cp.dataset.copy, 'Copied');
+  const sw = e.target.closest('[data-sw]'); if (sw) return switchTo(sw.dataset.sw);
+  const rc = e.target.closest('[data-to]'); if (rc) { $('x-to').value = rc.dataset.to; $('x-to').dispatchEvent(new Event('input')); $('x-recent').classList.add('hidden'); $('x-amt').focus(); return; }
+  const uc = e.target.closest('[data-uncontact]'); if (uc) { saveContact(uc.dataset.uncontact, ''); return renderContactsSettings(); }
+  const lk = e.target.closest('#st-lock button'); if (lk) return setLockSeg(+lk.dataset.l);
+  if (e.target.id === 'sheet' || e.target.id === 'addsheet') return closeSheets();
   const m = e.target.closest('[data-m]');
   if (m) {
     $('menu').classList.add('hidden');
-    if (m.dataset.m === 'full') { if (hasChrome) chrome.tabs.create({ url: chrome.runtime.getURL('wallet.html') }); else location.href = 'wallet.html'; return; }
+    if (m.dataset.m === 'full') { if (hasChrome) chrome.tabs.create({ url: chrome.runtime.getURL('wallet.html') }); else location.href = IS_WEB ? '/wallet-full' : 'wallet.html'; return; }
     if (m.dataset.m === 'settings') return show('settings');
     if (m.dataset.m === 'privacy') return show('privacy');
     if (m.dataset.m === 'lock') return lock();
@@ -768,9 +1034,21 @@ document.addEventListener('click', e => {
   if (!e.target.closest('#netmenu') && !e.target.closest('#h-net')) $('netmenu').classList.add('hidden');
 });
 $('h-menu').onclick = () => $('menu').classList.toggle('hidden');
-$('h-acct').onclick = () => show('accounts');
+$('h-acct').onclick = openSheet;
+$('sh-x').onclick = closeSheets; $('ad-x').onclick = closeSheets;
+$('sh-manage').onclick = () => { closeSheets(); show('accounts'); };
+$('sh-add').onclick = () => { $('sheet').classList.add('hidden'); $('addsheet').classList.remove('hidden'); };
+$('ad-create').onclick = () => { closeSheets(); show('create'); };
+$('ad-import').onclick = () => { closeSheets(); show('import'); };
+$('u-cancel').onclick = () => { if (S) { hist.length = 0; show('home', false); } };
+$('nft-more').onclick = () => loadNfts(false);
+$('tx-copy').onclick = () => txPick && copyText(txPick.tx_hash, 'Hash copied');
+$('tx-exp').onclick = () => txPick && openUrl(EXPLORER + '/tx/' + txPick.tx_hash);
+$('d-exp').onclick = () => trackHash && openUrl(EXPLORER + '/tx/' + trackHash);
+$('x-to').addEventListener('input', () => $('x-recent').classList.toggle('hidden', !!$('x-to').value.trim()));
 $('h-addr').onclick = copyAddr; $('q-copy').onclick = copyAddr;
-$('h-exp').onclick = () => { const u = EXPLORER + '/address/' + (S ? S.address : ''); if (hasChrome) chrome.tabs.create({ url: u }); else window.open(u); };
+function openUrl(u) { if (hasChrome) chrome.tabs.create({ url: u }); else window.open(u, '_blank', 'noopener'); }
+$('h-exp').onclick = () => openUrl(EXPLORER + '/address/' + (S ? S.address : ''));
 $('c-go').onclick = doCreate; $('i-go').onclick = doImport; $('u-go').onclick = doUnlock;
 $('u-switch').onclick = () => show('accounts');
 $('seedOk').onchange = () => { $('seedDone').disabled = !$('seedOk').checked; };
@@ -793,5 +1071,11 @@ $('x-max').onclick = () => { if (!info) return; const m = BigInt(info.balance) -
 const ENTER = { 'rq-msg': createRequest, 'pv-pass': revealSecret, 'wm-pass': removeWallet, 'u-pass': doUnlock, 'c-p2': doCreate, 'i-p2': doImport, 'x-amt': reviewSend, 'n-to': sendNftNow, 'sa-amt': doStake, 'tk-amt': sendToken };
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && ENTER[e.target.id]) { e.preventDefault(); ENTER[e.target.id](); } });
 if (new URLSearchParams(location.search).has('tab')) document.body.classList.add('tab');
-setInterval(() => { if (S && $('s-home').classList.contains('on')) refresh(); }, 15000);
+if (IS_WEB) {          // the same app as the explorer's /wallet page: a slim bar above it
+  document.documentElement.classList.add('web'); document.body.classList.add('web');
+  const top = document.createElement('div'); top.className = 'webtop';
+  top.innerHTML = '<a href="/"><img src="/logo.svg" alt="">ArtCoin Explorer</a><a class="lnk" href="/wallet-full" title="Backups, validator tools, private notes, marketplace">Full wallet</a>';
+  document.body.insertBefore(top, $('app'));
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S && $('s-home').classList.contains('on')) poll(); });
 start();

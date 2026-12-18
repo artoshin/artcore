@@ -47,9 +47,11 @@ label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin:14p
 .icon.back{font-size:26px}
 
 .top{display:flex;align-items:center;gap:8px;height:56px;padding:0 12px;border-bottom:1px solid var(--line);flex:none}
-.acct{display:flex;align-items:center;gap:8px;padding:6px 10px 6px 6px;font-weight:600;max-width:170px}
+.acct{display:flex;align-items:center;gap:8px;padding:5px 8px 5px 5px;font-weight:600;max-width:190px;text-align:left}
+.acct-txt{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.acct-addr{font:400 10.5px var(--mono);color:var(--muted)}
 .acct:hover{background:var(--soft)}
-.acct #h-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acct #h-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
 .caret{font-size:10px;color:var(--muted)}
 .dot-id{width:26px;height:26px;border-radius:50%;flex:none;background:var(--gold)}
 .net{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:11px;font-weight:500;color:var(--muted);border:1px solid var(--line);padding:3px 9px}
@@ -144,3 +146,71 @@ button.net{cursor:pointer}button.net:hover{border-color:var(--ink)}
 .ivstat{margin:10px 0;font-weight:600;text-align:center}.ivstat.paid{color:var(--ok,#2e9d6a)}.ivstat.seen{color:#c58a1a}.ivstat.gone{color:var(--bad,#c0392b)}
 .rqrow{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--line,#eee);font-size:12px;cursor:pointer}
 #rq-exp button{padding-left:4px;padding-right:4px}
+
+/* ---- home: one scrolling column, tabs stay on top ---- */
+#s-home .hscroll{flex:1;overflow-y:auto;overscroll-behavior:contain}
+#s-home .balance{padding:18px 0 4px}
+#s-home .balance .amt{font-size:32px}
+#s-home .copy{margin-top:10px}
+#s-home .tabs{position:sticky;top:0;background:var(--bg);z-index:2}
+#s-home .list{overflow:visible}
+.tabs b{margin-left:2px}
+.tabs b.pend{color:#fff;background:#c58a1a;padding:0 5px;font-size:10px}
+.daysep{padding:12px 16px 5px;font-size:11px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);background:var(--soft)}
+.row .ic.out{background:#f1f1f1}.row .ic.in{background:#e8f5ee;color:var(--green)}.row .ic.sys{background:#fff4d6;color:#8a5a00}
+.chip{display:inline-block;font-size:10px;font-weight:600;padding:0 5px;margin-left:6px;border:1px solid var(--line);color:var(--muted);vertical-align:1px}
+.chip.inst{color:#8a5a00;border-color:#e8c27a;background:#fff8e6}
+.chip.pend{color:var(--muted)}
+.row.pending{background:#fffdf6}
+.morebtn{display:block;width:100%;padding:12px;font-size:12px;font-weight:500;color:var(--ink);border-bottom:1px solid var(--line)}
+.morebtn:hover{background:var(--soft)}
+.skel{height:56px;border-bottom:1px solid var(--line);background:linear-gradient(90deg,#fafafa 0,#f0f0f0 50%,#fafafa 100%);background-size:200% 100%;animation:sk 1.2s infinite}
+@keyframes sk{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.skel{animation:none}}
+
+/* ---- one transaction ---- */
+.txstat{text-align:center;font-size:12px;font-weight:600;margin:-6px 0 8px}
+.txstat.ok{color:var(--green)}.txstat.inst{color:#8a5a00}.txstat.wait{color:var(--muted)}
+.rows b.cp{cursor:pointer}.rows b.cp:hover{text-decoration:underline}
+
+/* ---- wallet switcher ---- */
+.sheet{position:absolute;inset:0;background:rgba(20,20,20,.35);z-index:30;display:flex;align-items:flex-end}
+.sheet-card{width:100%;max-height:82%;background:var(--bg);display:flex;flex-direction:column;animation:up .16s ease-out}
+@keyframes up{from{transform:translateY(24px);opacity:.6}}
+@media (prefers-reduced-motion:reduce){.sheet-card{animation:none}}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;padding:10px 12px 10px 16px;border-bottom:1px solid var(--line)}
+.sheet-head b{font-size:15px}
+.sheet-list{overflow-y:auto}
+.sheet-list .row{cursor:pointer}.sheet-list .row:hover{background:var(--soft)}
+.sheet-list .row.cur{background:var(--soft)}
+.sheet-list .lk{font-size:11px;color:var(--muted)}
+
+/* ---- send: recent and saved recipients ---- */
+.recent{margin-top:6px}
+.recent .rc{display:flex;align-items:center;gap:10px;width:100%;padding:8px 2px;border-bottom:1px solid var(--line);text-align:left}
+.recent .rc:hover{background:var(--soft)}
+.recent .rc .dot-id{width:22px;height:22px}
+.recent .rc .mid{flex:1;min-width:0}.recent .rc .mid div:last-child{font:11px var(--mono);color:var(--muted)}
+.recent .hd{font-size:11px;font-weight:600;color:var(--muted);margin-top:10px}
+.warnbox.danger{border-color:#e9b8b8;background:#fdf1f1;color:#8b1f1f}
+
+/* ---- sent: live progress ---- */
+.track{list-style:none;text-align:left;margin:18px auto 0;max-width:230px}
+.track li{position:relative;padding:5px 0 5px 22px;font-size:13px;color:#a0a0a3}
+.track li::before{content:"";position:absolute;left:3px;top:10px;width:9px;height:9px;border-radius:50%;border:1px solid #c8c8c8;background:#fff}
+.track li.done{color:var(--ink)}.track li.done::before{background:var(--green);border-color:var(--green)}
+.track li.now{color:var(--ink)}.track li.now::before{border-color:var(--ink)}
+.track li.skip{color:#c0c0c3}.track li.skip::before{border-style:dashed}
+.track li small{color:var(--muted);margin-left:4px}
+
+.site-row .link{font-size:12px}
+
+/* ---- the same app as a web page (explorer /wallet) ---- */
+html.web,html.web body{width:100%;height:100%;overflow:hidden}
+body.web{background:var(--page);display:flex;flex-direction:column;align-items:center}
+body.web .webtop{width:100%;max-width:440px;display:flex;align-items:center;justify-content:space-between;padding:14px 4px 10px;font-size:12px;color:var(--muted)}
+body.web .webtop a{color:var(--ink);text-decoration:none;font-weight:600;display:flex;align-items:center;gap:8px}
+body.web .webtop img{width:20px;height:20px}
+body.web .webtop .lnk{font-weight:500;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+body.web #app{width:100%;max-width:440px;height:min(760px,calc(100% - 64px));border:1px solid var(--line);background:var(--bg);box-shadow:0 18px 40px -28px rgba(0,0,0,.35)}
+@media (max-width:480px){body.web .webtop{padding:10px 12px 8px}body.web #app{height:calc(100% - 44px);border-left:0;border-right:0}}

@@ -96,6 +96,7 @@ def build(out):
                  for p in tree(os.path.join("apps", "wallet-extension", "dist"))]
         add("wallet-extension", files + [("apps/wallet-extension/README.md", "README.md")] + lic)
         shutil.rmtree(os.path.join(ext, "dist"), ignore_errors=True)
+        shutil.rmtree(os.path.join(ext, "dist-web"), ignore_errors=True)
 
     # the complete source tree, exactly as committed
     src = os.path.join(out, f"artcore-{ver}.zip")

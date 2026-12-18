@@ -84,6 +84,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
     # CORS: lets explorers and wallets on other origins read the API
     CORS(app, resources={r"/api/*": {"origins": "*"},
                          r"/stats": {"origins": "*"},
+                         r"/chainlock": {"origins": "*"},
                          r"/chain": {"origins": "*"},
                          r"/nfts":  {"origins": "*"},
                          r"/fee":   {"origins": "*"},

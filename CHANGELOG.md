@@ -4,6 +4,26 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Wallets (no consensus change):
+
+- **The web wallet's script did not run at all.** Its send function declared `timestamp` twice, a syntax error that
+  stopped the whole page (the extension's "full wallet" is built from it). Fixed; a test now parses every script of
+  the web wallet and the extension with `node --check`.
+- **Switching wallets no longer asks for the password every time.** One unlock opens every wallet that uses the same
+  password; a wallet with another password asks for it once per session. A wallet added while one is open takes its
+  password. Auto-lock after 5 minutes, 15 minutes, 1 hour or 4 hours (Settings).
+- **The wallet app is lighter on the node.** It asks `/chainlock` every 4 seconds and reloads the address only when a
+  block arrives, while a transaction is pending, or once a minute (it reloaded everything every 15 seconds, NFTs
+  included, and redrew the page); nothing is polled in the background. Activity and NFTs load a page at a time.
+- **Extension 0.7.0**: a wallet switcher with balances; activity grouped by day with pending and Instant-locked
+  transactions on top and a detail screen per transaction (status up to "Final (ChainLocked)", explorer link); after a
+  send, its progress live (sent, Instant lock, block, ChainLock); an address book and recent recipients in Send; a
+  warning when a recipient looks like a known address but is not one (address poisoning), and when it is new.
+- **The explorer's `/wallet` is now the same app as the extension**, as a web page (`apps/wallet-extension/build_web.py`);
+  the previous page, with backups, validator tools, private notes and the marketplace, is `/wallet-full`. The session
+  survives a reload of the tab.
+- `/chainlock` answers cross-origin requests (CORS), like the other read endpoints.
+
 Node (no consensus change):
 
 - **A node stopped answering for minutes after a restart: its first reorg replayed the whole chain from genesis.** Seen

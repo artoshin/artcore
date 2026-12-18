@@ -189,4 +189,4 @@ def test_wallet_assets_ui_is_xss_safe_and_has_no_new_network_origin():
     a, b = html.index("// ASSETS-CORE-BEGIN"), html.index("async function loadBook()")
     block = html[a:html.index("\n}\n", b) + 3]
     assert "innerHTML" not in block and "outerHTML" not in block and "document.write" not in block and "eval(" not in block
-    assert "<script src=" not in html and "connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*" in html   # (L4)
+    assert "<script src=" not in html and "connect-src 'self' https: http://localhost:* http://127.0.0.1:*;" in html   # (L4; an IPv6 literal is not valid in CSP: browsers ignore it)
