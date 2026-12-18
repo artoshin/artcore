@@ -67,7 +67,7 @@ A node holds, for each `(S, N)`, the transaction and the set of validators that 
 | Mempool | a transaction of sender S with nonce N is refused when another transaction holds a lock for `(S, N)`; a locked transaction is never evicted (full mempool, dead-queue clean-up after a block) | node policy |
 | Block template | miners place locked transactions first | node policy |
 | Fork choice | a node does not take as its tip a block that contains a transaction conflicting with a lock it holds (same `(S, N)`, other hash), **unless that block's branch carries a ChainLock** | node policy (like `locked_height`) |
-| Validators | a validator never attests a block that contains, or descends from a block that contains, a transaction conflicting with a lock it signed | validator software + guard file |
+| Validators | a validator never attests a block that contains, or descends from a block that contains, a user transaction conflicting with a lock it signed, within the slashing window: at or after the lock's height and at most `MAX_REORG_DEPTH` (144) blocks below the attested block. Once such a block is deeper, it attests again (attesting is no longer slashable there) | validator software + guard file |
 | Slashing | section 6 | **consensus** |
 
 Why this is enough: honest miners never build on a conflicting block (fork choice), honest validators never attest one, so

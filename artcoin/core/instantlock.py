@@ -125,15 +125,26 @@ class ILockStore:
             self.equivocations.pop(k, None)
 
 
-def attest_conflict(blocks, promises: dict):
-    """(sender, nonce) if one of `blocks` (a block and its ancestors back to the oldest promise) contains a transaction that
-    contradicts one of the validator's ilock promises {(sender, nonce): {"tx": hash, ...}}; else None. A validator must not
-    attest such a block or any block built on it (D5, slashable as kind "ilock_attest")."""
+def attest_conflict(blocks, promises: dict, height: Optional[int] = None):
+    """(sender, nonce) if one of `blocks` (a block and its ancestors) contains a transaction that contradicts one of the
+    validator's ilock promises {(sender, nonce): {"tx": hash, "h": height}}; else None. A validator must not attest such a
+    block or any block built on it (D5, slashable as kind "ilock_attest").
+
+    Exactly what the slashing rule (actions.ilock_evidence_problem) counts, no more: a USER transaction (an attestation's
+    nonce is a block height, not the sender's nonce), in a block at or after the promise's height, and -- when `height`,
+    the block to attest, is given -- no more than MAX_REORG_DEPTH blocks below it. Without that window one contradicted
+    promise kept a validator from ever attesting again, and every round re-read every block since its oldest promise."""
     if not promises:
         return None
+    from .blockchain import USER_TYPES
+    floor = height - C.MAX_REORG_DEPTH if height is not None else None
     for b in blocks:
+        if floor is not None and b.index < floor:
+            continue
         for t in b.transactions[1:]:
+            if t.tx_type not in USER_TYPES:
+                continue
             p = promises.get((t.sender, t.nonce))
-            if p is not None and p["tx"] != t.tx_hash():
+            if p is not None and b.index >= int(p.get("h", 0)) and p["tx"] != t.tx_hash():
                 return (t.sender, t.nonce)
     return None

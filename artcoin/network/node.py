@@ -314,8 +314,9 @@ def _attest_contradicts(c, height: int, block_hash: str, promises: dict) -> bool
     from ..core.instantlock import attest_conflict
     if height >= len(c.chain) or c.chain[height].hash != block_hash:
         return True                                      # not on our chain: do not sign what we cannot check
-    lo = max(0, min(p["h"] for p in promises.values()) - 2)
-    return attest_conflict(c.chain[lo:height + 1], promises) is not None
+    from ..core import constants as C
+    lo = max(0, min(p["h"] for p in promises.values()) - 2, height - C.MAX_REORG_DEPTH)
+    return attest_conflict(c.chain[lo:height + 1], promises, height) is not None
 
 
 def run_ilock_loop(chain_ref, wallets, state: dict, interval: float = 0.2, relay=None, guard=None):

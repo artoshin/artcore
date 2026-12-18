@@ -622,30 +622,58 @@ def ilock_once(node, w, signed, guard_path=None, wait=10):
     return n
 
 
-_TAINT = {}          # block hash -> True if it or an ancestor contradicts one of our InstantLock promises
+try:
+    from artcoin.core.blockchain import USER_TYPES as _USER_TYPES
+    from artcoin.core.constants import MAX_REORG_DEPTH as _REORG
+except Exception:                                    # stand-alone copy without the package: the values of rules v12
+    _USER_TYPES, _REORG = None, 144
+
+_BLK = {}            # block hash -> (height, previous hash, [("sender:nonce", tx hash) of its user transactions])
 
 
-def _block_tainted(node, signed, validator, height):
-    """Does our chain's block at `height`, or an ancestor since our oldest promise, contradict an ilock promise of ours?"""
+def _blk(node, h):
+    """Read block `h` of the node's chain into _BLK: (hash, entry), or None if the node did not answer."""
+    b = api(node, f"/block/{h}")
+    if not b or "hash" not in b:
+        return None
+    rows = [(f"{t.get('sender')}:{t.get('nonce')}", tx_hash_of(t)) for t in (b.get("transactions") or [])[1:]
+            if (t.get("tx_type") in _USER_TYPES if _USER_TYPES else t.get("tx_type") not in ("attestation", "ilock"))]
+    v = (int(b.get("index", h)), b.get("previous_hash") or b.get("prev_hash"), rows)
+    _BLK[b["hash"]] = v
+    if len(_BLK) > 2000:                             # keep the newest blocks
+        for k, _ in sorted(_BLK.items(), key=lambda kv: kv[1][0])[:500]:
+            del _BLK[k]
+    return b["hash"], v
+
+
+def _block_tainted(node, signed, validator, height, block_hash):
+    """Why this validator must not attest block (height, block_hash) now, or None if it may.
+
+    It must not when that block, or an ancestor in the slashing window, holds a user transaction that contradicts one of
+    its InstantLock promises (D5): exactly what actions.ilock_evidence_problem would slash -- a block at or after the
+    promise's height and at most MAX_REORG_DEPTH below the attested block. The window is what lets a validator attest again
+    once such a block is deep enough; reading it walks back through cached blocks by their previous hash, so a round
+    fetches only the blocks it has not seen (it used to fetch every block since the oldest promise, every 5 seconds)."""
     promises = signed.get("_ilocks", {}).get(validator, {})
     if not promises:
-        return False
-    lo = max(0, min(e["h"] for e in promises.values()) - 2)
-    verdict = False
-    for h in range(lo, int(height) + 1):
-        b = api(node, f"/block/{h}")
-        if not b or "hash" not in b:
-            return True                              # cannot check: do not sign
-        if b["hash"] in _TAINT:
-            verdict = _TAINT[b["hash"]] or verdict
-            continue
-        bad = verdict
-        for t in (b.get("transactions") or [])[1:]:
-            e = promises.get(f"{t.get('sender')}:{t.get('nonce')}")
-            if e is not None and e["tx"] != tx_hash_of(t):
-                bad = True
-        _TAINT[b["hash"]] = verdict = bad
-    return verdict
+        return None
+    floor = max(min(e["h"] for e in promises.values()), int(height) - _REORG)
+    h, hx = int(height), block_hash
+    while h >= floor and hx:
+        v = _BLK.get(hx)
+        if v is None:
+            got = _blk(node, h)
+            if got is None:
+                return "the node did not answer; trying again"
+            if got[0] != hx:
+                return "the node's chain changed under it (reorganisation); trying again"
+            v = got[1]
+        for k, txh in v[2]:
+            e = promises.get(k)
+            if e is not None and h >= int(e["h"]) and e["tx"] != txh:
+                return f"block #{h} holds a payment that contradicts an InstantLock this validator signed ({k[:16]}...)"
+        h, hx = h - 1, v[1]
+    return None
 
 
 def _guard_record(path, signed, validator, height, block_hash):
@@ -671,8 +699,9 @@ def attest_once(node, w, guard_path=None):
     n = 0
     signed = _SIGNED.get(guard_path) or _SIGNED.setdefault(guard_path, _guard_load(guard_path))
     for item in r.get("todo", []):
-        if _block_tainted(node, signed, w["address"], item["height"]):
-            print(f"  {YL}! block #{item['height']} contradicts a payment this validator locked: not attesting it{RS}")
+        why = _block_tainted(node, signed, w["address"], item["height"], item["hash"])
+        if why:
+            print(f"  {YL}! block #{item['height']}: not attesting it: {why}{RS}")
             continue
         if not _guard_record(guard_path, signed, w["address"], item["height"], item["hash"]):
             print(f"  {YL}! block #{item['height']}: a different block was already signed at this height (reorganisation); "

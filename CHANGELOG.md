@@ -4,6 +4,18 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Validators (no consensus change):
+
+- **A validator stopped attesting for good after one contradicted InstantLock promise, and slowed every node it used.**
+  Seen on testnet 3 after the block 25,000 tests: the seed's validator refused every block from #25,027 on ("contradicts
+  a payment this validator locked"), and each round it, and every validator holding promises, re-read every block since
+  its oldest promise (600+ requests every 5 seconds). The nodes answered with 429 and timeouts, attestations arrived
+  late ("outside the window") and the ChainLock stopped at #25,167. Now the check is exactly what the slashing rule
+  (`ilock_attest`) counts: user transactions only (an attestation's nonce is a block height), at or after the promise's
+  height, and at most `MAX_REORG_DEPTH` blocks below the attested block, so a validator attests again once the block is
+  deeper. The stand-alone validator caches the blocks it read and walks back by previous hash: one request per new block.
+  A failed request is reported as such, no longer as a contradiction.
+
 Node memory (no consensus change):
 
 - **The address index keeps one int per entry and leaves attestations out.** Every validator signs every block, so

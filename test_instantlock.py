@@ -378,3 +378,57 @@ def test_a_long_poll_does_not_hold_the_chain_lock():
     assert time.time() - t0 < 1.0, "a waiting /ilock/todo blocked another request"
     th.join()
     assert res["r"]["active"] is True and res["r"]["todo"] == []
+
+
+# -- the attest-side conflict check matches the slashing rule exactly (testnet 3, block 25,027) -----------------------------
+def test_conflict_check_window_and_user_transactions_only(tmp_path, monkeypatch):
+    bc, m, alice, vs = _funded()
+    pay = _transfer(bc, alice, Wallet("shop").address, 1)
+    promises = {(alice.address, 1): {"tx": pay.tx_hash(), "h": bc.height}}
+    steal = _transfer(bc, alice, Wallet("thief").address, 1)
+    bc.add_transaction(steal)
+    blk = _mine(bc, m.address)
+    assert _attest_contradicts(bc, blk.index, blk.hash, promises)
+    for _ in range(4):
+        _mine(bc, m.address)
+    monkeypatch.setattr(C, "MAX_REORG_DEPTH", 3)           # the conflicting block is now deeper than the slashing window
+    assert attest_conflict(bc.chain, promises, bc.height) is None
+    assert not _attest_contradicts(bc, bc.height, bc.chain[-1].hash, promises)
+    assert attest_conflict(bc.chain, promises, blk.index + 2) == (alice.address, 1)
+    # an attestation's nonce is a block height: a validator's own promise for that "nonce" is no conflict
+    v = vs[0]
+    att = v.create_attestation(bc.chain_id, 3, bc.chain[3].hash)
+    fake = type("B", (), {"index": bc.height, "transactions": [bc.chain[-1].transactions[0], att]})()
+    assert attest_conflict([fake], {(v.address, 3): {"tx": "a" * 64, "h": 0}}, bc.height) is None
+
+
+def test_standalone_validator_reads_each_block_once_and_resumes_after_the_window(monkeypatch):
+    from artcoin.validator import standalone as S
+    S._BLK.clear()
+    W = "ART1" + "v" * 70
+    def tx(sender, nonce, kind="transfer", memo=""):
+        return {"sender": sender, "recipient": "ART1" + "r" * 70, "amount": 1, "fee": 1, "nonce": nonce, "timestamp": 1,
+                "tx_type": kind, "memo": memo, "chain_id": "c"}
+    good, bad = tx("ART1alice", 1), dict(tx("ART1alice", 1), recipient="ART1" + "t" * 70)
+    chain = []
+    for h in range(0, 400):
+        txs = [tx("0" * 64, 0, "coinbase")]
+        if h == 100:
+            txs.append(bad)                                 # contradicts the promise below
+        if h == 50:
+            txs.append(tx(W, 60, "attestation", "x" * 64))  # sender:nonce collides with a promise, but is an attestation
+        chain.append({"index": h, "hash": f"{h:064x}", "previous_hash": f"{h - 1:064x}" if h else "", "transactions": txs})
+    calls = []
+    monkeypatch.setattr(S, "api", lambda node, path, *a, **k: calls.append(path) or chain[int(path.rsplit("/", 1)[1])])
+    monkeypatch.setattr(S, "_REORG", 144)
+    signed = {"_ilocks": {W: {"ART1alice:1": {"tx": S.tx_hash_of(good), "h": 90}, f"{W}:60": {"tx": "a" * 64, "h": 40}}}}
+    assert S._block_tainted("n", signed, W, 99, chain[99]["hash"]) is None
+    assert "contradicts" in S._block_tainted("n", signed, W, 100, chain[100]["hash"])
+    assert "contradicts" in S._block_tainted("n", signed, W, 200, chain[200]["hash"])     # descendants too, in the window
+    n = len(calls)
+    assert "contradicts" in S._block_tainted("n", signed, W, 201, chain[201]["hash"])
+    assert len(calls) == n + 1                                                              # only the new block is read
+    assert S._block_tainted("n", signed, W, 245, chain[245]["hash"]) is None                # 100 < 245 - 144: may attest again
+    monkeypatch.setattr(S, "api", lambda *a, **k: {})
+    S._BLK.clear()
+    assert "did not answer" in S._block_tainted("n", signed, W, 300, chain[300]["hash"])
