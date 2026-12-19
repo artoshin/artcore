@@ -23,6 +23,13 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Two nodes with different views of the InstantLocks no longer split for good** (node policy). Testnet 3, 19 December,
+  09:35: double spends sent to two nodes (by the spam tool's retry, now fixed) left each node holding locks the other
+  never saw; at block 42,004 both mined a block, and the seed refused the other side's heavier branch because it
+  contradicted a lock -- silently, and for ever, since no side could get a ChainLock. After 144 blocks the halves could
+  not re-join. A branch that contradicts a lock this node holds is now refused only while it leads by up to 12 blocks of
+  work (`ILOCK_FORKCHOICE_GRACE`) and carries no ChainLock; beyond that the node follows it and says so. A node that
+  does not follow a heavier branch now logs why (InstantLock, ChainLock, finality depth, checkpoint).
 - `tools/rollback_chain.py`: rolls a stopped node's chain back to a block (from the newest reorg anchor, seconds; a copy
   of the database is kept first), so it can follow a branch that forked deeper than the finality depth.
 - Explorer, network page: the ChainLock shows in red with how far it trails the tip when more than 20 blocks behind.

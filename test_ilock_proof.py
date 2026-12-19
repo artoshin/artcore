@@ -129,3 +129,30 @@ def test_the_lock_weight_history_survives_a_restart(tmp_path):
     old = Blockchain._from_snapshot(data, bc2.chain, True)
     assert old.lock_weights_at(h) is None and old.lock_weights_at(old.height) == old.lock_weights()
     bc2.store.close()
+
+
+def test_a_node_follows_a_branch_against_its_lock_only_once_it_leads_by_the_grace(capsys):
+    """Testnet 3, 19 December: a node held a lock the other side never saw, refused the other side's branch silently and
+    for ever (no ChainLock could settle it), and the two halves never re-joined."""
+    from test_chainlock import _validators
+    from test_reorg_anchors import relay
+    a, b = Blockchain(testnet=True), Blockchain(testnet=True)
+    m, alice = Wallet("fc-m"), Wallet("fc-alice")
+    for _ in range(6):
+        relay(a, b, _mine(a, alice.address))
+    vs = _validators(a, b, n=4)
+    pay = _transfer(a, alice, Wallet("fc-shop").address, 1)
+    steal = _transfer(b, alice, Wallet("fc-thief").address, 1)
+    assert a.add_transaction(pay)[0] and b.add_transaction(steal)[0]
+    for v in vs[:3]:                                          # a sees a lock on `pay` (3/4); b never does
+        assert a.add_ilock(sign_ilock(v, a.chain_id, a.height, alice.address, 1, pay.tx_hash()))[0]
+    fork_tip = a.height
+    grace = Blockchain.ILOCK_FORKCHOICE_GRACE
+    for i in range(grace):                                    # up to `grace` blocks ahead: still ours
+        blk = _mine(b, m.address)
+        ok, msg = a.submit_block(blk)
+        assert not ok and a.height == fork_tip, (i, msg)
+    assert "conflicts with an InstantLock" in capsys.readouterr().out          # said, once, why
+    ok, msg = a.submit_block(_mine(b, m.address))                               # more than `grace` ahead: followed
+    assert ok and a.chain[-1].hash == b.chain[-1].hash, msg
+    assert steal.tx_hash() in {t.tx_hash() for blk in a.chain[fork_tip:] for t in blk.transactions}

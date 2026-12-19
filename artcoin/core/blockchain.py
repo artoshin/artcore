@@ -2390,18 +2390,29 @@ class Blockchain:
         if fork_at is None:
             return False, "branch too long"
         branch.reverse()
+        heavier = self._work_sum(branch) > self._work_sum(self.chain[fork_at:])
         if fork_at < len(self.chain) - C.MAX_REORG_DEPTH:
-            return False, "fork deeper than the finality depth"
+            return self._refused(heavier, block, fork_at, "fork deeper than the finality depth "
+                                 f"({len(self.chain) - fork_at} blocks; tools/rollback_chain.py on the losing node)")
         if fork_at <= self.locked_height:
-            return False, f"fork below a ChainLock (block #{self.locked_height} is locked)"
+            return self._refused(heavier, block, fork_at, f"fork below a ChainLock (block #{self.locked_height} is locked)")
         hard = max(self.checkpoints.HARDCODED, default=0)
         if fork_at < hard:
-            return False, "fork before a hardcoded checkpoint"
+            return self._refused(heavier, block, fork_at, "fork before a hardcoded checkpoint")
         branch_locked = self._branch_lock(branch, fork_at)
-        if self._work_sum(branch) <= self._work_sum(self.chain[fork_at:]) and not branch_locked:
+        if not heavier and not branch_locked:
             return False, "less work"
-        if not branch_locked and self._branch_ilock_conflict(branch):
-            return False, "branch conflicts with an InstantLock"
+        if not branch_locked:
+            c = self._branch_ilock_conflict(branch)
+            if c is not None:
+                lead = self._ilock_grace_passed(branch, fork_at)
+                if not lead:
+                    return self._refused(True, block, fork_at, f"branch conflicts with an InstantLock this node holds "
+                                         f"({c[0][:16]}... nonce {c[1]}); followed only once it leads by more than "
+                                         f"{self.ILOCK_FORKCHOICE_GRACE} blocks of work or carries a ChainLock")
+                print(f"  ⚠  following a branch that conflicts with an InstantLock this node holds ({c[0][:16]}... nonce "
+                      f"{c[1]}): it leads by more than {self.ILOCK_FORKCHOICE_GRACE} blocks of work and no ChainLock "
+                      f"settles the race (fork at block {fork_at})", flush=True)
         ok, msg = self._adopt_chain(self.chain[:fork_at] + branch, fork_at)
         if not ok:
             # The caller answers "Orphan block" for every block whose branch was not adopted, so without this line a
@@ -2412,6 +2423,29 @@ class Blockchain:
                 print(f"  ⚠  reorg onto a heavier branch (fork at block {fork_at}, tip #{block.index}) failed: {msg}",
                       flush=True)
         return ok, msg
+
+    # InstantLock fork choice (node policy): a branch that contradicts a lock this node holds is not followed while it
+    # leads by up to this many blocks of work and carries no ChainLock. Beyond that it is followed (with a warning): with
+    # validators working, the locked side gets a ChainLock within CHAINLOCK_DEPTH blocks and wins; without one, holding
+    # out for ever split testnet 3 in two (19 December: each node held a different view of the locks, no side could get a
+    # ChainLock, and after MAX_REORG_DEPTH blocks they could never re-join).
+    ILOCK_FORKCHOICE_GRACE = 12
+
+    def _ilock_grace_passed(self, branch: list, fork_at: int) -> bool:
+        ours = self._work_sum(self.chain[fork_at:])
+        per_block = self._work_sum(self.chain[-1:]) or 1
+        return self._work_sum(branch) - ours > self.ILOCK_FORKCHOICE_GRACE * per_block
+
+    def _refused(self, heavier: bool, block, fork_at: int, why: str) -> Tuple[bool, str]:
+        """Refuse a competing branch; a HEAVIER one is logged (once per reason), so that a node staying on its own branch
+        says why. Testnet 3 split for an hour without a single line in either node's log."""
+        if heavier:
+            self.__dict__["last_reorg_error"] = f"#{block.index} (fork at {fork_at}): {why}"
+            if self.__dict__.get("_last_refusal_logged") != why:
+                self.__dict__["_last_refusal_logged"] = why
+                print(f"  ⚠  not following a heavier branch (fork at block {fork_at}, its tip #{block.index}): {why}",
+                      flush=True)
+        return False, why
 
     def _branch_lock(self, branch: list, fork_at: int) -> Optional[Block]:
         """A competing branch that carries a ChainLock (validators with > 2/3 of the weight attested one of its blocks, deep
@@ -2454,7 +2488,8 @@ class Blockchain:
         if fork_at < max(self.checkpoints.HARDCODED, default=0):
             return False, f"Reorg rejected: cannot roll back to before a checkpoint, to block #{fork_at}"
         if (fork_at < len(candidate) and self._branch_ilock_conflict(candidate[fork_at:])
-                and not self._branch_lock(candidate[fork_at:], fork_at)):
+                and not self._branch_lock(candidate[fork_at:], fork_at)
+                and not self._ilock_grace_passed(candidate[fork_at:], fork_at)):
             return False, "Reorg rejected: the candidate chain conflicts with an InstantLock"
         return self._adopt_chain(candidate, fork_at)
 
