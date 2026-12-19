@@ -38,7 +38,7 @@ def test_a_stall_after_the_spam_and_a_split_fail(tmp_path):
 
 
 def test_a_good_run_passes(tmp_path):
-    S = [_s(1, 6, 0, "spam"), _s(2, 12, 1, "spam"), _s(3, 7, 0, "after")]
+    S = [_s(1, 6, 0, "spam"), _s(2, 12, 5, "spam"), _s(3, 9, -1, "spam"), _s(4, 7, 0, "after")]
     U = [{"t": 1, "fee": 1, "mult": 1, "ok": True, "why": "", "block_after_s": 20, "dropped": 0, "spam": 1, "hash": "a"}]
     c = _run(tmp_path, S, U)
     assert all(x["ok"] for x in c.values()), c

@@ -80,6 +80,7 @@ class ILockStore:
         self.locked: Dict[Tuple[str, int], str] = {}          # (sender, nonce) -> tx hash, once over the threshold
         self.locked_at: Dict[str, float] = {}                 # tx hash -> unix time the lock was seen (for latency stats)
         self.changes = 0                                       # bumped on every new ilock (the node saves the store when it moved)
+        self.key_of: Dict[str, Tuple[str, int]] = {}           # tx hash -> (sender, nonce): ilock_status without a walk
 
     def add(self, m: dict) -> str:
         key = (m["from"], m["nonce"])
@@ -88,6 +89,7 @@ class ILockStore:
             if other != m["tx"] and m["validator"] in sigs:
                 self.equivocations.setdefault((m["validator"], m["from"], m["nonce"]), (sigs[m["validator"]], m))
         sigs = per_tx.setdefault(m["tx"], {})
+        self.key_of[m["tx"]] = key
         if m["validator"] in sigs:
             return ILOCK_KNOWN
         sigs[m["validator"]] = m
@@ -130,6 +132,7 @@ class ILockStore:
         for key in drop:
             for txh in self.by_key.pop(key, {}):
                 self.locked_at.pop(txh, None)
+                self.key_of.pop(txh, None)
             self.locked.pop(key, None)
         old = [k for k, (a, b) in self.equivocations.items() if b["height"] < tip - C.MAX_REORG_DEPTH]
         for k in old:

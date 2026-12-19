@@ -210,3 +210,67 @@ def test_a_mined_pair_keeps_its_ilocks_for_a_late_proof():
     assert (alice.address, 1) in a.ilocks.by_key                                 # still there after it is mined
     assert a.add_ilock(sign_ilock(vs[3], a.chain_id, a.height - 1, alice.address, 1, steal.tx_hash()))[0]
     assert set(a.ilocks.by_key[(alice.address, 1)]) == {pay.tx_hash(), steal.tx_hash()}
+
+
+def test_an_abstaining_validator_signs_the_mined_side_and_frees_the_others():
+    """Testnet 3, 19 December: three validators (exactly 2/3) signed one payment of a double spend, the seed's validator
+    signed neither, the other payment was mined -- and the three could not show their promise never became a lock, so
+    ChainLock waited 144 blocks (24 hours on mainnet). Now the node offers the abstaining validator the mined payment."""
+    from test_chainlock import _validators
+    from test_reorg_anchors import relay
+    a, b = Blockchain(testnet=True), Blockchain(testnet=True)
+    m, alice = Wallet("settle-m"), Wallet("settle-alice")
+    for _ in range(6):
+        relay(a, b, _mine(a, alice.address))
+    vs = _validators(a, b, n=4)
+    pay = _transfer(a, alice, Wallet("settle-shop").address, 1)
+    steal = _transfer(b, alice, Wallet("settle-thief").address, 1)
+    for v in vs[:2]:                                  # 2 of 4: no lock (needs > 2/3)
+        assert a.add_ilock(sign_ilock(v, a.chain_id, a.height, alice.address, 1, pay.tx_hash()))[0]
+    assert b.add_transaction(steal)[0]
+    blk = _mine(b, m.address)
+    assert a.submit_block(blk)[0]                     # a holds no lock: it takes the block with the other payment
+    todo = {v.address: a.ilock_todo(v.address) for v in vs}
+    assert todo[vs[0].address] == [] and todo[vs[1].address] == []          # they signed: nothing for them
+    for v in vs[2:]:
+        assert todo[v.address] == [{"from": alice.address, "nonce": 1, "tx": steal.tx_hash(), "mined": True}]
+        assert a.add_ilock(sign_ilock(v, a.chain_id, a.height, alice.address, 1, steal.tx_hash()))[0]
+        assert a.ilock_todo(v.address) == []                                 # signed: no longer offered
+    votes = a.ilock_votes(alice.address, 1, a.height - 1)
+    assert 3 * votes["txs"][steal.tx_hash()] >= votes["total"]              # the others can now show it: >= 1/3
+    # a mined payment nobody contradicted is never offered
+    assert all(not x.get("mined") or x["tx"] == steal.tx_hash() for v in vs for x in a.ilock_todo(v.address))
+
+
+def test_ilock_once_sends_a_lost_promise_again_and_never_signs_the_other(monkeypatch, tmp_path):
+    from artcoin.validator import standalone as SA
+    w = {"address": "ART1v", "public_key_hex": "", "private_key_hex": "11" * 32}
+    signed = {"_ilocks": {"ART1v": {"ART1s:1": {"tx": "aa" * 32, "h": 90}}}}
+    posts = []
+    monkeypatch.setattr(SA, "_REPOSTED", set())
+    monkeypatch.setattr(SA, "make_ilock", lambda w, cid, h, s, n, t: {"h": h, "tx": t})
+    monkeypatch.setattr(SA, "time", type("T", (), {"sleep": staticmethod(lambda s: None), "time": staticmethod(lambda: 0)}))
+    def api(node, path, method="GET", body=None, **k):
+        if path.startswith("/ilock/todo"):
+            return {"ok": True, "height": 100, "chain_id": "c", "todo": [{"from": "ART1s", "nonce": 1, "tx": "bb" * 32}]}
+        posts.append(body)
+        return {"ok": True}
+    monkeypatch.setattr(SA, "api", api)
+    assert SA.ilock_once("n", w, signed, str(tmp_path / "g.json")) == 0
+    assert posts == [{"h": 90, "tx": "aa" * 32}]          # its own promise again, at its own height; not the offered one
+    SA.ilock_once("n", w, signed, str(tmp_path / "g.json"))
+    assert len(posts) == 1                                 # once per nonce
+
+
+def test_promise_void_asks_the_extra_nodes(monkeypatch):
+    """--extra-node: an ilock that never reached the validator's own node may be on another one."""
+    from artcoin.validator import standalone as SA
+    answers = {"http://own": {"ok": True, "proof_rule": True, "weights_known": True, "total": 3, "txs": {"aa": 2}},
+               "http://seed": {"ok": True, "proof_rule": True, "weights_known": True, "total": 3, "txs": {"aa": 2, "bb": 1}}}
+    monkeypatch.setattr(SA, "api", lambda node, path, *a, **k: answers.get(node))
+    monkeypatch.setattr(SA, "EXTRA_NODES", [])
+    e = {"tx": "aa", "h": 5}
+    assert not SA._promise_void("http://own", {}, "ART1s:1", dict(e))
+    monkeypatch.setattr(SA, "EXTRA_NODES", ["http://seed"])
+    ee = dict(e)
+    assert SA._promise_void("http://own", {}, "ART1s:1", ee) and ee["void"]

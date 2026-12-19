@@ -691,7 +691,19 @@ async function confirmSend() {
     trackTx(out.hash);
     $('x-to').value = ''; $('x-amt').value = ''; $('x-amt').disabled = false; $('x-req').classList.add('hidden'); $('x-toh').textContent = ''; payReq = null; pending = null;
     hist.length = 0; show('done', false, true);
-  } catch (e) { err('r-err', e.message); }
+  } catch (e) {
+    // The network got busier between the review and the send (its minimum fee doubles every 10 % of fill above 50 %):
+    // show the fee it asks now and let the user send again with it -- never pay more without asking.
+    const m = /needs at least (\d+) artoshi/.exec(e.message || '');
+    if (m && pending) {
+      const need = BigInt(m[1]);                       // the node's figure is for this very transaction (memo included)
+      if (info && pending.amt + need > BigInt(info.balance)) err('r-err', 'The network is busy and the fee is now ₳' + fmtArt(need) + ': not enough ART for amount + fee.');
+      else {
+        pending.fee = need; $('r-fee').textContent = '₳' + fmtArt(need); $('r-tot').textContent = '₳' + fmtArt(pending.amt + need);
+        err('r-err', 'The network got busy while you were confirming. The fee is now ₳' + fmtArt(need) + ' (updated above): press Send again to pay it.');
+      }
+    } else err('r-err', e.message);
+  }
   busy(b, false); await saveSession();
 }
 

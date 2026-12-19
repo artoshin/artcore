@@ -123,7 +123,12 @@ ilocks to `ilocks.json` next to its chain database (every 30 s and on a clean st
 and on every new P2P link it sends the ilocks it holds, contested pairs first. The promise stays recorded (the validator still
 never signs another transaction for that nonce); it only stops blocking attestations. When the other side holds less
 than 1/3 (validators that signed neither), a lock could still form and the validator stays out until the conflicting
-block leaves the window, as before.
+block leaves the window, as before. To keep that rare, a validator that signed neither transaction is offered the MINED
+one (`GET /ilock/todo` lists it with `"mined": true` when ilocks for another transaction of that `(S, N)` exist) and signs
+it: the mined side then carries every validator that did not sign the other side, so unless the other side really got
+more than 2/3, the mined side reaches 1/3 and the others' promises are void. A validator offered a transaction for a
+nonce it already promised sends its own promise again (the same deterministic signature) instead. `standalone.py attest
+--extra-node URL` (repeatable) also asks other nodes for the votes.
 
 Every node must run v13 before `ILOCK_PROOF_HEIGHT`, and at least `2 x MAX_REORG_DEPTH` blocks before it, so its record
 of the lock weights covers every promise the rule can weigh.

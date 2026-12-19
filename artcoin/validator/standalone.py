@@ -629,10 +629,28 @@ def ilock_once(node, w, signed, guard_path=None, wait=10):
         return 0
     n = 0
     items = [(i["from"], i["nonce"], i["tx"]) for i in r.get("todo", [])]
-    for sender, nonce, txh in _guard_record_ilocks(guard_path, signed, w["address"], items, r["height"]):
+    allowed = _guard_record_ilocks(guard_path, signed, w["address"], items, r["height"])
+    for sender, nonce, txh in allowed:
         res = api(node, "/ilock", "POST", make_ilock(w, r["chain_id"], r["height"], sender, nonce, txh))
         n += 1 if res.get("ok") else 0
+    # Offered a transaction for a nonce this validator already promised to another one: the node lost (or never got) its
+    # ilock. Send that promise again -- the same signature, it is deterministic -- so the node and the other validators
+    # see it (once per nonce); never sign the offered one.
+    refused = [x for x in items if x not in allowed]
+    promises = signed.get("_ilocks", {}).get(w["address"], {})
+    for sender, nonce, txh in refused:
+        k = f"{sender}:{int(nonce)}"
+        e = promises.get(k)
+        if e is None or k in _REPOSTED:
+            continue
+        _REPOSTED.add(k)
+        api(node, "/ilock", "POST", make_ilock(w, r["chain_id"], int(e["h"]), sender, nonce, e["tx"]))
+    if items and not allowed:
+        time.sleep(1)                   # only offers it must refuse: do not ask again at once
     return n
+
+
+_REPOSTED = set()                       # "sender:nonce" whose promise ilock_once sent again
 
 
 try:
@@ -692,6 +710,9 @@ def _block_tainted(node, signed, validator, height, block_hash):
     return None
 
 
+EXTRA_NODES = []      # --extra-node: more nodes asked for the votes that make a promise void (rules v13)
+
+
 def _promise_void(node, signed, key, e):
     """True if the promise `e` for `key` ("sender:nonce") can no longer have become a lock, so attesting a block that
     contradicts it is not slashable (rules v13, docs/31-instant-lock.md section 6): from ILOCK_PROOF_HEIGHT the evidence
@@ -699,11 +720,17 @@ def _promise_void(node, signed, key, e):
     OTHER transactions for this nonce already hold >= 1/3 of it (no validator signs two). Remembered in the guard file.
     Before that rule, with weights the node does not know, or while the other side holds less: False (stay out)."""
     sender, _, nonce = key.rpartition(":")
-    v = api(node, f"/ilock/votes/{sender}/{nonce}?h={int(e['h'])}")
-    if not v or not v.get("ok") or not v.get("proof_rule") or not v.get("weights_known"):
-        return False
-    total = int(v.get("total") or 0)
-    other = sum(int(w) for t, w in (v.get("txs") or {}).items() if t != e["tx"])
+    other = total = 0
+    for n in [node] + [x for x in EXTRA_NODES if x != node]:
+        # its own node first; then the others (--extra-node): an ilock that never reached this validator's node may be on
+        # another one. Each answer stands on its own (every node checked the signatures it counts).
+        v = api(n, f"/ilock/votes/{sender}/{nonce}?h={int(e['h'])}")
+        if not v or not v.get("ok") or not v.get("proof_rule") or not v.get("weights_known"):
+            continue
+        total = int(v.get("total") or 0)
+        other = sum(int(w) for t, w in (v.get("txs") or {}).items() if t != e["tx"])
+        if total > 0 and 3 * other >= total:
+            break
     if total <= 0 or 3 * other < total:
         return False
     with _GUARD_LOCK:
@@ -824,6 +851,8 @@ def main():
                                         "proposals","propose","vote","finalize","exit",
                                         "attest"])
     p.add_argument("--wallet", help="Wallet JSON file")
+    p.add_argument("--extra-node", action="append", default=[], dest="extra_node",
+                   help="attest: another node to ask for InstantLock votes (repeatable), e.g. --extra-node http://149.28.21.138")
     p.add_argument("--node",   default="http://localhost:5000",
                    help="node URL; several separated by commas give failover: http://localhost:5001,http://other:5001")
     p.add_argument("--validator", help="Validator address (for stake/unstake)")
@@ -846,6 +875,7 @@ def main():
     p.add_argument("--once", action="store_true",
                    help="attest: run one round and exit")
     args = p.parse_args()
+    EXTRA_NODES[:] = [x.rstrip("/") for x in args.extra_node]
 
     cmds = {
         "status":     lambda: cmd_status(args.node, args.wallet),

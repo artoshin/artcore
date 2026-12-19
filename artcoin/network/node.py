@@ -386,6 +386,16 @@ def run_ilock_loop(chain_ref, wallets, state: dict, interval: float = 0.2, relay
                     ok, msg = c.add_ilock(m)
                     if ok and msg == "new" and relay:
                         relay(m)
+                # offered another transaction for a nonce it already promised: the store lost its ilock -- add it again
+                promises = getattr(guard, "ilocks", {}).get(w.address, {})
+                for sender, nonce, txh in [x for x in items if x not in allowed]:
+                    e = promises.get(f"{sender}:{int(nonce)}")
+                    if e is None:
+                        continue
+                    m = sign_ilock(w, c.chain_id, int(e["h"]), sender, nonce, e["tx"])
+                    ok, msg = c.add_ilock(m)
+                    if ok and msg == "new" and relay:
+                        relay(m)
         except Exception as e:
             print(f"  ⚠️ ilock loop: {e}")
         time.sleep(interval)

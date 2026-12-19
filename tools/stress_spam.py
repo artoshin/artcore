@@ -389,9 +389,13 @@ class SpamStress:
                            f"lag at the end {lags[-1]}" if after else "")))
         if gaps:
             bad = [g for g in gaps if g < 0]
-            checks.append(("the nodes stayed together (tips within 3 blocks)", max(gaps) <= 3 and not bad,
-                           f"largest gap {max(gaps)} blocks" + (f", {len(bad)} samples with a node not answering" if bad else "")
-                           + f", gap at the end {gaps[-1]}"))
+            good = [g for g in gaps if g >= 0]
+            # a gap of a few blocks for a moment is a block on its way; what counts is that they never drift apart
+            # and end on the same tip (a node that did not answer within 10 s is reported, not counted as a split)
+            checks.append(("the nodes stayed together (never more than 10 blocks apart, together at the end)",
+                           bool(good) and max(good) <= 10 and good[-1] <= 2,
+                           f"largest gap {max(good or [0])} blocks, gap at the end {good[-1] if good else '?'}"
+                           + (f"; {len(bad)} samples with a node not answering within 10 s" if bad else "")))
         D = d.get("doubles") or []
         if D:
             both = sum(1 for x in D if x["a_ok"] and x["b_ok"])

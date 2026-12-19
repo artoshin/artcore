@@ -1383,6 +1383,7 @@ class Blockchain:
         self._update_locks()           # on-chain attestations may complete a ChainLock
         self._record_lock_weights()    # rules v13: the weights a promise made now is measured against
         self._prune_ilocks()           # mined or expired InstantLocks are forgotten
+        self._note_settle_block(block)  # mined payments others had contradicted with ilocks (_ilock_settle)
 
         # Fee market update -- now feeds (fee, size) pairs so the
         # fee market can track a real artoshi/vB RATE (mempool.space-style),
@@ -1632,6 +1633,8 @@ class Blockchain:
         res = self.ilocks.add(m)
         if res == "new":
             self.ilocks.evaluate((m["from"], m["nonce"]), ws, time.time())
+            if m["nonce"] <= self.account_nonces.get(m["from"], 0):     # an ilock for an already used nonce: settle it
+                self.__dict__.setdefault("_settle_keys", set()).add((m["from"], m["nonce"]))
         return True, res
 
     def ilock_conflict(self, tx: Transaction) -> Optional[str]:
@@ -1645,13 +1648,14 @@ class Blockchain:
 
     def ilock_status(self, tx_hash: str) -> dict:
         """{locked, weight_pct, validators} of an unmined transaction."""
-        for (snd, n), per_tx in self.ilocks.by_key.items():
-            if tx_hash in per_tx:
-                ws = self.ilock_weights()
-                tot = sum(ws.values()) or 1
-                w = sum(ws.get(v, 0) for v in per_tx[tx_hash])
-                return {"locked": self.ilocks.locked.get((snd, n)) == tx_hash, "weight_pct": round(w * 100 / tot, 1),
-                        "validators": len(per_tx[tx_hash])}
+        key = self.ilocks.key_of.get(tx_hash)
+        per_tx = self.ilocks.by_key.get(key) if key else None
+        if per_tx and tx_hash in per_tx:
+            ws = self.ilock_weights()
+            tot = sum(ws.values()) or 1
+            w = sum(ws.get(v, 0) for v in per_tx[tx_hash])
+            return {"locked": self.ilocks.locked.get(key) == tx_hash, "weight_pct": round(w * 100 / tot, 1),
+                    "validators": len(per_tx[tx_hash])}
         return {"locked": False, "weight_pct": 0.0, "validators": 0}
 
     def ilock_votes(self, sender: str, nonce: int, height: int) -> dict:
@@ -1691,7 +1695,68 @@ class Blockchain:
                     out.append({"from": snd, "nonce": t.nonce, "tx": t.tx_hash()})
                 if self.ilocks.locked.get(key) != t.tx_hash():
                     break                      # later nonces wait until this one is locked
+        out += self._ilock_settle(address)
         return out
+
+    def _ilock_settle(self, address: str) -> List[dict]:
+        """Mined payments `address` should lock now although they left the mempool: a (sender, nonce) it signed nothing
+        for, whose mined transaction others contradicted with ilocks for ANOTHER one. A validator that abstained puts its
+        weight on the mined side, so the side that was mined carries every validator that did not sign the other one: when
+        that other one never got > 2/3, the mined side then holds >= 1/3 and every validator that signed the other one can
+        show its promise never became a lock (votes(), rules v13). Testnet 3, 19 December: the seed's validator, too busy
+        to sign either payment of a double spend, left the other three without that proof, and ChainLock waited 144 blocks
+        (24 hours with mainnet's 10-minute blocks). Signing the mined side is what an honest validator would have done."""
+        out = []
+        cache = self.__dict__.setdefault("_settle_cache", {})
+        cand = self.__dict__.setdefault("_settle_keys", set())     # kept by _note_settle_block / _add_ilock: few keys
+        for key in list(cand):
+            per_tx = self.ilocks.by_key.get(key)
+            if per_tx is None:
+                cand.discard(key)                          # pruned
+                continue
+            if any(address in sigs for sigs in per_tx.values()):
+                continue
+            snd, n = key
+            if n > self.account_nonces.get(snd, 0):
+                continue                                   # undone by a reorg: the mempool path decides again
+            mh = self._mined_tx_hash(snd, n, cache)
+            if mh is None or all(h == mh for h in per_tx):
+                continue                                   # nobody contradicted the mined one: nothing to settle
+            out.append({"from": snd, "nonce": n, "tx": mh, "mined": True})
+        if len(cache) > 50_000:
+            cache.clear()
+        return out
+
+    def _note_settle_block(self, block) -> None:
+        """Remember the (sender, nonce) pairs of `block` whose mined transaction differs from one that has ilocks."""
+        by_key = self.ilocks.by_key if self.__dict__.get("_ilocks") is not None else None
+        if not by_key:
+            return
+        cand = self.__dict__.setdefault("_settle_keys", set())
+        for t in block.transactions[1:]:
+            per_tx = by_key.get((t.sender, t.nonce))
+            if per_tx and any(h != t.tx_hash() for h in per_tx):
+                cand.add((t.sender, t.nonce))
+
+    def _mined_tx_hash(self, sender: str, nonce: int, cache: dict) -> Optional[str]:
+        """Hash of the mined transaction of `sender` with `nonce` in the last 2 x MAX_REORG_DEPTH blocks, or None."""
+        c = cache.get((sender, nonce))
+        if c is not None:
+            h, idx, bh = c
+            if idx < len(self.chain) and self.chain[idx].hash == bh:
+                return h
+        floor = len(self.chain) - 2 * C.MAX_REORG_DEPTH
+        for ref in reversed(self.address_tx_refs(sender)):
+            if (ref >> _REF_BITS) < floor:
+                break
+            bt = self.tx_ref(ref)
+            if bt is None:
+                continue
+            b, tx = bt
+            if tx.sender == sender and tx.nonce == nonce and tx.tx_type in FEE_TYPES:
+                cache[(sender, nonce)] = (tx.tx_hash(), b.index, b.hash)
+                return tx.tx_hash()
+        return None
 
     def block_ilock_conflict(self, block: Block) -> Optional[Tuple[str, int]]:
         """(sender, nonce) of a transaction in `block` that conflicts with a lock this node holds, else None."""
@@ -1749,8 +1814,11 @@ class Blockchain:
                     continue
                 if self.ilocks.add({k: m[k] for k in ("validator", "pk", "height", "from", "nonce", "tx", "sig")}) == "new":
                     n += 1
+            cand = self.__dict__.setdefault("_settle_keys", set())
             for key in list(self.ilocks.by_key):
                 self.ilocks.evaluate(key, ws, time.time())
+                if key[1] <= self.account_nonces.get(key[0], 0):
+                    cand.add(key)
         return n
 
     def _prune_ilocks(self):

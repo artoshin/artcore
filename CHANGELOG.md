@@ -23,6 +23,19 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **A double spend no longer stalls ChainLock for MAX_REORG_DEPTH blocks** (node and validator policy). 19 December
+  spam test: three validators (exactly 2/3 of the lock weight) signed one payment of a double spend, the seed's
+  validator -- too busy -- signed neither, and the other payment was mined. The three could not show that their promise
+  never became a lock, and ChainLock waited 144 blocks: 24 hours with mainnet's 10-minute blocks, and anyone could do it
+  again with a cheap double spend. Now a validator that signed neither payment is offered the mined one
+  (`/ilock/todo`, `"mined": true`) and signs it, so the mined side carries everyone who did not sign the other side and
+  reaches 1/3 unless the other side really held > 2/3; a validator offered a payment for a nonce it already promised
+  sends that promise again instead (its ilock was lost), and never signs the other; `standalone.py attest
+  --extra-node URL` asks more nodes for the votes. `ilock_status` (every `/tx` lookup) no longer walks the ilock store.
+- Wallet 0.7.2: when the network gets busier between the review and the send, the review shows the fee it now asks
+  and the user presses Send again (it used to fail with "Network busy"). Nothing is paid without asking.
+- `tools/stress_spam.py`: "the nodes stayed together" now means never more than 10 blocks apart and together at the
+  end; a node that did not answer within 10 s is reported, not counted as a split.
 - **A busy peer keeps its link** (node policy). Testnet 3, 19 December spam test: each peer had a hard limit of 1,000
   messages a minute, and the seed dropped the Ubuntu node's link -- silently -- when thousands of relayed transactions
   and ilocks (and the ilock pool sent again on every reconnect) went past it; the two halves mined apart for minutes. Now
