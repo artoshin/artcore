@@ -44,7 +44,9 @@ export class ArtcoinClient {
     });
     let d = null;
     try { d = await r.json(); } catch (e) { /* not JSON */ }
-    if (!r.ok && !(d && d.ok === false)) throw new NodeError((d && (d.error || d.msg)) || `HTTP ${r.status} on ${path}`, r.status, d);
+    // Every non-2xx answer throws, with the node's status and message. A busy node answers 429 with a JSON body
+    // ({ok:false, error}); returned as data, it read as a zero balance and nonce 1.
+    if (!r.ok) throw new NodeError((d && (d.error || d.msg)) || `HTTP ${r.status} on ${path}`, r.status, d);
     return d;
   }
 
@@ -104,7 +106,12 @@ export class ArtcoinClient {
   /** POST a signed transaction body. Resolves to { hash, id } where id is what an action created (token, listing...). */
   async submit(signed) {
     const { hash, ...body } = signed;
-    const d = await this.post('/tx/receive', body);
+    let d;
+    try { d = await this.post('/tx/receive', body); } catch (e) {
+      // A refused transaction comes back as 400 {ok:false, msg}: keep the node's reason, and its status (429 = retry later).
+      if (e instanceof NodeError && e.body && e.body.ok === false) throw new NodeError(e.body.error || e.body.msg || e.message, e.status, e.body);
+      throw e;
+    }
     if (!d || !d.ok) throw new NodeError((d && (d.error || d.msg)) || 'Rejected', 400, d);
     return { hash, id: createdId(hash), message: d.msg };
   }

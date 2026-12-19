@@ -25,7 +25,7 @@ export const NO_RESCUE = '0'.repeat(64);
 
 /** SHA-256 of the LM-OTS (RFC 8554, SHA256_N32_W4) public key of the seed's rescue key (core.rescue.commitment). */
 export function rescueCommitment(entropyHex, account = 0) {
-  entropyHex = needHex(entropyHex, 0, 'entropy');
+  entropyHex = needEntropy(entropyHex);
   const m = sha256Hex(entropyHex + utf8Hex('ARTCOIN-V2-RESCUE') + u32Hex(account));
   const I = sha256Hex(m + utf8Hex('I')).slice(0, 32), q = u32Hex(0), sd = sha256Hex(m + utf8Hex('SEED'));
   let ys = '';
@@ -75,11 +75,37 @@ export function verifyText(publicKeyHex, text, signatureHex) {
   }
 }
 
+/**
+ * The node's signature rule for transactions (artcoin/core/security.py verify_signature): a signature whose first byte
+ * is 0x30 is read as DER, anything else as raw r||s (64 bytes, low S). So a DER signature is accepted, and a raw one
+ * that happens to start with 0x30 is refused (signTransaction never makes one). docs/TX_HASH_SPEC.md.
+ */
+export function verifyNodeSignature(publicKeyHex, text, signatureHex) {
+  try {
+    const sigHex = needHex(signatureHex, 0, 'signature');
+    if (!sigHex.startsWith('30')) return verifyText(publicKeyHex, text, sigHex);
+    const pub = needHex(publicKeyHex, 0, 'public key').slice(0, 128);
+    if (pub.length !== 128) return false;
+    const sig = secp256k1.Signature.fromDER(sigHex);
+    if (sig.hasHighS()) return false;                       // libsecp256k1 (the node) refuses high S too
+    return secp256k1.verify(sig, sha256(utf8ToBytes(text)), '04' + pub);
+  } catch (e) {
+    return false;
+  }
+}
+
 // ---- BIP39 seed phrases (same scheme as artcoin/wallet/wallet.py) ----
+/** Seed entropy is 16 bytes (12 words) or 32 bytes (24 words), as in artcoin/core/rescue.py: anything else (an empty
+ * string, a typo) would give a key anyone can work out. */
+function needEntropy(v) {
+  v = needHex(v, 0, 'entropy');
+  if (v.length !== 32 && v.length !== 64) throw new Error('Seed entropy must be 16 bytes (12 words) or 32 bytes (24 words)');
+  return v;
+}
+
 export function entropyToMnemonic(entropyHex) {
-  entropyHex = needHex(entropyHex, 0, 'entropy');
+  entropyHex = needEntropy(entropyHex);
   const ent = hexToBytes(entropyHex);
-  if (ent.length !== 16 && ent.length !== 32) throw new Error('Seed entropy must be 16 bytes (12 words) or 32 bytes (24 words)');
   const csBits = ent.length / 4;
   const cs = parseInt(sha256Hex(entropyHex).slice(0, csBits / 4), 16);
   const bits = Array.from(ent).map((b) => b.toString(2).padStart(8, '0')).join('') + cs.toString(2).padStart(csBits, '0');
@@ -112,7 +138,7 @@ export function generateMnemonic(words = 12) {
 
 /** Account 0: sha256(entropy || "ARTCOIN-V2-SEED"). Account i >= 1: sha256(entropy || "ARTCOIN-V2-ACCT" || u32be(i)). */
 export function privateKeyFromEntropy(entropyHex, account = 0) {
-  entropyHex = needHex(entropyHex, 0, 'entropy');
+  entropyHex = needEntropy(entropyHex);
   if (!Number.isInteger(account) || account < 0 || account > 0xffffffff) throw new Error('account must be 0..2^32-1');
   return account === 0 ? sha256Hex(entropyHex + utf8Hex('ARTCOIN-V2-SEED'))
                        : sha256Hex(entropyHex + utf8Hex('ARTCOIN-V2-ACCT') + u32Hex(account));

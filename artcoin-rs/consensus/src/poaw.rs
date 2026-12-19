@@ -34,6 +34,24 @@ fn extend_hash(block_hash: &str, length: usize) -> String {
 
 /// `hash_to_grid`: `block_hash.ljust(64, "0")` extended to 256 hex digits, each digit = a cell (0-15).
 /// Returns `None` if a character is not a hex digit (Python's `int(c, 16)` would raise).
+/// The hex a block's art is drawn from (`poaw.art_seed`): from `art_seed_height` (rules v14) the SHA-256 of the block
+/// hash's 32 bytes, before it the block hash itself.
+pub fn art_seed(block_hash: &str, height: u64, art_seed_height: u64) -> String {
+    if height >= art_seed_height {
+        if let Some(b) = hex_bytes(block_hash) {
+            return artcoin_crypto::sha256_hex(&b);
+        }
+    }
+    block_hash.to_string()
+}
+
+fn hex_bytes(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
 pub fn hash_to_grid(block_hash: &str) -> Option<Grid> {
     let mut padded = String::from(block_hash);
     while padded.chars().count() < 64 {
@@ -134,4 +152,21 @@ pub fn nft_rarity_q(total: u64, era: u64) -> (&'static str, u64) {
         }
     }
     ("Common", 5)
+}
+
+#[cfg(test)]
+mod art_seed_tests {
+    use super::*;
+
+    /// rules v14: the same values as Python's poaw.art_seed / aesthetic_score_q (test_art_seed.py)
+    #[test]
+    fn art_seed_matches_python() {
+        let h = "000001a8159fac9667197ec32d8529ff7b9bb555d688dbb9920bffbc4258af73";
+        let s = art_seed(h, 47_000, 47_000);
+        assert_eq!(s, "8b9e6ae0aea5e05d798e5132d0e3d24b6eb8fc0c49d12f894edea15287c4ee93");
+        assert_eq!(aesthetic_score_q(&s), Some((664, 10000, 9870, 6503, 6474)));
+        assert_eq!(art_seed(h, 46_999, 47_000), h);
+        assert_eq!(art_seed(h, 5, u64::MAX), h);
+        assert_eq!(art_seed("xyz", 5, 0), "xyz");
+    }
 }

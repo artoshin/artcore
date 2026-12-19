@@ -196,7 +196,7 @@ class Blockchain:
                    timestamp=0, nonce=0, miner="genesis",
                    difficulty=0, merkle_root=mr)
         g.hash      = g.compute_hash()
-        g.art_score = aesthetic_score(g.hash)
+        g.art_score = self._art_of(g)
         self.chain.append(g)
         self.utxo.process_block(g)
         self.checkpoints.HARDCODED[0] = g.hash
@@ -1277,7 +1277,7 @@ class Blockchain:
             return False, tx_msg
 
         # Art score (used for stats/display -- computed for every block)
-        block.art_score = aesthetic_score(block.hash)
+        block.art_score = self._art_of(block)
 
         # NFT -- mint interval doubles (gets rarer) each halving era
         # (era0: every block, era1: every 8 blocks, era2: 16, era3: 32, ...)
@@ -1288,7 +1288,7 @@ class Blockchain:
             rarity, boost  = nft_rarity_q(block.art_score["total_q"], era_num)
             nft = ArtNFT.create(block.hash, block.index, block.miner,
                                 block.art_score["total"], era_num, rarity, boost,
-                                timestamp=block.timestamp)
+                                timestamp=block.timestamp, art_hash=block.art_score.get("art_hash"))
             self.nfts[nft.nft_id] = nft
             block.nft = nft.to_dict()
 
@@ -2359,6 +2359,17 @@ class Blockchain:
         if len(order) > 100_000:
             while len(order) > 80_000:
                 self.confirmed_tx_hashes.discard(order.popleft())
+
+    @staticmethod
+    def _art_of(block) -> dict:
+        """The block's aesthetic score, from its art seed (rules v14); "art_hash" is the seed when it is not the block hash,
+        so that explorers and wallets draw the same picture the score was computed from."""
+        from .poaw import art_seed
+        seed = art_seed(block.hash, block.index)
+        sc = aesthetic_score(seed)
+        if seed != block.hash:
+            sc["art_hash"] = seed
+        return sc
 
     @staticmethod
     def _work_sum(blocks) -> int:

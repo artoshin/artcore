@@ -318,14 +318,24 @@ def _mp_worker(prefix, suffix, target, start, stop, step, counter, found_q, stop
             return
 
 
+def _art_seed(h):
+    """The block's art is drawn from sha256 of its hash (rules v14, core/poaw.art_seed; testnet blocks before 47,000 used
+    the hash itself -- this display does not tell them apart)."""
+    try:
+        return hashlib.sha256(bytes.fromhex(h)).hexdigest()
+    except ValueError:
+        return h
+
+
 def _found(candidate, nonce, h, ts, started, hashes, index):
-    score = aesthetic_score(h)
+    art = _art_seed(h)
+    score = aesthetic_score(art)
     elapsed = time.time() - started
     print(f"\n  {BD}{GR}🎉 BLOCK #{index} FOUND!{RS}")
     print(f"  Hash     : {h[:24]}...")
     print(f"  Art Score: {score['total']:.4f}")
     print(f"  Nonce    : {nonce:,} | {elapsed:.2f}s | {hashes/max(elapsed,1e-9):,.0f} H/s")
-    grid = hash_to_grid(h)
+    grid = hash_to_grid(art)
     for row in grid[::2]:  # compressed view
         ln = ""
         for v in row: ch = pixel_char(v); ln += f"{CY if v >= 8 else DM}{ch}{ch}{RS}"

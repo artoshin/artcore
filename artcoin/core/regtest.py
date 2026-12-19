@@ -46,6 +46,7 @@ class RegtestConfig:
         _c.ARTNFT_TRANSFER_HEIGHT = 1
         _c.ILOCK_ACTIVATION_HEIGHT = 1
         _c.ILOCK_PROOF_HEIGHT = 1
+        _c.ART_SEED_HEIGHT = 1
         _c.FAIR_MINT_ACTIVATION_HEIGHT = 1
         _c.SHIELD_ACTIVATION_HEIGHT = 1
         _c.SHIELD_CAP_BPS        = 0       # no custody caps (tests that exercise them set them themselves)

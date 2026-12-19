@@ -1,7 +1,7 @@
 // artcoin-sdk: keys, addresses, transactions, every action type, a node client and the wallet-extension provider.
 export {
   sha256Hex, sha256Utf8, bytesToHex, hexToBytes, NO_RESCUE, rescueCommitment, deriveAddress, isValidAddress,
-  publicKeyFromPrivate, signText, verifyText, entropyToMnemonic, mnemonicToEntropy, generateMnemonic,
+  publicKeyFromPrivate, signText, verifyText, verifyNodeSignature, entropyToMnemonic, mnemonicToEntropy, generateMnemonic,
   privateKeyFromEntropy,
 } from './crypto.js';
 export { ARTOSHI, toArtoshi, fromArtoshi } from './units.js';

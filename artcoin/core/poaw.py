@@ -24,6 +24,20 @@ def _extend_hash(block_hash: str, length: int = 256) -> str:
     return ext[:length]
 
 
+def art_seed(block_hash: str, height: int) -> str:
+    """The hex the block's art is drawn from. Rules v14 (C.ART_SEED_HEIGHT): sha256 of the block hash's 32 bytes. A mined
+    hash starts with as many zero digits as the difficulty demands, and those zeros became the top rows of the grid: the
+    rarity drifted with the difficulty (16 leading zeros made Mythic ~14x more common). A second SHA-256 is uniform at
+    every difficulty. Before the activation height (testnet's early blocks) the block hash itself, as before."""
+    from . import constants as C
+    if height >= C.ART_SEED_HEIGHT:
+        try:
+            return hashlib.sha256(bytes.fromhex(block_hash)).hexdigest()
+        except ValueError:
+            return block_hash
+    return block_hash
+
+
 def hash_to_grid(block_hash: str) -> List[List[int]]:
     """hex hash -> 16x16 grid (values 0-15)"""
     h = _extend_hash(block_hash.ljust(64, "0"), GRID_SIZE * GRID_SIZE)

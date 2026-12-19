@@ -223,6 +223,8 @@ ILOCK_ACTIVATION_HEIGHT     = 0           # InstantLock (rules v12, docs/31-inst
 ILOCK_PROOF_MAX_SIGS        = 256         # most ilocks one "lock" proof may list
 ILOCK_PROOF_HEIGHT          = 0           # rules v13: "ilock_attest" evidence must prove the lock FORMED (> 2/3 of the lock weight at
                                           # the promise's height); a promise that never became a lock binds nobody (docs/31 section 6)
+ART_SEED_HEIGHT             = 0           # rules v14: a block's art (score, rarity, the NFT's pattern) is drawn from sha256(block hash), not
+                                          # the block hash: mined hashes start with zeros, which skewed the rarity as the difficulty rose
 FAIR_MINT_ACTIVATION_HEIGHT = 52_500      # token_fair_* and app_fee: with the assets on mainnet (testnet / regtest lower)
 FAIR_MAX_MINTS              = 10_000_000  # most lots one fair token may offer
 FAIR_MAX_PER_TX             = 20          # most lots one token_fair_mint may take (the token may set fewer)

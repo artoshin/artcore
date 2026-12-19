@@ -23,6 +23,21 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Rules v14: the art no longer drifts with the difficulty** (consensus; testnet from block 47,000, mainnet from its
+  genesis; reported in issue #2). A block's art -- its aesthetic score, its ArtNFT's rarity and pattern -- is drawn from
+  `sha256(block hash bytes)` (`poaw.art_seed`, `C.ART_SEED_HEIGHT`) instead of the block hash. A mined hash starts with
+  as many zero digits as the difficulty demands, and those zeros became the top rows of the grid: with 16 leading zeros
+  a Mythic was ~14x more common than the table intends, with today's testnet 6-8 a little rarer. A second SHA-256 is
+  uniform at every difficulty. The ArtNFT's `art_hash` is the seed (its id is unchanged), and a block's `art_score`
+  carries `art_hash` too, so explorers and wallets draw the picture the score was computed from. Rust:
+  `poaw::art_seed`, `Params::art_seed_height` (a params file without the key = never: the committed golden chains are
+  unchanged). The consensus parameters hash changes: every node must run this release before block 47,000.
+- **JavaScript SDK fixes** (issue #3): a non-2xx reply now always throws `NodeError` with the node's status and
+  message -- a busy node's 429 used to be returned as data, so `balance()` read 0 and `nextNonce()` 1; `toArtoshi`
+  refuses exponent-form numbers with more than 8 decimals (`1e-9` used to become 0); `verifyTransaction` follows the
+  node's signature rule (DER accepted, a raw signature starting with `0x30` refused; new `verifyNodeSignature`);
+  `privateKeyFromEntropy`, `rescueCommitment` and `entropyToMnemonic` require 16 or 32 bytes of entropy (an empty
+  string gave a key anyone could work out). docs/TX_HASH_SPEC.md documents the `0x30` rule.
 - **Two nodes with different views of the InstantLocks no longer split for good** (node policy). Testnet 3, 19 December,
   09:35: double spends sent to two nodes (by the spam tool's retry, now fixed) left each node holding locks the other
   never saw; at block 42,004 both mined a block, and the seed refused the other side's heavier branch because it

@@ -1051,12 +1051,14 @@ impl Chain {
             self.state.assets = a;
         }
         let idx = block.index as u64;
-        let (_, _, _, _, total_q) = poaw::aesthetic_score_q(&block.hash)
+        let seed = poaw::art_seed(&block.hash, idx, self.p.art_seed_height);   // rules v14
+        let (_, _, _, _, total_q) = poaw::aesthetic_score_q(&seed)
             .ok_or_else(|| BlockError::Invalid("hash is not hex".into()))?;
         let era = rewards::era(&self.p, idx);
         if rewards::nft_should_mint(&self.p, idx, era) {
             let (rarity, boost) = poaw::nft_rarity_q(total_q, era);
-            let nft = Nft::mint(&block.hash, idx, &block.miner, total_q, era, rarity, boost, block.timestamp);
+            let mut nft = Nft::mint(&block.hash, idx, &block.miner, total_q, era, rarity, boost, block.timestamp);
+            nft.art_hash = seed;
             self.state.nfts.insert(nft.nft_id.clone(), nft);
         }
         for tx in txs {

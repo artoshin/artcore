@@ -42,6 +42,8 @@ export function isValidAddress(address: unknown): boolean;
 export function publicKeyFromPrivate(privateKeyHex: string): string;
 export function signText(privateKeyHex: string, text: string): string;
 export function verifyText(publicKeyHex: string, text: string, signatureHex: string): boolean;
+/** The node's transaction signature rule: first byte 0x30 = DER, otherwise raw r||s (low S). */
+export function verifyNodeSignature(publicKeyHex: string, text: string, signatureHex: string): boolean;
 export function entropyToMnemonic(entropyHex: string): string;
 export function mnemonicToEntropy(phrase: string): string;
 export function generateMnemonic(words?: 12 | 24): string;

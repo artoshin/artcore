@@ -60,7 +60,7 @@ class ArtNFT:
     def create(cls, block_hash: str, block_idx: int, miner: str,
                art_score: float, era: int, rarity: str, boost_pct: int,
                symmetry: float = 0.0, entropy: float = 0.0,
-               timestamp: Optional[int] = None) -> "ArtNFT":
+               timestamp: Optional[int] = None, art_hash: Optional[str] = None) -> "ArtNFT":
         """
         `timestamp` (a block's own timestamp) is now an explicit
         argument instead of defaulting to wall-clock time.time(). Every
@@ -74,7 +74,7 @@ class ArtNFT:
         ts = int(timestamp) if timestamp is not None else int(time.time())
         return cls(
             nft_id=nft_id, block_idx=block_idx, block_height=block_idx,
-            miner=miner, art_score=art_score, art_hash=block_hash,
+            miner=miner, art_score=art_score, art_hash=art_hash or block_hash,   # the art seed (rules v14)
             symmetry_score=round(symmetry, 4), entropy_score=round(entropy, 4),
             era=era, rarity=rarity, boost_pct=boost_pct, owner=miner,
             timestamp=ts, mint_timestamp=ts)

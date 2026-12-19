@@ -1,5 +1,5 @@
 // Transactions: hashing, fees and signing. Same as artcoin/core/models.py Transaction (docs/TX_HASH_SPEC.md).
-import { sha256Utf8, signText, verifyText, deriveAddress } from './crypto.js';
+import { sha256Utf8, signText, verifyNodeSignature, deriveAddress } from './crypto.js';
 import { toInt } from './units.js';
 
 export const ZERO_ADDRESS = '0'.repeat(64);
@@ -68,7 +68,7 @@ export function signTransaction(key, t) {
 /** Check a signed transaction body the same way the node does: hash, signature, and that the key owns the sender. */
 export function verifyTransaction(tx) {
   try {
-    return deriveAddress(tx.public_key) === tx.sender && verifyText(tx.public_key, txHash(tx), tx.signature);
+    return deriveAddress(tx.public_key) === tx.sender && verifyNodeSignature(tx.public_key, txHash(tx), tx.signature);
   } catch (e) {
     return false;
   }

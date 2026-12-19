@@ -180,3 +180,66 @@ test('fair mint builders and app fees', async () => {
   assert.throws(() => withAppFee(m, { to: app, amount: 0 }), /1 artoshi/);
   assert.throws(() => withAppFee(m, { to: 'nope', amount: 1 }), /Invalid/);
 });
+
+// ---- issue #3 (hypothesis-next) ----
+import { signText, privateKeyFromEntropy, rescueCommitment, verifyNodeSignature, NodeError } from '../src/index.js';
+import { secp256k1 } from '@noble/curves/secp256k1';
+
+test('a busy node (429) is an error, not a zero balance or nonce 1', async () => {
+  const fetch = async (url, o = {}) => ({ ok: false, status: 429, json: async () => ({ ok: false, error: 'Rate limit exceeded' }) });
+  const c = new ArtcoinClient({ network: 'testnet', node: 'http://x', fetch });
+  await assert.rejects(c.balance(w.address), (e) => e instanceof NodeError && e.status === 429 && /Rate limit/.test(e.message));
+  await assert.rejects(c.nextNonce(w.address), (e) => e.status === 429);
+  await assert.rejects(c.transaction('ab'.repeat(32)), (e) => e.status === 429);
+  // a refused transaction keeps the node's reason and status
+  const refuse = async (url, o = {}) => o.method === 'POST'
+    ? { ok: false, status: 400, json: async () => ({ ok: false, msg: 'Insufficient balance' }) }
+    : { ok: true, status: 200, json: async () => ({ chain_id: CHAINS.testnet, next_nonce: 1 }) };
+  const c2 = new ArtcoinClient({ network: 'testnet', node: 'http://x', fetch: refuse });
+  await assert.rejects(c2.send(w, actions.claim()), (e) => e.status === 400 && /Insufficient balance/.test(e.message));
+  // a missing transaction is still null
+  const missing = async () => ({ ok: false, status: 404, json: async () => ({ error: 'Not found' }) });
+  assert.equal(await new ArtcoinClient({ network: 'testnet', node: 'http://x', fetch: missing }).transaction('ab'.repeat(32)), null);
+});
+
+test('toArtoshi refuses exponent-form numbers with more than 8 decimals instead of rounding them', () => {
+  assert.throws(() => toArtoshi(1e-9), /8 decimals/);
+  assert.throws(() => toArtoshi(0.000000123456789), /8 decimals/);
+  assert.throws(() => toArtoshi('1e-9'), /8 decimals/);
+  assert.equal(toArtoshi(1e-8), 1n);
+  assert.equal(toArtoshi(1.5e-7), 15n);
+  assert.equal(toArtoshi(1e21), 100000000000000000000000000000n);
+  assert.equal(toArtoshi(-2e-8), -2n);
+});
+
+test('verifyTransaction follows the node: DER accepted, raw starting with 0x30 refused', () => {
+  const body = { ...actions.transfer(other.address, 50000), nonce: 1, chain_id: CHAINS.testnet, fee: minFee(''), timestamp: 1700000000 };
+  const s = w.signTransaction(body);
+  const der = secp256k1.Signature.fromCompact(s.signature).toDERHex();
+  assert.ok(der.startsWith('30'));
+  assert.ok(verifyTransaction({ ...s, signature: der }));
+  assert.ok(!verifyTransaction({ ...s, amount: 50001, signature: der }));
+  const high = secp256k1.Signature.fromCompact(s.signature);
+  const highDer = new secp256k1.Signature(high.r, secp256k1.CURVE.n - high.s).toDERHex();
+  assert.ok(!verifyTransaction({ ...s, signature: highDer }));          // high S refused, as libsecp256k1 does
+  let raw30 = null;
+  for (let t = 0; t < 4000 && !raw30; t++) {
+    const b = { ...s, timestamp: 1700000000 + t };
+    const sig = signText(PY.priv0, txHash(b));
+    if (sig.startsWith('30')) raw30 = { ...b, signature: sig };
+  }
+  assert.ok(raw30, 'found a raw signature starting with 0x30');
+  assert.ok(!verifyTransaction(raw30));
+  assert.ok(!verifyNodeSignature(w.spendKey, 'x', ''));
+});
+
+test('seed entropy must be 16 or 32 bytes', () => {
+  for (const bad of ['', '00', 'ab'.repeat(15), 'ab'.repeat(20)]) {
+    assert.throws(() => privateKeyFromEntropy(bad), /16 bytes/);
+    assert.throws(() => rescueCommitment(bad), /16 bytes/);
+    assert.throws(() => entropyToMnemonic(bad), /16 bytes/);
+  }
+  const e = mnemonicToEntropy(M12);
+  assert.equal(privateKeyFromEntropy(e), PY.priv0);
+  assert.equal(rescueCommitment(e), PY.rescue0);
+});

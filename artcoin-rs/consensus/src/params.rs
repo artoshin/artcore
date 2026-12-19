@@ -69,6 +69,9 @@ pub struct Params {
     /// rules v13: first block whose `ilock_attest` evidence must show the lock formed (`C.ILOCK_PROOF_HEIGHT`; a params file
     /// without the key = never, the v12 rule)
     pub ilock_proof_height: u64,
+    /// rules v14: first block whose art is drawn from sha256(block hash) (`C.ART_SEED_HEIGHT`; a params file without the
+    /// key = never, the block hash itself)
+    pub art_seed_height: u64,
     /// most ilocks a v13 "lock" proof may list (`C.ILOCK_PROOF_MAX_SIGS`)
     pub ilock_proof_max_sigs: usize,
     /// Community Grants address ("" = none: its share of ArtName payments goes to the validator pool); `C.GRANTS_ADDRESS`
@@ -152,6 +155,7 @@ impl Params {
             fair_mint_activation_height: 52_500, // with the assets
             ilock_activation_height: 0,          // InstantLock: from the mainnet's genesis
             ilock_proof_height: 0,               // rules v13 evidence: from the mainnet's genesis
+            art_seed_height: 0,                  // rules v14 art seed: from the mainnet's genesis
             ilock_proof_max_sigs: 256,
             grants_address: String::new(),
             shield_activation_height: 210_000, // EARLIEST height; the pool also needs governance (feature_governance)
@@ -183,6 +187,7 @@ impl Params {
             fair_mint_activation_height: 1,
             ilock_activation_height: 1,
             ilock_proof_height: 1,
+            art_seed_height: 1,
             launch_timestamp: 0,
             unshield_delay: 1,
             shield_activation_height: 1,
@@ -279,6 +284,7 @@ impl Params {
             // optional: parameter files written before rules v12 do not have it (= never)
             ilock_activation_height: get("ILOCK_ACTIVATION_HEIGHT").map_or(u64::MAX, |v| v as u64),
             ilock_proof_height: get("ILOCK_PROOF_HEIGHT").map_or(u64::MAX, |v| v as u64),
+            art_seed_height: get("ART_SEED_HEIGHT").map_or(u64::MAX, |v| v as u64),
             ilock_proof_max_sigs: get("ILOCK_PROOF_MAX_SIGS").map_or(256, |v| v as usize),
             grants_address: grants_address_from([0, 1, 2, 3, 4, 5].map(|i| get(&format!("GRANTS_ADDR_{i}")).unwrap_or(0))),
             // optional: parameter files written before the shield pool do not have it (= live from block 1)

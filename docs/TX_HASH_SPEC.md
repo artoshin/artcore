@@ -58,6 +58,10 @@ Two encodings are accepted:
   and the browser extension send.
 * **DER**: starts with `0x30`, as produced by libsecp256k1 (`coincurve`), low-S as well.
 
+The node tells them apart by the first byte only: `0x30` means DER. So a raw signature whose `r` happens to begin with the
+byte `0x30` (about 1 in 256) is read as DER and refused; a signer that makes raw signatures must sign again (a new
+timestamp) when that happens, as the SDK's `signTransaction` does. `verifyTransaction` in the SDK applies the same rule.
+
 A high-S signature is refused in both encodings. The node checks that `public_key` hashes to `sender` (address rule in
 [29-address-v1.md](29-address-v1.md)) and verifies the signature with the first 64 bytes of `public_key`.
 

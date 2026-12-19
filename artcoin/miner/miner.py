@@ -4,7 +4,7 @@ import time
 from typing import Optional
 
 from ..core.models import Block
-from ..core.poaw import aesthetic_score
+from ..core.poaw import aesthetic_score, art_seed
 from . import fastpow
 
 
@@ -54,7 +54,7 @@ class ArtMiner:
                 self._total_hashes += nonce - c0 + 1
                 candidate.nonce = nonce
                 candidate.hash = h
-                score = aesthetic_score(h)
+                score = aesthetic_score(art_seed(h, candidate.index))   # the node's score (rules v14 seed)
                 elapsed = time.time() - start
 
                 if self.verbose:
