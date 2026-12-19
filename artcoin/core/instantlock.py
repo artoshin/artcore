@@ -114,7 +114,12 @@ class ILockStore:
         drop = []
         for key, per_tx in self.by_key.items():
             newest = max((m["height"] for sigs in per_tx.values() for m in sigs.values()), default=0)
-            if key[1] <= mined_nonce_of(key[0]) or newest < tip - C.MAX_REORG_DEPTH:
+            if len(per_tx) > 1:
+                # a contested (sender, nonce): kept while a validator may still need to show that the losing transaction
+                # could no longer become a lock (votes(); rules v13), whether or not one of them is mined
+                if newest < tip - 2 * C.MAX_REORG_DEPTH:
+                    drop.append(key)
+            elif key[1] <= mined_nonce_of(key[0]) or newest < tip - C.MAX_REORG_DEPTH:
                 drop.append(key)
         for key in drop:
             for txh in self.by_key.pop(key, {}):

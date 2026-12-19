@@ -93,6 +93,10 @@ pub struct Chain {
     /// rules v12 InstantLock evidence: the last MAX_REORG_DEPTH+1 blocks as `(height, hash, [(sender, nonce, tx hash)])` of
     /// their user transactions (Python reads `bc.chain` directly)
     recent_txs: VecDeque<(i128, String, Vec<(String, i128, String)>)>,
+    /// rules v13: `(height, capped lock weights)` whenever they changed, kept for 2 x MAX_REORG_DEPTH blocks
+    /// (`Blockchain._lockw_hist`); `lockw_from` = the first height known (a chain continued from a snapshot)
+    lockw_hist: Vec<(i128, BTreeMap<String, u128>)>,
+    lockw_from: i128,
     confirmed: HashSet<String>,
     confirmed_order: VecDeque<String>,
 }
@@ -158,7 +162,7 @@ impl Chain {
         state.utxo.set_unshield_delay(p.unshield_delay);
         let mut recent_txs = VecDeque::new();
         recent_txs.push_back((0, g.hash.clone(), Vec::new()));
-        Chain { p, testnet, ctx, state, genesis: g, recent, recent_miners: Vec::new(), recent_txs, confirmed: HashSet::new(), confirmed_order: VecDeque::new() }
+        Chain { p, testnet, ctx, state, genesis: g, recent, recent_miners: Vec::new(), recent_txs, lockw_hist: Vec::new(), lockw_from: 0, confirmed: HashSet::new(), confirmed_order: VecDeque::new() }
     }
 
     /// Continue from a snapshot instead of replaying the chain. `tail` = the last blocks (consecutive, ending at
@@ -207,7 +211,10 @@ impl Chain {
             .rev()
             .map(|b| (b.index, b.hash.clone(), Self::user_tx_keys(b)))
             .collect();
-        let mut c = Chain { p, testnet, ctx, state, genesis: fresh.genesis.clone(), recent, recent_miners, recent_txs, confirmed: HashSet::new(), confirmed_order: VecDeque::new() };
+        let mut c = Chain { p, testnet, ctx, state, genesis: fresh.genesis.clone(), recent, recent_miners, recent_txs, lockw_hist: Vec::new(), lockw_from: height as i128, confirmed: HashSet::new(), confirmed_order: VecDeque::new() };
+        // (the snapshot carries no history: it starts at the snapshot's height, like Python with a pre-v13 snapshot)
+        let ws = c.lock_weights_now(height as i128);
+        c.lockw_hist.push((height as i128, ws));
         c.state.utxo.set_maturity(c.p.coinbase_maturity);
         c.state.utxo.set_unshield_delay(c.p.unshield_delay);
         c.remember(confirmed);
@@ -523,7 +530,11 @@ impl Chain {
                 Ok(validator)
             }
             Some("ilock_attest") => {
-                if keys(d) != ["attest", "ilock", "kind", "pk", "validator"] {
+                // rules v13: the evidence also carries "lock" and must show that the lock formed (> 2/3 of the lock
+                // weight at the promise's height)
+                let proof = block_index >= self.p.ilock_proof_height.min(i128::MAX as u64) as i128;
+                let want: &[&str] = if proof { &["attest", "ilock", "kind", "lock", "pk", "validator"] } else { &["attest", "ilock", "kind", "pk", "validator"] };
+                if keys(d) != want {
                     return Err(invalid());
                 }
                 let validator = s(&d["validator"]).ok_or_else(invalid)?;
@@ -541,6 +552,27 @@ impl Chain {
                 let at_h = int0(&at["height"]).ok_or_else(invalid)?;
                 let at_hash = s(&at["hash"]).filter(|x| hex64(x)).ok_or_else(invalid)?;
                 let at_sig = s(&at["sig"]).filter(|x| !x.is_empty()).ok_or_else(invalid)?;
+                let mut lock: Vec<(String, String, i128, String)> = Vec::new();
+                if proof {
+                    let lk = match &d["lock"] {
+                        PyJson::Arr(v) => v,
+                        _ => return Err(invalid()),
+                    };
+                    if lk.is_empty() || lk.len() > self.p.ilock_proof_max_sigs {
+                        return Err(invalid());
+                    }
+                    for e in lk {
+                        let e = e.as_obj().ok_or_else(invalid)?;
+                        if keys(e) != ["height", "pk", "sig", "validator"] {
+                            return Err(invalid());
+                        }
+                        let h = int0(&e["height"]).ok_or_else(invalid)?;
+                        let sig = s(&e["sig"]).filter(|x| !x.is_empty()).ok_or_else(invalid)?;
+                        let v = s(&e["validator"]).filter(|x| sender_ok(x)).ok_or_else(invalid)?;
+                        let vpk = s(&e["pk"]).ok_or_else(invalid)?;
+                        lock.push((v, vpk, h, sig));
+                    }
+                }
                 if chain_id != self.state.chain_id {
                     return Err("Chain ID mismatch".into());
                 }
@@ -573,15 +605,39 @@ impl Chain {
                     return Err("The attested block is not in this chain".into());
                 }
                 let lo = il_h.max(tip - depth).max(1);
-                for (h, _, keys) in self.recent_txs.iter() {
-                    if *h < lo || *h > at_h {
-                        continue;
-                    }
-                    if keys.iter().any(|(snd, n, txh)| *snd == il_from && *n == il_nonce && *txh != il_tx) {
-                        return Ok(validator);
-                    }
+                let found = self.recent_txs.iter().any(|(h, _, keys)| {
+                    *h >= lo && *h <= at_h && keys.iter().any(|(snd, n, txh)| *snd == il_from && *n == il_nonce && *txh != il_tx)
+                });
+                if !found {
+                    return Err("No transaction of the attested chain contradicts the ilock".into());
                 }
-                Err("No transaction of the attested chain contradicts the ilock".into())
+                if !proof {
+                    return Ok(validator);
+                }
+                if il_h < tip - 2 * depth {
+                    return Err("The ilock is too old to weigh its lock".into());
+                }
+                let ws = match self.lock_weights_at(il_h) {
+                    Some(w) if !w.is_empty() => w,
+                    _ => return Err(format!("The lock weights at block {} are not known", il_h)),
+                };
+                let mut signers: BTreeSet<String> = BTreeSet::new();
+                signers.insert(validator.clone());
+                for (v, vpk, h, sig) in lock {
+                    if signers.contains(&v) {
+                        return Err("The lock names a validator twice".into());
+                    }
+                    if !Self::sig_ok(&Self::ilock_tuple(chain_id, &v, h, &il_from, il_nonce, &il_tx, &vpk, &sig)) {
+                        return Err("Invalid lock signature".into());
+                    }
+                    signers.insert(v);
+                }
+                let total: u128 = ws.values().sum();
+                let have: u128 = signers.iter().map(|v| ws.get(v).copied().unwrap_or(0)).sum();
+                if 3 * have <= 2 * total {
+                    return Err("The evidence does not show a formed lock (its signers held at most 2/3 of the lock weight)".into());
+                }
+                Ok(validator)
             }
             _ => Err(invalid()),
         }
@@ -1084,7 +1140,47 @@ impl Chain {
         if idx == 1 {
             self.state.block1_ts = Some(block.timestamp);
         }
+        self.record_lock_weights(idx as i128);
         Ok(())
+    }
+
+    /// `Blockchain.lock_weights` at height `h` (the tip): capped weights of the active, unslashed validators with stake.
+    fn lock_weights_now(&self, h: i128) -> BTreeMap<String, u128> {
+        if h < self.p.validator_phase_start as i128 {
+            return BTreeMap::new();
+        }
+        let w: BTreeMap<String, u128> = self
+            .state
+            .registry
+            .get_active(&self.p, h)
+            .filter(|v| v.slash_count == 0 && v.stake > 0)
+            .map(|v| (v.address.clone(), (100 + v.nft_boost as u128) * v.stake as u128))
+            .collect();
+        if w.len() >= self.p.chainlock_min_validators { crate::fork::cap_lock_weights(&w) } else { BTreeMap::new() }
+    }
+
+    /// `Blockchain._record_lock_weights`
+    fn record_lock_weights(&mut self, h: i128) {
+        let ws = self.lock_weights_now(h);
+        while self.lockw_hist.last().map_or(false, |e| e.0 >= h) {
+            self.lockw_hist.pop();
+        }
+        if self.lockw_hist.last().map_or(true, |e| e.1 != ws) {
+            self.lockw_hist.push((h, ws));
+        }
+        let keep = 2 * self.p.max_reorg_depth as i128;
+        let base = self.lockw_hist.iter().filter(|e| e.0 <= h - keep).count();
+        if base > 1 {
+            self.lockw_hist.drain(..base - 1);
+        }
+    }
+
+    /// `Blockchain.lock_weights_at`: the lock weights right after block `height`, or None if not known here.
+    pub fn lock_weights_at(&self, height: i128) -> Option<BTreeMap<String, u128>> {
+        if height < self.lockw_from || height > self.state.tip_height as i128 || self.lockw_hist.first().map_or(true, |e| e.0 > height) {
+            return None;
+        }
+        self.lockw_hist.iter().take_while(|e| e.0 <= height).last().map(|e| e.1.clone())
     }
 
     pub fn state_view(&self) -> Json {

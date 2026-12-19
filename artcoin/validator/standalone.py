@@ -580,16 +580,30 @@ def _guard_write(path, signed):
 
 def _guard_record_ilock(path, signed, validator, sender, nonce, txh, height):
     """InstantLock: True if this validator may lock `txh` for (sender, nonce) -- never a second transaction for one nonce."""
+    return bool(_guard_record_ilocks(path, signed, validator, [(sender, nonce, txh)], height))
+
+
+def _guard_record_ilocks(path, signed, validator, items, height):
+    """The items [(sender, nonce, tx hash)] this validator may lock now, remembered on disk in ONE write before any is
+    signed. It used to rewrite (and fsync) the whole guard file for every single ilock: under a flood of a few thousand
+    payments the validator spent its time writing the file and locked almost nothing (testnet 3, 19 December)."""
     with _GUARD_LOCK:
         d = signed.setdefault("_ilocks", {}).setdefault(validator, {})
-        k = f"{sender}:{int(nonce)}"
-        if k in d:
-            return d[k]["tx"] == txh
-        d[k] = {"tx": txh, "h": int(height)}
-        for kk in [kk for kk, e in d.items() if e["h"] < int(height) - 300]:
-            del d[kk]
-        _guard_write(path, signed)
-        return True
+        ok, changed = [], False
+        for sender, nonce, txh in items:
+            k = f"{sender}:{int(nonce)}"
+            if k in d:
+                if d[k]["tx"] == txh:
+                    ok.append((sender, nonce, txh))
+                continue
+            d[k] = {"tx": txh, "h": int(height)}
+            ok.append((sender, nonce, txh))
+            changed = True
+        if changed:
+            for kk in [kk for kk, e in d.items() if e["h"] < int(height) - 300]:
+                del d[kk]
+            _guard_write(path, signed)
+        return ok
 
 
 def ilock_hash(validator, height, sender, nonce, txh, chain_id):
@@ -614,10 +628,9 @@ def ilock_once(node, w, signed, guard_path=None, wait=10):
         time.sleep(60)          # InstantLock not active yet (or this wallet is not a validator): look again in a minute
         return 0
     n = 0
-    for item in r.get("todo", []):
-        if not _guard_record_ilock(guard_path, signed, w["address"], item["from"], item["nonce"], item["tx"], r["height"]):
-            continue
-        res = api(node, "/ilock", "POST", make_ilock(w, r["chain_id"], r["height"], item["from"], item["nonce"], item["tx"]))
+    items = [(i["from"], i["nonce"], i["tx"]) for i in r.get("todo", [])]
+    for sender, nonce, txh in _guard_record_ilocks(guard_path, signed, w["address"], items, r["height"]):
+        res = api(node, "/ilock", "POST", make_ilock(w, r["chain_id"], r["height"], sender, nonce, txh))
         n += 1 if res.get("ok") else 0
     return n
 
@@ -670,10 +683,33 @@ def _block_tainted(node, signed, validator, height, block_hash):
             v = got[1]
         for k, txh in v[2]:
             e = promises.get(k)
-            if e is not None and h >= int(e["h"]) and e["tx"] != txh:
+            if e is not None and h >= int(e["h"]) and e["tx"] != txh and not e.get("void"):
+                if _promise_void(node, signed, k, e):
+                    continue
                 return f"block #{h} holds a payment that contradicts an InstantLock this validator signed ({k[:16]}...)"
         h, hx = h - 1, v[1]
     return None
+
+
+def _promise_void(node, signed, key, e):
+    """True if the promise `e` for `key` ("sender:nonce") can no longer have become a lock, so attesting a block that
+    contradicts it is not slashable (rules v13, docs/31-instant-lock.md section 6): from ILOCK_PROOF_HEIGHT the evidence
+    must show the lock formed -- signers with > 2/3 of the lock weight at the promise's height -- and the ilocks of the
+    OTHER transactions for this nonce already hold >= 1/3 of it (no validator signs two). Remembered in the guard file.
+    Before that rule, with weights the node does not know, or while the other side holds less: False (stay out)."""
+    sender, _, nonce = key.rpartition(":")
+    v = api(node, f"/ilock/votes/{sender}/{nonce}?h={int(e['h'])}")
+    if not v or not v.get("ok") or not v.get("proof_rule") or not v.get("weights_known"):
+        return False
+    total = int(v.get("total") or 0)
+    other = sum(int(w) for t, w in (v.get("txs") or {}).items() if t != e["tx"])
+    if total <= 0 or 3 * other < total:
+        return False
+    with _GUARD_LOCK:
+        e["void"] = True
+    print(f"  {YL}! promise {key[:16]}...:{nonce} never became a lock (the other transaction holds {100 * other // total}% "
+          f"of the lock weight): attesting the chain that mined it is safe{RS}")
+    return True
 
 
 def _guard_record(path, signed, validator, height, block_hash):

@@ -144,3 +144,10 @@ fn replay(file: &str) {
 fn instantlock_slashing_golden_chain() {
     replay("golden_chain_ilock.json");
 }
+
+/// Rules v13 (ILOCK_PROOF_HEIGHT): "ilock_attest" evidence must carry the other validators' ilocks showing that the lock
+/// formed (> 2/3 of the lock weight at the promise's height); 8 broken variants refused, as the Python node decided.
+#[test]
+fn instantlock_lock_proof_golden_chain() {
+    replay("golden_chain_ilock_proof.json");
+}

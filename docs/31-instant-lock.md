@@ -80,7 +80,7 @@ Race: if a sender broadcasts two conflicting transactions at the same moment, va
 neither may reach 2/3. Then neither is locked, and the block decides, as today. Honest validators are never slashed for this
 because each signs only one.
 
-## 6. Slashing evidence (consensus, rules v12)
+## 6. Slashing evidence (consensus, rules v12; v13 in 6.1)
 
 `validator_slash` gains a `kind` field; the existing payload becomes `kind: "attest"` (default when absent, so old evidence
 stays valid).
@@ -93,6 +93,37 @@ stays valid).
 
 Both are checked only from the evidence and the chain, so every node reaches the same verdict. Effect: as in
 27-chainlocks.md section 6. Golden vectors for both kinds, accepted and refused, in Python and Rust.
+
+### 6.1 Rules v13: only a lock that formed binds (`ILOCK_PROOF_HEIGHT`)
+
+From `ILOCK_PROOF_HEIGHT` (mainnet: genesis; testnet 3: block 45,000) `kind: "ilock_attest"` evidence also carries
+`lock`: a list (1 to `ILOCK_PROOF_MAX_SIGS` = 256 entries) of the other validators' ilocks for the same `(S, N, T)`,
+each `{validator, pk, height, sig}`. It is valid only if the accused and the validators listed held **more than 2/3 of
+the lock weight at the height of the accused's ilock**, each listed once and each signature valid. The weights come from
+a record every node keeps of the lock weights of the last `2 x MAX_REORG_DEPTH` blocks (in the chainstate snapshot, not
+in the state hash); stake bonded after the promise does not count. An ilock older than `2 x MAX_REORG_DEPTH` blocks
+before the evidence can no longer be weighed and is refused.
+
+Why: a promise that never became a lock was relied on by nobody. Under the v12 rule it still made its signer slashable,
+so in a double spend split between two nodes (testnet 3, 19 December: one side's validators promised T, the other side's
+T', no lock formed, a miner took T') every validator that promised the losing transaction had to refuse every block
+until the conflicting one left the `MAX_REORG_DEPTH` window: no ChainLock for 144 blocks (24 hours on mainnet), caused
+by two transactions sent to two nodes.
+
+Safety is unchanged: a lock on T and a ChainLock on a branch with T' each need more than 2/3 of the weight, so
+validators with more than 1/3 signed both, and the evidence against each of them now carries the lock that formed.
+
+Validators (`standalone.py attest`, the node's attest loop): a promise for T no longer binds once the ilocks of the
+other transactions for `(S, N)` hold **at least 1/3** of the weight at the promise's height (no validator signs two, so
+T can never have reached more than 2/3), and the v13 rule applies from the next block on. `GET
+/ilock/votes/<sender>/<nonce>?h=<promise height>` gives the weights per transaction; the node keeps contested `(S, N)`
+pairs for `2 x MAX_REORG_DEPTH` blocks even after one side is mined. The promise stays recorded (the validator still
+never signs another transaction for that nonce); it only stops blocking attestations. When the other side holds less
+than 1/3 (validators that signed neither), a lock could still form and the validator stays out until the conflicting
+block leaves the window, as before.
+
+Every node must run v13 before `ILOCK_PROOF_HEIGHT`, and at least `2 x MAX_REORG_DEPTH` blocks before it, so its record
+of the lock weights covers every promise the rule can weigh.
 
 ## 7. Interfaces
 

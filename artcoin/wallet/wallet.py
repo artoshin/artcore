@@ -322,17 +322,22 @@ class Wallet:
              "a": {"height": int(a["height"]), "tx": a["tx"], "sig": a["sig"]},
              "b": {"height": int(b["height"]), "tx": b["tx"], "sig": b["sig"]}}), **kw)
 
-    def ilock_attest_slash_tx(self, blockchain, ilock: dict, attestation, **kw):
-        """InstantLock (rules v12): report a validator that locked a payment and then attested a block of this chain that
-        contradicts it (or a descendant of one)."""
+    def ilock_attest_slash_tx(self, blockchain, ilock: dict, attestation, lock=None, **kw):
+        """InstantLock: report a validator that locked a payment and then attested a block of this chain that contradicts
+        it (or a descendant of one). From rules v13 (C.ILOCK_PROOF_HEIGHT) `lock` is required: the other validators'
+        ilocks for the same transaction (dicts with validator, pk, height, sig), which with the accused held > 2/3 of the
+        lock weight at the ilock's height -- the lock formed."""
         at = attestation.to_dict() if hasattr(attestation, "to_dict") else dict(attestation)
         if at["sender"] != ilock["validator"]:
             raise ValueError("the ilock and the attestation must be by the same validator")
-        return self.create_action(blockchain, "validator_slash", memo=self._j(
-            {"kind": "ilock_attest", "validator": ilock["validator"], "pk": ilock["pk"],
+        d = {"kind": "ilock_attest", "validator": ilock["validator"], "pk": ilock["pk"],
              "ilock": {"height": int(ilock["height"]), "from": ilock["from"], "nonce": int(ilock["nonce"]),
                        "tx": ilock["tx"], "sig": ilock["sig"]},
-             "attest": {"height": int(at["nonce"]), "hash": at["memo"], "sig": at["signature"]}}), **kw)
+             "attest": {"height": int(at["nonce"]), "hash": at["memo"], "sig": at["signature"]}}
+        if lock is not None:
+            d["lock"] = [{"validator": m["validator"], "pk": m["pk"], "height": int(m["height"]), "sig": m["sig"]}
+                         for m in lock if m["validator"] != ilock["validator"]]
+        return self.create_action(blockchain, "validator_slash", memo=self._j(d), **kw)
 
     def stake_tx(self, blockchain, validator: str, amount_art, **kw):
         return self.create_action(blockchain, "stake", memo=self._j(

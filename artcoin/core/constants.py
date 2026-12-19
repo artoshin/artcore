@@ -220,6 +220,9 @@ AMM_FEE_BPS             = 30                      # constant-product pools: 0.30
 AMM_MINIMUM_LIQUIDITY   = 1_000                   # LP shares locked forever by the first deposit of every pool
 # Fair mint (docs/21-assets.md section 2b): a token that anyone mints in fixed lots, like an inscription token.
 ILOCK_ACTIVATION_HEIGHT     = 0           # InstantLock (rules v12, docs/31-instant-lock.md): ilocks + slashing evidence; locks need the ChainLock set
+ILOCK_PROOF_MAX_SIGS        = 256         # most ilocks one "lock" proof may list
+ILOCK_PROOF_HEIGHT          = 0           # rules v13: "ilock_attest" evidence must prove the lock FORMED (> 2/3 of the lock weight at
+                                          # the promise's height); a promise that never became a lock binds nobody (docs/31 section 6)
 FAIR_MINT_ACTIVATION_HEIGHT = 52_500      # token_fair_* and app_fee: with the assets on mainnet (testnet / regtest lower)
 FAIR_MAX_MINTS              = 10_000_000  # most lots one fair token may offer
 FAIR_MAX_PER_TX             = 20          # most lots one token_fair_mint may take (the token may set fewer)

@@ -4,6 +4,27 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,000; mainnet from genesis):
+
+- **A double spend no longer stops the ChainLock for 144 blocks.** Testnet 3, 19 December, during the spam test: two
+  transactions for one sender and nonce reached two nodes; the validators split, no lock formed, a miner took one, and
+  every validator that had promised the other refused every block until the conflicting one left the 144-block window
+  (they would have been slashed: an `ilock_attest` needed only their own promise). Now the evidence must show that the
+  lock formed -- it carries the other validators' ilocks (`lock`), which with the accused held more than 2/3 of the
+  lock weight at the promise's height -- and a validator attests again once the other side's ilocks hold at least 1/3
+  (the promised transaction can then never have been locked). Safety is unchanged: a lock and a conflicting ChainLock
+  still need more than 1/3 of the weight to sign both. Nodes keep the lock weights of the last 288 blocks (in the
+  snapshot); `GET /ilock/votes/<sender>/<nonce>?h=` shows a validator the weights; contested nonces are kept until they
+  leave that window. Rust core and a new golden vector (`golden_chain_ilock_proof.json`, 8 refused variants) included.
+  **Every node must run this release before block 44,712 (288 blocks before the activation).**
+- **Validators lock many payments without rewriting their guard file for each.** Under the spam a validator rewrote
+  (and fsync'd) the whole double-signing guard for every ilock, so almost no payment got locked; the promises of one
+  round are now recorded in one write (`standalone.py`, the node's ilock loop).
+- `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
+  one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
+  accident (a request that timed out is sent again unchanged, to the same node).
+- Explorer, network page: the ChainLock shows in red with how far it trails the tip when more than 20 blocks behind.
+
 Mempool (node policy, no consensus change):
 
 - **A busy mempool asks for a higher fee.** Up to 59 % full the normal minimum; from 60 % it doubles for every further

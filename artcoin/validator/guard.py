@@ -77,11 +77,44 @@ class AttestGuard:
             self._save()
             return True
 
+    def record_ilocks(self, validator: str, items, height: int) -> list:
+        """record_ilock for many [(sender, nonce, tx)] with ONE write of the file (it was one fsync'd rewrite per ilock,
+        which under a flood left the validator writing files instead of locking payments). Returns the items allowed."""
+        with self._lock:
+            d = self.ilocks.setdefault(validator, {})
+            ok, changed = [], False
+            for sender, nonce, txh in items:
+                k = f"{sender}:{int(nonce)}"
+                prev = d.get(k)
+                if prev is not None:
+                    if prev["tx"] == txh:
+                        ok.append((sender, nonce, txh))
+                    continue
+                d[k] = {"tx": txh, "h": int(height)}
+                ok.append((sender, nonce, txh))
+                changed = True
+            if changed:
+                for kk in [kk for kk, e in d.items() if e["h"] < int(height) - ILOCK_KEEP]:
+                    del d[kk]
+                self._save()
+            return ok
+
+    def mark_void(self, validator: str, sender: str, nonce: int) -> None:
+        """A promise that can no longer have become a lock (rules v13): it no longer keeps this validator from attesting.
+        It stays recorded, so the validator still never locks another transaction for that nonce."""
+        with self._lock:
+            e = self.ilocks.get(validator, {}).get(f"{sender}:{int(nonce)}")
+            if e is not None and not e.get("void"):
+                e["void"] = True
+                self._save()
+
     def locked_by(self, validator: str) -> Dict[tuple, dict]:
-        """{(sender, nonce): {"tx", "h"}} this validator has locked (recent ones)."""
+        """{(sender, nonce): {"tx", "h"}} this validator has locked (recent ones), without the void promises."""
         with self._lock:
             out = {}
             for k, e in self.ilocks.get(validator, {}).items():
+                if e.get("void"):
+                    continue
                 snd, _, n = k.rpartition(":")
                 out[(snd, int(n))] = dict(e)
             return out

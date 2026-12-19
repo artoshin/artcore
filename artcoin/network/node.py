@@ -313,7 +313,7 @@ def run_attest_loop(chain_ref, wallets, state: dict, interval: float = 1.0, rela
             for w in wallets:
                 promises = guard.locked_by(w.address) if hasattr(guard, "locked_by") else {}
                 for item in c.attest_todo(w.address):
-                    if promises and _attest_contradicts(c, item["height"], item["hash"], promises):
+                    if promises and _attest_contradicts(c, item["height"], item["hash"], promises, guard, w.address):
                         continue                         # InstantLock: never attest a block against our own lock (slashable)
                     if not guard.record(w.address, item["height"], item["hash"]):
                         continue                         # a different block was signed at this height: never sign twice
@@ -326,14 +326,36 @@ def run_attest_loop(chain_ref, wallets, state: dict, interval: float = 1.0, rela
         time.sleep(interval)
 
 
-def _attest_contradicts(c, height: int, block_hash: str, promises: dict) -> bool:
-    """Does the block (height, hash) of our chain, or an ancestor since our oldest ilock promise, contradict a promise?"""
+def _attest_contradicts(c, height: int, block_hash: str, promises: dict, guard=None, validator=None) -> bool:
+    """Does the block (height, hash) of our chain, or an ancestor since our oldest ilock promise, contradict a promise that
+    still binds us? A promise binds no more once it can no longer have become a lock (promise_void; rules v13)."""
     from ..core.instantlock import attest_conflict
     if height >= len(c.chain) or c.chain[height].hash != block_hash:
         return True                                      # not on our chain: do not sign what we cannot check
     from ..core import constants as C
-    lo = max(0, min(p["h"] for p in promises.values()) - 2, height - C.MAX_REORG_DEPTH)
-    return attest_conflict(c.chain[lo:height + 1], promises, height) is not None
+    promises = dict(promises)
+    while promises:
+        lo = max(0, min(p["h"] for p in promises.values()) - 2, height - C.MAX_REORG_DEPTH)
+        k = attest_conflict(c.chain[lo:height + 1], promises, height)
+        if k is None:
+            return False
+        if not promise_void(c.ilock_votes(k[0], k[1], promises[k]["h"]), promises[k]["tx"]):
+            return True
+        promises.pop(k)
+        if guard is not None and validator and hasattr(guard, "mark_void"):
+            guard.mark_void(validator, k[0], k[1])
+    return False
+
+
+def promise_void(votes: dict, txh: str) -> bool:
+    """From Blockchain.ilock_votes: True if the promise for `txh` can no longer have become a lock -- the ilocks of the
+    other transactions for that nonce hold >= 1/3 of the lock weight at the promise's height (no validator signs two),
+    and the slashing rule that needs a formed lock (C.ILOCK_PROOF_HEIGHT) applies from the next block on."""
+    if not votes.get("proof_rule") or not votes.get("weights_known"):
+        return False
+    total = int(votes.get("total") or 0)
+    other = sum(int(w) for t, w in (votes.get("txs") or {}).items() if t != txh)
+    return total > 0 and 3 * other >= total
 
 
 def run_ilock_loop(chain_ref, wallets, state: dict, interval: float = 0.2, relay=None, guard=None):
@@ -346,11 +368,12 @@ def run_ilock_loop(chain_ref, wallets, state: dict, interval: float = 0.2, relay
         try:
             c = chain_ref[0]
             for w in wallets:
-                for item in c.ilock_todo(w.address):
-                    h = c.height
-                    if not guard.record_ilock(w.address, item["from"], item["nonce"], item["tx"], h):
-                        continue                         # another transaction was locked for this nonce: never sign twice
-                    m = sign_ilock(w, c.chain_id, h, item["from"], item["nonce"], item["tx"])
+                todo, h = c.ilock_todo(w.address), c.height
+                items = [(i["from"], i["nonce"], i["tx"]) for i in todo]
+                allowed = guard.record_ilocks(w.address, items, h) if hasattr(guard, "record_ilocks") else \
+                    [x for x in items if guard.record_ilock(w.address, *x, h)]
+                for sender, nonce, txh in allowed:       # (a nonce locked for another transaction is never signed twice)
+                    m = sign_ilock(w, c.chain_id, h, sender, nonce, txh)
                     ok, msg = c.add_ilock(m)
                     if ok and msg == "new" and relay:
                         relay(m)
@@ -766,6 +789,19 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         with c._lock:
             height, cid = c.height, c.chain_id
         return jsonify({"ok": True, "validator": addr, "chain_id": cid, "height": height, "todo": todo, "active": True})
+
+    @app.route("/ilock/votes/<sender>/<int:nonce>")
+    @limiter.limit("600 per minute")
+    def ilock_votes(sender, nonce):
+        """The ilocks this node holds for (sender, nonce), weighed at ?h= (a validator's promise height): lets a validator see
+        that a promise it made can no longer become a lock (docs/31-instant-lock.md, rules v13)."""
+        if not re.fullmatch(r"[A-Za-z0-9]{1,128}", sender or ""):
+            return jsonify({"ok": False, "error": "Invalid sender"}), 400
+        try:
+            h = int(request.args.get("h", ""))
+        except ValueError:
+            return jsonify({"ok": False, "error": "h (the promise's height) is required"}), 400
+        return jsonify({"ok": True, **chain_ref[0].ilock_votes(sender, nonce, h)})
 
     @app.route("/ilock/<txh>")
     def ilock_get(txh):

@@ -256,23 +256,33 @@ def test_attesting_a_block_against_ones_own_lock_is_slashed_also_for_descendants
     _mine(bc, m.address)
     honest_pay = _transfer(bc, payer, Wallet("shop").address, 1)
     il = sign_ilock(bad, bc.chain_id, bc.height, payer.address, 1, honest_pay.tx_hash())   # promised to the shop...
+    # ...and so did two more of the four validators: the lock formed (3/4 > 2/3), the evidence carries their ilocks
+    lock = [sign_ilock(v, bc.chain_id, bc.height, payer.address, 1, honest_pay.tx_hash()) for v in ws[1:3]]
     steal = _transfer(bc, payer, Wallet("thief").address, 1)
     assert bc.add_transaction(steal)[0]                   # ...but this node never saw that lock
     conflict = _mine(bc, m.address)
     child = _mine(bc, m.address)
     for target, ok_ in ((child, True), (conflict, True), (bc.chain[conflict.index - 1], False)):
         att = bad.create_attestation(bc.chain_id, target.index, target.hash)
-        tx = rep.ilock_attest_slash_tx(bc, il, att)
+        tx = rep.ilock_attest_slash_tx(bc, il, att, lock=lock)
         from artcoin.core import actions
         import json as _json
         err = actions.slash_evidence_problem(bc, tx.chain_id, _json.loads(tx.memo), bc.height + 1)
         assert (err is None) == ok_, (target.index, err)
     # an attestation of a block of another branch is not evidence on this chain
     other = bad.create_attestation(bc.chain_id, child.index, "ab" * 32)
-    err = actions.slash_evidence_problem(bc, bc.chain_id, _json.loads(rep.ilock_attest_slash_tx(bc, il, other).memo), bc.height + 1)
+    err = actions.slash_evidence_problem(bc, bc.chain_id, _json.loads(rep.ilock_attest_slash_tx(bc, il, other, lock=lock).memo),
+                                         bc.height + 1)
     assert err == "The attested block is not in this chain"
     att = bad.create_attestation(bc.chain_id, child.index, child.hash)
-    assert bc.add_transaction(rep.ilock_attest_slash_tx(bc, il, att))[0]
+    # rules v13: a promise that never became a lock is not evidence -- without the other ilocks, or with too few of them
+    for few, want in ((None, "Invalid validator_slash payload"), (lock[:1], "does not show a formed lock"),
+                      (lock[:1] * 2, "names a validator twice"),
+                      ([dict(lock[0], sig=lock[1]["sig"])], "Invalid lock signature")):
+        ev = _json.loads(rep.ilock_attest_slash_tx(bc, il, att, lock=few).memo)
+        err = actions.slash_evidence_problem(bc, bc.chain_id, ev, bc.height + 1)
+        assert err and want in err, (few, err)
+    assert bc.add_transaction(rep.ilock_attest_slash_tx(bc, il, att, lock=lock))[0]
     _mine(bc, m.address)
     assert bc.registry.validators[bad.address].slash_count == 1
 
@@ -419,7 +429,12 @@ def test_standalone_validator_reads_each_block_once_and_resumes_after_the_window
             txs.append(tx(W, 60, "attestation", "x" * 64))  # sender:nonce collides with a promise, but is an attestation
         chain.append({"index": h, "hash": f"{h:064x}", "previous_hash": f"{h - 1:064x}" if h else "", "transactions": txs})
     calls = []
-    monkeypatch.setattr(S, "api", lambda node, path, *a, **k: calls.append(path) or chain[int(path.rsplit("/", 1)[1])])
+    def api(node, path, *a, **k):
+        if path.startswith("/ilock/votes/"):
+            return {"ok": True, "proof_rule": False}          # (the promise still binds: rules v12, or the other side is small)
+        calls.append(path)
+        return chain[int(path.rsplit("/", 1)[1])]
+    monkeypatch.setattr(S, "api", api)
     monkeypatch.setattr(S, "_REORG", 144)
     signed = {"_ilocks": {W: {"ART1alice:1": {"tx": S.tx_hash_of(good), "h": 90}, f"{W}:60": {"tx": "a" * 64, "h": 40}}}}
     assert S._block_tainted("n", signed, W, 99, chain[99]["hash"]) is None

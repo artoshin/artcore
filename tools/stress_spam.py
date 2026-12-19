@@ -19,6 +19,9 @@ Phases (default all; a finished phase is not run again, --redo PHASE runs it aga
              ordinary payment every --user-every seconds with the fee the node quotes (/fee "medium"), and a monitor
              reads /fee, /mempool, /chainlock every 2 s and times /stats (no answer within 10 s = NO ANSWER).
              After the spam: monitoring goes on until the mempool is below 5 % (or --drain-minutes)
+             --doublespend N: every N seconds one of 10 reserved wallets sends two transactions with the SAME nonce to two
+             different nodes at once (the attacker of testnet 3, 19 December: validators that promised the losing one used
+             to stop attesting for MAX_REORG_DEPTH blocks; rules v13 lets them go on). Needs two --spam-nodes.
   report     <out>/report.md, report.json, samples.csv (the monitor), user.csv (the ordinary payments)
 
 The testnet mempool holds 500 transactions (mainnet 5,000): the fill percentages, not the counts, are what carry over.
@@ -171,6 +174,9 @@ class SpamStress:
         samples, users, answers = [], [], Counter()
         sent_ok = {"n": 0, "fees": 0}
         nonce = {}
+        reserved = W[-10:] if a.doublespend else []
+        W_spam = W[:-10] if a.doublespend else W
+        doubles = []
 
         def monitor():
             while not stop_all.is_set():
@@ -219,8 +225,37 @@ class SpamStress:
                         time.sleep(2)
                 stop_all.wait(max(0, a.user_every - (now() - t0)))
 
+        def doublespender():
+            """Two transactions for one (sender, nonce), to two nodes at the same moment."""
+            k = 0
+            while not stop_spam.is_set():
+                stop_spam.wait(a.doublespend)
+                if stop_spam.is_set() or len(nodes) < 2:
+                    break
+                w = reserved[k % len(reserved)]
+                k += 1
+                n = int(self.node.account(w["address"]).get("next_nonce", 1))
+                pair = []
+                for to in (W[0]["address"], W[1]["address"]):
+                    t = self.s.build_action(w, chain_id, n, "transfer", to, 10_000, "")
+                    t["fee"] = t["fee"] * max(1, min(cur["mult"], a.max_mult))
+                    t.pop("signature", None)
+                    t["signature"] = self.s.sign_message(w["private_key_hex"], self.s.tx_hash_of(t))
+                    pair.append(t)
+                res = [None, None]
+                ths = [threading.Thread(target=lambda j=j: res.__setitem__(j, http(nodes[j] + "/tx/receive", pair[j], timeout=20)))
+                       for j in range(2)]
+                for x in ths:
+                    x.start()
+                for x in ths:
+                    x.join()
+                doubles.append({"t": round(now() - T0, 1), "sender": w["address"], "nonce": n,
+                                "a_ok": bool((res[0] or (0, {}))[1].get("ok")), "b_ok": bool((res[1] or (0, {}))[1].get("ok"))})
+
+        retry = {}
+
         def worker(k):
-            mine = W[k::a.threads]
+            mine = W_spam[k::a.threads]
             i = 0
             while not stop_spam.is_set():
                 w = mine[i % len(mine)]
@@ -228,14 +263,21 @@ class SpamStress:
                 addr = w["address"]
                 if addr not in nonce:
                     nonce[addr] = int(self.node.account(addr).get("next_nonce", 1))
-                to = W[self.rng.randrange(len(W))]["address"]
-                t = self.s.build_action(w, chain_id, nonce[addr], "transfer", to, 10_000, "")
-                mult = 1 if a.attacker == "cheap" else min(cur["mult"], a.max_mult)
-                if mult > 1:
-                    t["fee"] = t["fee"] * mult
-                    t.pop("signature", None)
-                    t["signature"] = self.s.sign_message(w["private_key_hex"], self.s.tx_hash_of(t))
-                code, r, _ = http(nodes[i % len(nodes)] + "/tx/receive", t, timeout=20)
+                # an answer that never came may still have been accepted: send the SAME transaction again, to the same
+                # node, never a different one for that nonce (that is a double spend; --doublespend makes those on purpose)
+                t = retry.pop(addr, None)
+                if t is None:
+                    to = W_spam[self.rng.randrange(len(W_spam))]["address"]
+                    t = self.s.build_action(w, chain_id, nonce[addr], "transfer", to, 10_000, "")
+                    mult = 1 if a.attacker == "cheap" else min(cur["mult"], a.max_mult)
+                    if mult > 1:
+                        t["fee"] = t["fee"] * mult
+                        t.pop("signature", None)
+                        t["signature"] = self.s.sign_message(w["private_key_hex"], self.s.tx_hash_of(t))
+                target = nodes[W_spam.index(w) % len(nodes)] if len(nodes) > 1 else nodes[0]   # each wallet keeps its node
+                code, r, _ = http(target + "/tx/receive", t, timeout=20)
+                if code == 0 or code >= 500:
+                    retry[addr] = t
                 msg = "accepted" if r.get("ok") else ("HTTP 429 rate limit" if code == 429 else str(r.get("msg") or r.get("error") or code))
                 key = msg.split("(")[0].split(":")[0].strip()[:60]
                 with lock:
@@ -243,7 +285,7 @@ class SpamStress:
                     if r.get("ok"):
                         sent_ok["n"] += 1
                         sent_ok["fees"] += t["fee"]
-                if r.get("ok"):
+                if r.get("ok") or "Duplicate" in msg:     # (a retry of one the node had taken)
                     nonce[addr] += 1
                 elif "Invalid nonce" in msg and "expected" in msg:
                     try:
@@ -256,6 +298,8 @@ class SpamStress:
         T0 = now()
         th = [threading.Thread(target=monitor, daemon=True), threading.Thread(target=user, daemon=True)]
         th += [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(a.threads)]
+        if a.doublespend:
+            th.append(threading.Thread(target=doublespender, daemon=True))
         print(f"  spamming for {a.minutes} min with {len(W)} wallets, {a.threads} threads, attacker {a.attacker}"
               f"{' (up to x' + str(a.max_mult) + ')' if a.attacker == 'pay' else ''}, to {', '.join(nodes)}")
         for t in th:
@@ -275,7 +319,7 @@ class SpamStress:
         stop_all.set()
         time.sleep(3)
         last = samples[-1] if samples else {}
-        self.state["spam"] = {"samples": samples, "users": users, "answers": dict(answers), "accepted": sent_ok["n"],
+        self.state["spam"] = {"samples": samples, "users": users, "doubles": doubles, "answers": dict(answers), "accepted": sent_ok["n"],
                               "fees_paid": sent_ok["fees"], "spam_seconds": round(t_stop - T0), "drain_seconds": round(now() - t_stop),
                               "drain_blocks": (last.get("height") or 0) - h_stop, "drained": drained}
 
@@ -303,6 +347,13 @@ class SpamStress:
             ("every accepted ordinary payment reached a block", len(u_conf) == len(u_ok), f"{len(u_conf)}/{len(u_ok)}"),
             ("the mempool drained after the spam", d["drained"], f"{d['drain_blocks']} blocks, {d['drain_seconds']} s"),
         ]
+        if lags:
+            checks.append(("ChainLock kept up (lag at most 20 blocks)", max(lags) <= 20, f"max lag {max(lags)} blocks"))
+        D = d.get("doubles") or []
+        if D:
+            both = sum(1 for x in D if x["a_ok"] and x["b_ok"])
+            checks.append(("double spends were sent to two nodes at once", True,
+                           f"{len(D)} sent, {both} accepted by both nodes (each node took its own one)"))
         lines = ["# Spam test", "", f"Node {self.a.node}; {len(self.wallets) or self.a.count} spam wallets; attacker "
                  f"{self.a.attacker}; {d['spam_seconds']} s of spam.", ""]
         lines += [f"**{sum(c[1] for c in checks)} of {len(checks)} checks passed.**", "", "| Check | Result | Detail |", "|---|---|---|"]
@@ -369,6 +420,8 @@ def main(argv=None):
     ap.add_argument("--attacker", choices=["cheap", "pay"], default="pay")
     ap.add_argument("--max-mult", type=int, default=32, help="pay attacker: the highest multiple of the minimum it pays")
     ap.add_argument("--user-every", type=float, default=20, help="seconds between the ordinary payments")
+    ap.add_argument("--doublespend", type=float, default=0,
+                    help="every N seconds, two transactions with one nonce to two nodes at once (0 = off; needs 2 --spam-nodes)")
     ap.add_argument("--rate", type=int, default=100000, help="POSTs per minute for funding")
     ap.add_argument("--get-rate", type=int, default=100000)
     ap.add_argument("--wait-timeout", type=int, default=1800)

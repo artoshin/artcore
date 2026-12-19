@@ -240,12 +240,23 @@ def ilock_evidence_problem(bc, chain_id: str, d, block_index: int) -> Optional[s
                 return "Invalid slash evidence signature"
         return None
     if kind == "ilock_attest":
-        if set(d) != {"kind", "validator", "pk", "ilock", "attest"} or not isinstance(d["validator"], str) \
-                or not isinstance(d["pk"], str):
+        # rules v13 (ILOCK_PROOF_HEIGHT): the evidence also carries "lock", the other validators' ilocks for the same
+        # transaction, and is valid only if they and the accused held > 2/3 of the lock weight at the promise's height.
+        # A promise that never became a lock was relied on by nobody; slashing it stopped every validator that had promised
+        # the losing transaction of a double spend from attesting for MAX_REORG_DEPTH blocks (testnet 3, 19 December).
+        proof = block_index >= C.ILOCK_PROOF_HEIGHT
+        want = {"kind", "validator", "pk", "ilock", "attest"} | ({"lock"} if proof else set())
+        if set(d) != want or not isinstance(d["validator"], str) or not isinstance(d["pk"], str):
             return "Invalid validator_slash payload"
         il, at = d["ilock"], d["attest"]
         if _ilock_part_problem(il, ("height", "from", "nonce", "tx", "sig")) or _ilock_part_problem(at, ("height", "hash", "sig")):
             return "Invalid validator_slash payload"
+        if proof:
+            lk = d["lock"]
+            if not isinstance(lk, list) or not 1 <= len(lk) <= C.ILOCK_PROOF_MAX_SIGS or any(
+                    _ilock_part_problem(e, ("validator", "pk", "height", "sig")) or not isinstance(e["validator"], str)
+                    or not isinstance(e["pk"], str) or not _SENDER.fullmatch(e["validator"]) for e in lk):
+                return "Invalid validator_slash payload"
         if chain_id != bc.chain_id:
             return "Chain ID mismatch"
         err = _slash_target_problem(bc, d["validator"], min(il["height"], at["height"]))
@@ -261,12 +272,27 @@ def ilock_evidence_problem(bc, chain_id: str, d, block_index: int) -> Optional[s
         if not (tip - C.MAX_REORG_DEPTH <= a <= tip) or a >= len(bc.chain) or bc.chain[a].hash != at["hash"]:
             return "The attested block is not in this chain"
         from .blockchain import USER_TYPES
-        for c in range(max(il["height"], tip - C.MAX_REORG_DEPTH, 1), a + 1):
-            for t in bc.chain[c].transactions[1:]:
-                if (t.tx_type in USER_TYPES and t.sender == il["from"] and t.nonce == il["nonce"]
-                        and t.tx_hash() != il["tx"]):
-                    return None
-        return "No transaction of the attested chain contradicts the ilock"
+        found = any(t.tx_type in USER_TYPES and t.sender == il["from"] and t.nonce == il["nonce"] and t.tx_hash() != il["tx"]
+                    for c in range(max(il["height"], tip - C.MAX_REORG_DEPTH, 1), a + 1) for t in bc.chain[c].transactions[1:])
+        if not found:
+            return "No transaction of the attested chain contradicts the ilock"
+        if not proof:
+            return None
+        if il["height"] < tip - 2 * C.MAX_REORG_DEPTH:
+            return "The ilock is too old to weigh its lock"
+        ws = bc.lock_weights_at(il["height"])
+        if not ws:
+            return f"The lock weights at block {il['height']} are not known"
+        signers = {d["validator"]}
+        for e in d["lock"]:
+            if e["validator"] in signers:
+                return "The lock names a validator twice"
+            if not ilock_signature_ok(chain_id, e["validator"], e["pk"], e["height"], il["from"], il["nonce"], il["tx"], e["sig"]):
+                return "Invalid lock signature"
+            signers.add(e["validator"])
+        if 3 * sum(ws.get(v, 0) for v in signers) <= 2 * sum(ws.values()):
+            return "The evidence does not show a formed lock (its signers held at most 2/3 of the lock weight)"
+        return None
     return "Invalid validator_slash payload"
 
 

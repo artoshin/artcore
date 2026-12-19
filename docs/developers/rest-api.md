@@ -101,6 +101,7 @@ use the same symbol: symbols are not unique, only the id is). Which tokens are v
 | `POST /blocks/receive` | a mined block | external miners |
 | `GET /attest/todo/<addr>` / `POST /attest` | – / a signed attestation | validator software |
 | `GET /ilock/todo/<addr>?wait=10` / `POST /ilock` | – / a signed ilock | validator software (InstantLock; `wait` long-polls up to 20 s) |
+| `GET /ilock/votes/<sender>/<nonce>?h=<height>` | – | the lock weight the ilocks for (sender, nonce) carry per transaction, measured at `h`; `proof_rule`, `weights_known` (validators: a promise that can no longer become a lock, docs/31 section 6.1) |
 
 `/node/*` endpoints (mining switch, peers, saving) answer only on the node's own machine and are refused through a proxy.
 

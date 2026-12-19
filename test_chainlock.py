@@ -50,6 +50,7 @@ def _validators(*chains, n=4, boosts=None, stakes=None):
             bc.registry.validators[w.address] = ValidatorInfo(
                 address=w.address, stake=float(stake), nft_ids=[], nft_boost=(boosts or [0] * n)[i], registered_at=0,
                 ema_bond=float(stake))
+        bc._record_lock_weights()                 # the lock weights of this height now include them (rules v13 history)
     return ws
 
 

@@ -1,0 +1,131 @@
+"""Rules v13 (C.ILOCK_PROOF_HEIGHT, docs/31-instant-lock.md section 6): "ilock_attest" slashing evidence must show that the
+lock FORMED -- the accused and the validators listed in "lock" held > 2/3 of the lock weight at the promise's height. A
+promise that never became a lock binds nobody, so validators that promised the losing side of a double spend may attest
+the chain that mined the other side (on testnet 3 every validator stopped attesting for MAX_REORG_DEPTH blocks).
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from artcoin.core import actions
+from artcoin.core import constants as C
+from artcoin.core.blockchain import Blockchain
+from artcoin.core.instantlock import sign_ilock
+from artcoin.network.node import _attest_contradicts, promise_void
+from artcoin.validator.guard import AttestGuard
+from artcoin.wallet.wallet import Wallet
+from test_chainlock import _cfg, _mine, _slash_env  # noqa: F401  (autouse config fixture)
+from test_instantlock import _transfer
+
+
+def _double_spend(bc, m):
+    payer = Wallet("payer13")
+    assert bc.add_transaction(m.create_tx(bc, payer.address, 3.0, fee=0.001))[0]
+    _mine(bc, m.address)
+    pay = _transfer(bc, payer, Wallet("shop13").address, 1)
+    steal = _transfer(bc, payer, Wallet("thief13").address, 1)
+    return payer, pay, steal
+
+
+def _evidence(bc, rep, il, att, lock):
+    return json.loads(rep.ilock_attest_slash_tx(bc, il, att, lock=lock).memo)
+
+
+def test_the_lock_is_weighed_at_the_promise_height_not_after_more_stake_was_bonded():
+    bc, m, rep, ws, bad = _slash_env()
+    payer, pay, steal = _double_spend(bc, m)
+    h = bc.height
+    il = sign_ilock(bad, bc.chain_id, h, payer.address, 1, pay.tx_hash())
+    one = [sign_ilock(ws[1], bc.chain_id, h, payer.address, 1, pay.tx_hash())]        # 2 of 4 equal weights: no lock
+    before = bc.lock_weights_at(h)
+    # afterwards the two signers bond much more: with today's weights they would hold > 2/3
+    for v in (bad, ws[1]):
+        bc.registry.validators[v.address].stake *= 20
+        bc.registry.validators[v.address].ema_bond *= 20
+    assert bc.add_transaction(steal)[0]
+    conflict = _mine(bc, m.address)
+    assert bc.lock_weights_at(h) == before and bc.lock_weights() != before
+    att = bad.create_attestation(bc.chain_id, conflict.index, conflict.hash)
+    err = actions.slash_evidence_problem(bc, bc.chain_id, _evidence(bc, rep, il, att, one), bc.height + 1)
+    assert err and "does not show a formed lock" in err
+
+
+def test_before_the_proof_height_the_old_evidence_holds_and_lock_is_refused(monkeypatch):
+    bc, m, rep, ws, bad = _slash_env()
+    payer, pay, steal = _double_spend(bc, m)
+    il = sign_ilock(bad, bc.chain_id, bc.height, payer.address, 1, pay.tx_hash())
+    assert bc.add_transaction(steal)[0]
+    conflict = _mine(bc, m.address)
+    att = bad.create_attestation(bc.chain_id, conflict.index, conflict.hash)
+    monkeypatch.setattr(C, "ILOCK_PROOF_HEIGHT", bc.height + 10)
+    old = json.loads(rep.ilock_attest_slash_tx(bc, il, att).memo)
+    assert actions.slash_evidence_problem(bc, bc.chain_id, old, bc.height + 1) is None
+    assert actions.slash_evidence_problem(bc, bc.chain_id, _evidence(bc, rep, il, att, []), bc.height + 1) \
+        == "Invalid validator_slash payload"
+    monkeypatch.setattr(C, "ILOCK_PROOF_HEIGHT", 1)
+    assert actions.slash_evidence_problem(bc, bc.chain_id, old, bc.height + 1) == "Invalid validator_slash payload"
+
+
+def test_a_validator_whose_promise_lost_attests_again_and_one_whose_lock_formed_does_not():
+    bc, m, rep, ws, bad = _slash_env()
+    payer, pay, steal = _double_spend(bc, m)
+    h = bc.height
+    # the split of testnet 3: two of four validators promised `pay`, two promised `steal` (sent to another node)
+    for v in ws[:2]:
+        assert bc.add_ilock(sign_ilock(v, bc.chain_id, h, payer.address, 1, pay.tx_hash()))[0]
+    for v in ws[2:]:
+        assert bc.add_ilock(sign_ilock(v, bc.chain_id, h, payer.address, 1, steal.tx_hash()))[0]
+    assert not bc.ilocks.locked
+    assert bc.add_transaction(steal)[0]
+    blk = _mine(bc, m.address)
+    _mine(bc, m.address)
+    assert (payer.address, 1) in bc.ilocks.by_key                  # contested: kept although mined
+    g = AttestGuard()
+    g.record_ilock(ws[0].address, payer.address, 1, pay.tx_hash(), h)
+    promises = g.locked_by(ws[0].address)
+    votes = bc.ilock_votes(payer.address, 1, h)
+    assert votes["proof_rule"] and votes["weights_known"] and promise_void(votes, pay.tx_hash())
+    assert not _attest_contradicts(bc, blk.index, blk.hash, promises, g, ws[0].address)
+    assert g.locked_by(ws[0].address) == {}                         # remembered as void...
+    assert not g.record_ilock(ws[0].address, payer.address, 1, steal.tx_hash(), h + 2)   # ...and still never signs twice
+    # with only one validator on the other side (1/4 < 1/3) the promised transaction could still have formed a lock
+    bc2, m2, rep2, ws2, bad2 = _slash_env()
+    payer2, pay2, steal2 = _double_spend(bc2, m2)
+    h2 = bc2.height
+    for v in ws2[:2]:
+        bc2.add_ilock(sign_ilock(v, bc2.chain_id, h2, payer2.address, 1, pay2.tx_hash()))
+    bc2.add_ilock(sign_ilock(ws2[3], bc2.chain_id, h2, payer2.address, 1, steal2.tx_hash()))
+    assert bc2.add_transaction(steal2)[0]
+    blk2 = _mine(bc2, m2.address)
+    g2 = AttestGuard()
+    g2.record_ilock(ws2[0].address, payer2.address, 1, pay2.tx_hash(), h2)
+    assert not promise_void(bc2.ilock_votes(payer2.address, 1, h2), pay2.tx_hash())
+    assert _attest_contradicts(bc2, blk2.index, blk2.hash, g2.locked_by(ws2[0].address), g2, ws2[0].address)
+
+
+def test_the_lock_weight_history_survives_a_restart(tmp_path):
+    db = str(tmp_path / "chain.db")
+    bc = Blockchain(testnet=True, db_path=db)
+    m = Wallet("hist")
+    for _ in range(8):
+        _mine(bc, m.address)
+    from test_chainlock import _validators
+    _validators(bc, n=3)
+    h = bc.height
+    for _ in range(3):
+        _mine(bc, m.address)
+    want = bc.lock_weights_at(h)
+    assert want and bc.lock_weights_at(h - 1) == {}
+    bc.flush_state()
+    bc.store.close()
+    bc2 = Blockchain.open_db(db, testnet=True)
+    assert bc2.lock_weights_at(h) == want and bc2.lock_weights_at(bc2.height) == bc2.lock_weights()
+    # a snapshot written before rules v13 has none: the history starts at its height
+    data = bc2._state_snapshot_dict()
+    data.pop("lockw_hist")
+    data.pop("lockw_from")
+    old = Blockchain._from_snapshot(data, bc2.chain, True)
+    assert old.lock_weights_at(h) is None and old.lock_weights_at(old.height) == old.lock_weights()
+    bc2.store.close()

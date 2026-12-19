@@ -65,7 +65,14 @@ class Checks:
     def info(self, addr, node=None):
         return http(f"{node or self.node}/address/{addr}?nft_limit=1")
 
-    def tx(self, w, to, amount, nonce, fee=FEE):
+    def fee(self, base=FEE):
+        """At least `base`, and at least what the node asks now: a busy mempool raises the minimum (2x at 60 % full up to
+        32x when full; GET /fee "min_fee" for a transfer of this size). A fixed fee was refused during a spam test."""
+        d = http(f"{self.node}/fee?size=440")
+        return max(int(base), int(d.get("min_fee") or 0), int((d.get("medium_priority") or {}).get("total_fee") or 0))
+
+    def tx(self, w, to, amount, nonce, fee=None):
+        fee = self.fee() if fee is None else fee
         t = Transaction(sender=w.address, recipient=to, amount=int(amount), fee=int(fee), nonce=int(nonce),
                         timestamp=int(time.time()), tx_type="transfer", memo="", public_key=w.public_key_hex,
                         chain_id=self.chain_id)
@@ -134,7 +141,7 @@ class Checks:
         if secs is None:
             return
         thief = Wallet("ilock-thief").address           # a fresh address: the conflicting payment's recipient
-        t2 = self.tx(p, thief, ARTOSHI, n, fee=FEE * 2)
+        t2 = self.tx(p, thief, ARTOSHI, n, fee=self.fee() * 2)
         for label, node in (("node", self.node), ("compare", self.cmp)):
             if not node:
                 continue

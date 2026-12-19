@@ -319,6 +319,40 @@ class Blockchain:
                 best = b
         return best
 
+    # -- the lock weights of recent heights (rules v13: what "the lock formed" is measured against) --------------------
+    # [(height, {validator: capped weight})], a new entry only when the weights change; kept for 2 x MAX_REORG_DEPTH
+    # blocks. Part of the snapshot (a node that restarts keeps it); not part of the state hash (it is derived from the
+    # chain). Used by the "ilock_attest" slashing evidence: a lock counts only if its signers held > 2/3 of the weights
+    # at the promise's height -- weights that stake bonded afterwards cannot change.
+    LOCKW_KEEP = None            # = 2 * C.MAX_REORG_DEPTH (read at run time: tests change MAX_REORG_DEPTH)
+
+    def _record_lock_weights(self) -> None:
+        hist = self.__dict__.setdefault("_lockw_hist", [])
+        ws = self.lock_weights()
+        h = self.height
+        while hist and hist[-1][0] >= h:              # (a block replayed at a height already recorded)
+            hist.pop()
+        if not hist or hist[-1][1] != ws:
+            hist.append((h, dict(ws)))
+        keep = 2 * C.MAX_REORG_DEPTH
+        base = [e for e in hist if e[0] <= h - keep]
+        if len(base) > 1:
+            self.__dict__["_lockw_hist"] = base[-1:] + [e for e in hist if e[0] > h - keep]
+
+    def lock_weights_at(self, height: int) -> Optional[Dict[str, int]]:
+        """The lock weights right after block `height` (what an ilock signed at that height was measured against), or None
+        when this node does not know them (older than its kept history, or recorded before it ran rules v13)."""
+        hist = self.__dict__.get("_lockw_hist") or []
+        start = self.__dict__.get("_lockw_from", 0)
+        if height < start or height > self.height or not hist or hist[0][0] > height:
+            return None
+        best = None
+        for h, ws in hist:
+            if h > height:
+                break
+            best = ws
+        return dict(best) if best is not None else None
+
     def _update_locks(self) -> None:
         """Move locked_height up to the highest block of our chain that `_locked_in` finds locked."""
         ws = self.lock_weights()
@@ -1326,6 +1360,7 @@ class Blockchain:
         self.chain.append(block)
         self._index_block_txs(block)   # update TX index
         self._update_locks()           # on-chain attestations may complete a ChainLock
+        self._record_lock_weights()    # rules v13: the weights a promise made now is measured against
         self._prune_ilocks()           # mined or expired InstantLocks are forgotten
 
         # Fee market update -- now feeds (fee, size) pairs so the
@@ -1447,6 +1482,8 @@ class Blockchain:
             "nfts":           {k: v.to_dict() for k, v in self.nfts.items()},
             "utxo":           self.utxo.to_dict(),
             "chain_id":       self.chain_id,
+            "lockw_hist":     [[h, dict(ws)] for h, ws in self.__dict__.get("_lockw_hist", [])],
+            "lockw_from":     int(self.__dict__.get("_lockw_from", 0)),
         }
 
     def coinbase_signal_memo(self) -> str:
@@ -1595,6 +1632,20 @@ class Blockchain:
                 return {"locked": self.ilocks.locked.get((snd, n)) == tx_hash, "weight_pct": round(w * 100 / tot, 1),
                         "validators": len(per_tx[tx_hash])}
         return {"locked": False, "weight_pct": 0.0, "validators": 0}
+
+    def ilock_votes(self, sender: str, nonce: int, height: int) -> dict:
+        """For a validator deciding whether one of its promises still binds it (rules v13): the lock weight that the ilocks
+        this node holds for (sender, nonce) carry per transaction, measured at `height` (the promise's), and whether the
+        slashing rule that needs a formed lock applies to every block from the next one on. A transaction whose OTHERS
+        carry >= 1/3 of the weight can never have held > 2/3: no validator signs two transactions for one nonce."""
+        with self._lock:
+            ws = self.lock_weights_at(int(height))
+            per_tx = self.ilocks.by_key.get((sender, int(nonce)), {})
+            return {"from": sender, "nonce": int(nonce), "at": int(height), "weights_known": ws is not None,
+                    "total": sum((ws or {}).values()),
+                    "txs": {h: sum((ws or {}).get(v, 0) for v in sigs) for h, sigs in per_tx.items()},
+                    "signers": {h: sorted(sigs) for h, sigs in per_tx.items()},
+                    "proof_rule": self.height + 1 >= C.ILOCK_PROOF_HEIGHT, "height": self.height}
 
     def ilock_todo(self, address: str) -> List[dict]:
         with self._lock:
@@ -1891,6 +1942,7 @@ class Blockchain:
             bc._index_block_txs(blk)
             bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
         bc._restore_difficulty_state(data)   # now that the chain is loaded (anchor fallback)
+        bc._restore_lock_weights(data)
         bc._load_anchors(store, data, snap_height)
 
         bc.store = None
@@ -2033,7 +2085,18 @@ class Blockchain:
             for blk in bc.chain:
                 bc._index_block_txs(blk)
                 bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+        bc._restore_lock_weights(data)
         return bc
+
+    def _restore_lock_weights(self, data: dict) -> None:
+        """The lock-weight history from a snapshot. A snapshot written before rules v13 has none: the history then starts
+        at the snapshot's own height (its weights are the current ones), and lock_weights_at answers None below it."""
+        if "lockw_hist" in data:
+            self.__dict__["_lockw_hist"] = [(int(h), {k: int(v) for k, v in ws.items()}) for h, ws in data["lockw_hist"]]
+            self.__dict__["_lockw_from"] = int(data.get("lockw_from", 0))
+        else:
+            self.__dict__["_lockw_hist"] = [(self.height, dict(self.lock_weights()))]
+            self.__dict__["_lockw_from"] = self.height
 
     def _anchor_shadow(self, fork_at: int):
         """A fresh Blockchain holding the state at the newest anchor below `fork_at` (None = none: replay from genesis).
@@ -2416,6 +2479,8 @@ class Blockchain:
         self._tx_index           = shadow._tx_index
         self._txh_index          = getattr(shadow, "_txh_index", {})
         self.fee_market          = shadow.fee_market
+        self.__dict__["_lockw_hist"] = list(shadow.__dict__.get("_lockw_hist", []))
+        self.__dict__["_lockw_from"] = shadow.__dict__.get("_lockw_from", 0)
 
     def _recover_after_internal_error(self, err: Exception, n0: int) -> Tuple[bool, str]:
         """Audit #6: an UNEXPECTED exception (AssertionError, ZeroDivisionError, ...) while a block was being applied could
