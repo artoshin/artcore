@@ -249,6 +249,7 @@ function describe(t) {
     title = inn ? 'Token received' : 'Token sent'; peer = inn ? t.sender : p.to;
     val = (inn ? '+' : '−') + (m ? fmtUnits(p.amount, m.dec) + ' ' + m.sym : String(p.amount) + ' units');
   }
+  else if (tt === 'claim') { cls = 'sys'; val = t.claimed_amount != null ? '+₳' + fmtArt(t.claimed_amount) : ''; }   // a claim carries no amount: the node reports what it paid
   else if (tt === 'stake' || tt === 'unstake') { val = p.amount ? '₳' + fmtArt(p.amount) : ''; peer = p.validator || ''; cls = 'sys'; }
   else if (t.sender === me && t.amount) val = '−₳' + fmtArt(t.amount);
   return { title, val, cls, peer, dir };

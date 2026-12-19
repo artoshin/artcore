@@ -1321,8 +1321,10 @@ class Blockchain:
 
         # UTXO update (+ rewards minted by `claim` transactions)
         self.utxo.process_block(block)
+        claimed = self.__dict__.setdefault("_claimed", {})
         for key, addr, sat in tx_ctx["undo"]["mints"]:
             self.utxo.add(key, 0, addr, sat, block.index, mint=1)      # a claim mints new money: it matures like a coinbase
+            claimed[key] = sat                                          # what it paid, for /tx (claimed_amount)
         # payouts of the native asset modules (sale proceeds, refunds, ...): conserving, they never create supply
         for key, addr, sat, lock in tx_ctx["undo"]["payouts"]:
             self.utxo.add(key, 0, addr, sat, block.index, mint=lock)    # lock 2: an unshield payout matures after C.UNSHIELD_DELAY
@@ -1506,6 +1508,7 @@ class Blockchain:
             "chain_id":       self.chain_id,
             "lockw_hist":     [[h, dict(ws)] for h, ws in self.__dict__.get("_lockw_hist", [])],
             "lockw_from":     int(self.__dict__.get("_lockw_from", 0)),
+            "claimed":        dict(self.__dict__.get("_claimed", {})),
         }
 
     def coinbase_signal_memo(self) -> str:
@@ -1726,6 +1729,17 @@ class Blockchain:
         if len(cache) > 50_000:
             cache.clear()
         return out
+
+    def claimed_amount(self, tx_hash: str) -> Optional[int]:
+        """Artoshi a mined `claim` transaction paid out (node-local record, kept in the chainstate snapshot; not consensus).
+        A `claim` carries no amount: what it pays is the reward owed when it is mined. A claim from before this record
+        existed is found while its payout is still unspent; otherwise None."""
+        key = hashlib.sha256(f"claim:{tx_hash}".encode()).hexdigest()
+        sat = self.__dict__.get("_claimed", {}).get(key)
+        if sat is None:
+            u = self.utxo._utxos.get(f"{key}:0")
+            sat = u.amount if u is not None else None
+        return sat
 
     def _note_settle_block(self, block) -> None:
         """Remember the (sender, nonce) pairs of `block` whose mined transaction differs from one that has ilocks."""
@@ -2074,6 +2088,7 @@ class Blockchain:
             bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
         bc._restore_difficulty_state(data)   # now that the chain is loaded (anchor fallback)
         bc._restore_lock_weights(data)
+        bc.__dict__["_claimed"] = {str(k): int(v) for k, v in (data.get("claimed") or {}).items()}
         bc._load_anchors(store, data, snap_height)
 
         bc.store = None
@@ -2217,6 +2232,7 @@ class Blockchain:
                 bc._index_block_txs(blk)
                 bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
         bc._restore_lock_weights(data)
+        bc.__dict__["_claimed"] = {str(k): int(v) for k, v in (data.get("claimed") or {}).items()}
         return bc
 
     def _restore_lock_weights(self, data: dict) -> None:
@@ -2658,6 +2674,7 @@ class Blockchain:
         self.fee_market          = shadow.fee_market
         self.__dict__["_lockw_hist"] = list(shadow.__dict__.get("_lockw_hist", []))
         self.__dict__["_lockw_from"] = shadow.__dict__.get("_lockw_from", 0)
+        self.__dict__["_claimed"] = {**self.__dict__.get("_claimed", {}), **shadow.__dict__.get("_claimed", {})}
 
     def _recover_after_internal_error(self, err: Exception, n0: int) -> Tuple[bool, str]:
         """Audit #6: an UNEXPECTED exception (AssertionError, ZeroDivisionError, ...) while a block was being applied could

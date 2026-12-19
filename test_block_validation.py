@@ -208,6 +208,13 @@ def test_claim_mints_exactly_what_the_chain_credited_once():
     ok, msg = bc.submit_block(_block_with(bc, m.address, [tx]))
     assert not ok                                  # cannot be paid out twice
     assert not bc.add_transaction(s.claim_tx(bc))[0]   # nothing left to claim
+    # the explorer shows what it paid (a claim carries no amount): recorded, kept in the snapshot, and found from its
+    # unspent payout for a claim mined before the record existed
+    assert bc.claimed_amount(tx.tx_hash()) == art_to_artoshi(5)
+    assert bc._state_snapshot_dict()["claimed"]
+    bc.__dict__["_claimed"] = {}
+    assert bc.claimed_amount(tx.tx_hash()) == art_to_artoshi(5)      # from the UTXO
+    assert bc.claimed_amount("ab" * 32) is None
 
 
 def test_supply_cap_applies_to_every_money_creating_type():

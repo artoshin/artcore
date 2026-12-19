@@ -23,6 +23,11 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **What a claim paid is shown** (node-local, wallet 0.7.3). A `claim` transaction carries no amount -- it pays the
+  rewards owed when it is mined -- so the explorer showed ₳0 although the wallet received the rewards. The node records
+  each claim's payout (kept in the chainstate snapshot; a claim from before is found from its payout while unspent):
+  `GET /tx/<hash>` and `/address/<a>/txs` give `claimed_amount` (artoshi). The explorer shows "Claimed ₳X" and the
+  claimer as the recipient; the wallet's activity shows "+₳X".
 - **A double spend no longer stalls ChainLock for MAX_REORG_DEPTH blocks** (node and validator policy). 19 December
   spam test: three validators (exactly 2/3 of the lock weight) signed one payment of a double spend, the seed's
   validator -- too busy -- signed neither, and the other payment was mined. The three could not show that their promise

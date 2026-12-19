@@ -202,11 +202,16 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         found = bc.find_tx(tx_hash)
         if found:
             b, tx = found
+            extra = {}
+            if tx.tx_type == "claim":
+                # a claim carries no amount: it pays the rewards owed when it is mined (artoshi; None if not recorded)
+                extra["claimed_amount"] = bc.claimed_amount(tx.tx_hash())
             return jsonify({
                 **tx.to_dict(),
                 "block_idx":    b.index,
                 "block_hash":   b.hash,
                 "confirmations": bc.height - b.index + 1,
+                **extra,
             })
         dr = bc.dropped_txs.get(tx_hash) if len(tx_hash) == 64 else None
         if dr is not None:
@@ -316,6 +321,10 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
             r["direction"] = ("self" if e["sender"] == addr and e["recipient"] == addr else
                               "out" if e["sender"] == addr else "in")
             r["confirmations"] = bc.height - e["block_idx"] + 1
+            if e["tx_type"] == "claim":
+                ca = bc.claimed_amount(e["tx_hash"])
+                if ca is not None:
+                    r["claimed_amount"] = ca
             if e["tx_type"] in ACTION_TYPES or e["tx_type"] == "transfer":
                 tx = bc.tx_ref(ref)[1]
                 if tx is not None and tx.memo:
