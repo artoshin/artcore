@@ -214,6 +214,15 @@ def create_node(chain_ref: list, peers: Set[str],
         p2p_net.peers_file = os.path.join(os.path.dirname(os.path.abspath(_store.db_path)), "peers.json")
         p2p_net.load_identity(os.path.join(os.path.dirname(os.path.abspath(_store.db_path)), "node_key.json"))
         p2p_net.load_peers()
+        p2p_net.ilocks_file = os.path.join(os.path.dirname(os.path.abspath(_store.db_path)), "ilocks.json")
+        try:
+            _n = chain_ref[0].load_ilocks(p2p_net.ilocks_file)
+            if _n:
+                print(f"  InstantLock: {_n} ilocks from the last run (ilocks.json)", flush=True)
+        except Exception as e:
+            print(f"  InstantLock: ilocks.json not read: {type(e).__name__}: {e}", flush=True)
+        import atexit as _atexit
+        _atexit.register(lambda: p2p_net._save_ilocks(time.time(), force=True))   # a clean stop keeps the newest ones too
 
     def sync_fn():
         for peer_addr in list(peers):

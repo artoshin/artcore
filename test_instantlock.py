@@ -55,9 +55,12 @@ def test_lock_needs_two_thirds_and_blocks_a_double_spend_in_the_mempool():
     steal = _transfer(bc, alice, thief.address, 1, fee=20_000)
     ok, msg = bc.add_transaction(steal)
     assert not ok and "InstantLock" in msg
-    # mined: the lock is forgotten
+    # mined: the ilocks are kept for MAX_REORG_DEPTH blocks (a late ilock for another transaction may still be needed as
+    # a validator's proof, rules v13), then forgotten
     _mine(bc, m.address)
     assert pay.tx_hash() in {t.tx_hash() for t in bc.chain[-1].transactions}
+    assert (alice.address, pay.nonce) in bc.ilocks.by_key
+    bc.ilocks.prune(lambda a: 10 ** 9, bc.height + C.MAX_REORG_DEPTH + 1)
     assert not bc.ilocks.by_key
 
 

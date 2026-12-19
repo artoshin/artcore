@@ -156,3 +156,57 @@ def test_a_node_follows_a_branch_against_its_lock_only_once_it_leads_by_the_grac
     ok, msg = a.submit_block(_mine(b, m.address))                               # more than `grace` ahead: followed
     assert ok and a.chain[-1].hash == b.chain[-1].hash, msg
     assert steal.tx_hash() in {t.tx_hash() for blk in a.chain[fork_tip:] for t in blk.transactions}
+
+
+def test_ilocks_survive_a_restart_and_contested_ones_go_first(tmp_path):
+    """ilocks.json: a restarted node keeps the ilocks of the last MAX_REORG_DEPTH blocks (testnet 3 lost its validator's
+    ilocks in a restart, and with them the only proof that the other promises never became a lock)."""
+    import json
+    from test_chainlock import _validators
+    from test_reorg_anchors import relay
+    a, b = Blockchain(testnet=True), Blockchain(testnet=True)
+    m, alice = Wallet("persist-m"), Wallet("persist-alice")
+    for _ in range(6):
+        relay(a, b, _mine(a, alice.address))
+    vs = _validators(a, b, n=4)
+    pay = _transfer(a, alice, Wallet("persist-shop").address, 1)
+    other = _transfer(a, alice, Wallet("persist-other").address, 2)
+    for v in vs[:2]:
+        assert a.add_ilock(sign_ilock(v, a.chain_id, a.height, alice.address, 1, pay.tx_hash()))[0]
+    assert a.add_ilock(sign_ilock(vs[3], a.chain_id, a.height, alice.address, 1, other.tx_hash()))[0]
+    p = str(tmp_path / "ilocks.json")
+    assert a.save_ilocks(p) == 3
+    assert b.load_ilocks(p) == 3 and b.load_ilocks(p) == 0                      # checked again, and only once
+    assert set(b.ilocks.by_key[(alice.address, 1)]) == {pay.tx_hash(), other.tx_hash()}
+    assert b.ilocks.messages(limit=1)[0]["from"] == alice.address               # contested pairs first
+    d = json.load(open(p))
+    for e in d["ilocks"]:
+        e["sig"] = d["ilocks"][0]["sig"] if e is not d["ilocks"][0] else d["ilocks"][1]["sig"]
+    json.dump(d, open(p, "w"))
+    c = Blockchain(testnet=True)
+    for blk in a.chain[1:]:
+        assert c.submit_block(blk)[0]
+    assert c.load_ilocks(p) == 0                                                # forged signatures are not read
+    assert c.load_ilocks(str(tmp_path / "missing.json")) == 0
+
+
+def test_a_mined_pair_keeps_its_ilocks_for_a_late_proof():
+    """The proof a validator needs (the OTHER transaction's ilocks) can arrive after the payment is mined."""
+    from test_chainlock import _validators
+    from test_reorg_anchors import relay
+    a, b = Blockchain(testnet=True), Blockchain(testnet=True)
+    m, alice = Wallet("late-m"), Wallet("late-alice")
+    for _ in range(6):
+        relay(a, b, _mine(a, alice.address))
+    vs = _validators(a, b, n=4)
+    pay = _transfer(a, alice, Wallet("late-shop").address, 1)
+    steal = _transfer(b, alice, Wallet("late-thief").address, 1)
+    assert a.add_transaction(pay)[0]
+    for v in vs[:3]:
+        assert a.add_ilock(sign_ilock(v, a.chain_id, a.height, alice.address, 1, pay.tx_hash()))[0]
+    blk = _mine(a, m.address)                                                   # the payment is mined here
+    assert pay.tx_hash() in {t.tx_hash() for t in blk.transactions}
+    a._prune_ilocks()
+    assert (alice.address, 1) in a.ilocks.by_key                                 # still there after it is mined
+    assert a.add_ilock(sign_ilock(vs[3], a.chain_id, a.height - 1, alice.address, 1, steal.tx_hash()))[0]
+    assert set(a.ilocks.by_key[(alice.address, 1)]) == {pay.tx_hash(), steal.tx_hash()}

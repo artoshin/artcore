@@ -27,7 +27,7 @@ const hist = [];
 
 /* ---------- screens ---------- */
 function show(id, push = true, keepTrack = false) {
-  if (id === 'done' && !keepTrack) { trackHash = null; $('d-track').classList.add('hidden'); $('d-exp').classList.add('hidden'); }
+  if (id === 'done' && !keepTrack) { trackHash = null; resetDone(); $('d-track').classList.add('hidden'); $('d-exp').classList.add('hidden'); }
   const cur = document.querySelector('.scr.on');
   if (push && cur && cur.id !== 's-' + id) hist.push(cur.id.slice(2));
   document.querySelectorAll('.scr').forEach(e => e.classList.toggle('on', e.id === 's-' + id));
@@ -309,7 +309,7 @@ async function openTx(t) {
   if (t._p) {               // pending: follow it while the screen is open
     const h = t.tx_hash, tick = async () => {
       if (!txPick || txPick.tx_hash !== h || !$('s-tx').classList.contains('on')) return;
-      try { const d = await getJson('/tx/' + h); if (d.status !== 'pending') { txPick = { ...t, ...d, _p: 0 }; setTxStat(txPick); return; } txPick.instant_locked = !!(d.instant && d.instant.locked); setTxStat(txPick); } catch (e) {}
+      try { const d = await getJson('/tx/' + h); if (d.status === 'dropped') { txPick = { ...t, ...d, _p: 0, _dropped: 1 }; setTxStat(txPick); return; } if (d.status !== 'pending') { txPick = { ...t, ...d, _p: 0 }; setTxStat(txPick); return; } txPick.instant_locked = !!(d.instant && d.instant.locked); setTxStat(txPick); } catch (e) {}
       setTimeout(tick, 2000);
     };
     setTimeout(tick, 1500);
@@ -317,6 +317,7 @@ async function openTx(t) {
 }
 function setTxStat(t) {
   const e = $('tx-stat');
+  if (t._dropped) { e.className = 'txstat wait'; e.textContent = 'Not sent: a higher fee took its place in a full mempool. Nothing was spent; send it again.'; return; }
   if (t._p) { e.className = 'txstat ' + (t.instant_locked ? 'inst' : 'wait'); e.textContent = t.instant_locked ? '⚡ Instant-locked: safe to rely on, waiting for its block' : 'Pending: waiting for a block'; return; }
   const fin = lockedTip && t.block_idx <= lockedTip;
   const conf = t.confirmations || (chainTip && t.block_idx !== undefined ? chainTip - t.block_idx + 1 : 0);
@@ -816,6 +817,7 @@ function renderContactsSettings() {
 /* ---------- after sending: follow the transaction live ---------- */
 let trackHash = null;
 function trackTx(hash) {
+  resetDone();
   trackHash = hash; const t0 = Date.now();
   ['d-s1', 'd-s2', 'd-s3', 'd-s4'].forEach((id, i) => { $(id).className = i === 0 ? 'done' : i === 1 ? 'now' : ''; $(id).querySelector('small')?.remove(); });
   $('d-track').classList.remove('hidden'); $('d-exp').classList.remove('hidden');
@@ -825,6 +827,7 @@ function trackTx(hash) {
     let next = 1500;
     try {
       const d = await getJson('/tx/' + hash);
+      if (d.status === 'dropped') { showDropped(d); return; }
       if (d.status === 'pending') {
         if (d.instant && d.instant.locked) { mark('d-s2', ((Date.now() - t0) / 1000).toFixed(1) + ' s'); $('d-s3').className = 'now'; }
       } else if (d.block_idx !== undefined) {
@@ -838,6 +841,29 @@ function trackTx(hash) {
     if (Date.now() - t0 < 15 * 60 * 1000) setTimeout(tick, next);
   };
   setTimeout(tick, 600);
+}
+
+// A payment the node accepted and later gave up: a better-paying one took its place in a full mempool (node: /tx/<hash>
+// "dropped"). Nothing was spent and its nonce is free again, so it can be sent again with a higher fee.
+let dropped = null;
+function showDropped(d) {
+  dropped = d;
+  $('d-title').textContent = 'Not sent';
+  $('d-text').textContent = 'The network was full and payments with a higher fee took this one\'s place. Nothing left your wallet.' +
+    (d.tx_type === 'transfer' ? ' Send it again with a higher fee.' : ' Try again with a higher fee.');
+  document.querySelector('#s-done .okmark').textContent = '!';
+  $('d-track').classList.add('hidden');
+  $('d-again').classList.toggle('hidden', d.tx_type !== 'transfer');
+}
+function sendAgain() {
+  const d = dropped; if (!d) return;
+  hist.length = 0; show('home', false); show('send');
+  $('x-to').value = d.recipient; $('x-to').dispatchEvent(new Event('input'));
+  $('x-amt').value = artoshiToArtStr(d.amount);
+  feePick = 'high'; showFee();
+}
+function resetDone() {
+  dropped = null; $('d-again').classList.add('hidden'); document.querySelector('#s-done .okmark').textContent = '✓';
 }
 
 /* ---------- wallet switcher (no password for wallets already unlocked) ---------- */
@@ -1053,6 +1079,7 @@ $('nft-more').onclick = () => loadNfts(false);
 $('tx-copy').onclick = () => txPick && copyText(txPick.tx_hash, 'Hash copied');
 $('tx-exp').onclick = () => txPick && openUrl(EXPLORER + '/tx/' + txPick.tx_hash);
 $('d-exp').onclick = () => trackHash && openUrl(EXPLORER + '/tx/' + trackHash);
+$('d-again').onclick = sendAgain;
 $('x-to').addEventListener('input', () => $('x-recent').classList.toggle('hidden', !!$('x-to').value.trim()));
 $('h-addr').onclick = copyAddr; $('q-copy').onclick = copyAddr;
 function openUrl(u) { if (hasChrome) chrome.tabs.create({ url: u }); else window.open(u, '_blank', 'noopener'); }

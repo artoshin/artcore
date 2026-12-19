@@ -668,8 +668,29 @@ class Blockchain:
                 return False, "Duplicate transaction"
         if victim is not None:
             self.pending_tx = [t for t in self.pending_tx if t is not victim]
+            self._note_dropped(victim, "a transaction paying a higher fee took its place in a full mempool",
+                               tx.fee // max(tx.size_bytes(), 1))
+        self.dropped_txs.pop(tx.tx_hash(), None)
         self.pending_tx.append(tx)
         return True, "ok"
+
+    DROPPED_KEEP = 20_000
+
+    @property
+    def dropped_txs(self) -> dict:
+        """Transactions this node accepted and later gave up (node-local, not consensus): tx hash -> {tx, reason, at,
+        fee_rate}. GET /tx/<hash> answers "dropped" for them, so a wallet can tell its user and offer to send again; before,
+        the payment just stayed "pending" for ever (testnet 3 spam test, 19 December)."""
+        d = self.__dict__.get("_dropped")
+        if d is None:
+            d = self.__dict__["_dropped"] = {}
+        return d
+
+    def _note_dropped(self, tx, reason: str, fee_rate: int = 0):
+        d = self.dropped_txs
+        d[tx.tx_hash()] = {"tx": tx.to_dict(), "reason": reason, "at": int(time.time()), "fee_rate": int(fee_rate)}
+        while len(d) > self.DROPPED_KEEP:
+            d.pop(next(iter(d)))
 
     def _mempool_victim(self, newcomer: str):
         """Index of the transaction a full mempool gives up for a better-paying one: the lowest fee rate among user
@@ -1689,6 +1710,48 @@ class Blockchain:
             if c:
                 return c
         return None
+
+    def save_ilocks(self, path: str) -> int:
+        """Write the ilocks this node holds to `path` (node-local, not consensus): a restarted node still has the ilocks of
+        the last MAX_REORG_DEPTH blocks. Testnet 3: the seed restarted, its validator's ilocks were gone, and no node could
+        show any more that the other validators' promises never became a lock. Returns how many were written."""
+        import os as _os
+        with self._lock:
+            msgs = self.ilocks.messages()
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"chain_id": self.chain_id, "ilocks": msgs}, f, separators=(",", ":"))
+        _os.replace(tmp, path)
+        return len(msgs)
+
+    def load_ilocks(self, path: str) -> int:
+        """Read ilocks saved by save_ilocks; each is checked again (signature, validator set, age). Returns how many."""
+        from .instantlock import message_problem, ilock_signature_ok
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(d, dict) or d.get("chain_id") != self.chain_id or not isinstance(d.get("ilocks"), list):
+            return 0
+        n = 0
+        with self._lock:
+            ws = self.ilock_weights()
+            if not ws:
+                return 0
+            for m in d["ilocks"]:
+                if message_problem(m) or m["validator"] not in ws:
+                    continue
+                if not (self.height - 2 * C.MAX_REORG_DEPTH <= m["height"] <= self.height + 2):
+                    continue
+                if not ilock_signature_ok(self.chain_id, m["validator"], m["pk"], m["height"], m["from"], m["nonce"],
+                                          m["tx"], m["sig"]):
+                    continue
+                if self.ilocks.add({k: m[k] for k in ("validator", "pk", "height", "from", "nonce", "tx", "sig")}) == "new":
+                    n += 1
+            for key in list(self.ilocks.by_key):
+                self.ilocks.evaluate(key, ws, time.time())
+        return n
 
     def _prune_ilocks(self):
         if self.__dict__.get("_ilocks") is not None:

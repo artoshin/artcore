@@ -23,6 +23,29 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **A busy peer keeps its link** (node policy). Testnet 3, 19 December spam test: each peer had a hard limit of 1,000
+  messages a minute, and the seed dropped the Ubuntu node's link -- silently -- when thousands of relayed transactions
+  and ilocks (and the ilock pool sent again on every reconnect) went past it; the two halves mined apart for minutes. Now
+  a peer past its handshake keeps its link: its relay messages (tx, inv, ilock, attest, peers) past 20,000 a minute are
+  ignored for the rest of the minute (logged once; blocks always pass), and only past 100,000 a minute is the link
+  dropped. Before the handshake the limit stays 1,000. Every lost link is logged with its reason (`[P2P] disconnected
+  from ...: nothing received for 190 s`, `closed by the peer`, `too slow`, ...), every new one with both heights, and a
+  lost seed is redialled at once.
+- **ilocks survive a restart and a lost link** (node policy). The node saves its ilocks to `ilocks.json` (every 30 s
+  when they changed, and on a clean stop) and reads them back at start (each one checked again); on a new link it sends
+  its ilocks contested pairs first; and a mined (sender, nonce) keeps its ilocks for MAX_REORG_DEPTH blocks. On 19
+  December the only proof that three validators' promises never became a lock (the seed validator's ilocks for the
+  other payment) was lost -- pruned once mined, gone in the seed's restart -- and ChainLock waited 144 blocks.
+- **Dropped transactions are reported** (node policy, wallet 0.7.1). A transaction a full mempool gives up for a
+  better-paying one is remembered (the last 20,000), and `GET /tx/<hash>` answers `"status": "dropped"` with the reason.
+  The wallet app shows "Not sent" with a "Send again with a higher fee" button (same recipient and amount, the High fee);
+  the explorer shows "Not sent". It used to stay "pending" for ever.
+- Validators say when they will attest again after a conflicting block ("attesting again from block #N at the latest").
+- `tools/stress_spam.py`: watches ChainLock and the nodes' tips for `--settle-minutes` (15) after the drain, compares
+  the tips of every `--spam-nodes` node (new check "the nodes stayed together"), and sends the ordinary payments every
+  `--user-every` seconds without waiting for the last one (it sent 2 in 10 minutes), counting dropped ones.
+- `gunicorn.conf.py`: no gunicorn control socket (gunicorn 27 put it in the service user's home, which does not exist:
+  "Control server error: Permission denied: '/home/artcoin'" at every start).
 - **Rules v14: the art no longer drifts with the difficulty** (consensus; testnet from block 47,000, mainnet from its
   genesis; reported in issue #2). A block's art -- its aesthetic score, its ArtNFT's rarity and pattern -- is drawn from
   `sha256(block hash bytes)` (`poaw.art_seed`, `C.ART_SEED_HEIGHT`) instead of the block hash. A mined hash starts with

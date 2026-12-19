@@ -208,6 +208,12 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
                 "block_hash":   b.hash,
                 "confirmations": bc.height - b.index + 1,
             })
+        dr = bc.dropped_txs.get(tx_hash) if len(tx_hash) == 64 else None
+        if dr is not None:
+            # accepted, then given up for a better-paying one: the sender's nonce is free again, so the wallet can send it
+            # again (it gets a new hash) with a higher fee
+            return jsonify({**dr["tx"], "status": "dropped", "reason": dr["reason"], "dropped_at": dr["at"],
+                            "fee_rate_to_beat": dr["fee_rate"]})
         return jsonify({"error": "TX not found"}), 404
 
     def _primary_name(bc, addr):

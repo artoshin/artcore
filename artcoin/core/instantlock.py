@@ -79,6 +79,7 @@ class ILockStore:
         self.equivocations: Dict[Tuple[str, str, int], Tuple[dict, dict]] = {}
         self.locked: Dict[Tuple[str, int], str] = {}          # (sender, nonce) -> tx hash, once over the threshold
         self.locked_at: Dict[str, float] = {}                 # tx hash -> unix time the lock was seen (for latency stats)
+        self.changes = 0                                       # bumped on every new ilock (the node saves the store when it moved)
 
     def add(self, m: dict) -> str:
         key = (m["from"], m["nonce"])
@@ -90,6 +91,7 @@ class ILockStore:
         if m["validator"] in sigs:
             return ILOCK_KNOWN
         sigs[m["validator"]] = m
+        self.changes += 1
         return ILOCK_NEW
 
     def weight_of(self, key, txh: str, ws: Dict[str, int]) -> int:
@@ -110,7 +112,11 @@ class ILockStore:
         return None
 
     def prune(self, mined_nonce_of, tip: int):
-        """Forget (sender, nonce) pairs that are mined (nonce <= the sender's chain nonce) or older than the lifetime (D8)."""
+        """Forget (sender, nonce) pairs older than the lifetime (D8). A mined pair is kept as long as an unmined one
+        (MAX_REORG_DEPTH blocks): an ilock for the OTHER transaction may still arrive (a node that was cut off, a restart),
+        and that is what a validator needs to show its own promise never became a lock (votes(); rules v13). It used to go
+        as soon as it was mined: testnet 3 (19 December) lost the only proof that way and ChainLock waited 144 blocks.
+        `mined_nonce_of` is kept for the callers; the age alone decides."""
         drop = []
         for key, per_tx in self.by_key.items():
             newest = max((m["height"] for sigs in per_tx.values() for m in sigs.values()), default=0)
@@ -119,7 +125,7 @@ class ILockStore:
                 # could no longer become a lock (votes(); rules v13), whether or not one of them is mined
                 if newest < tip - 2 * C.MAX_REORG_DEPTH:
                     drop.append(key)
-            elif key[1] <= mined_nonce_of(key[0]) or newest < tip - C.MAX_REORG_DEPTH:
+            elif newest < tip - C.MAX_REORG_DEPTH:
                 drop.append(key)
         for key in drop:
             for txh in self.by_key.pop(key, {}):
@@ -128,6 +134,18 @@ class ILockStore:
         old = [k for k, (a, b) in self.equivocations.items() if b["height"] < tip - C.MAX_REORG_DEPTH]
         for k in old:
             self.equivocations.pop(k, None)
+
+    def messages(self, limit: Optional[int] = None) -> list:
+        """Every ilock held, contested (sender, nonce) pairs first (the ones a validator's proof depends on), newest first."""
+        keys = sorted(self.by_key.items(), key=lambda kv: (len(kv[1]) < 2,
+                      -max((m["height"] for s in kv[1].values() for m in s.values()), default=0)))
+        out = []
+        for _, per_tx in keys:
+            for sigs in per_tx.values():
+                out.extend(sigs.values())
+            if limit is not None and len(out) >= limit:
+                return out[:limit]
+        return out
 
 
 def attest_conflict(blocks, promises: dict, height: Optional[int] = None):

@@ -79,3 +79,31 @@ def test_the_same_transaction_sent_again_is_a_duplicate_not_an_rbf(monkeypatch):
     t = tx("a", 1, 5000)
     assert bc._add_transaction(t)[0]
     assert bc._add_transaction(tx("a", 1, 5000)) == (False, "Duplicate transaction")
+
+
+def test_a_dropped_transaction_is_reported_not_left_pending(monkeypatch):
+    """Testnet 3 spam test: an ordinary payment accepted at the minimum fee was later given up for a better-paying one,
+    and stayed "pending" in the wallet for ever. The node now remembers it and GET /tx/<hash> answers "dropped"."""
+    bc = pool(monkeypatch, size=2)
+    cheap = tx("u", 1, 1000)
+    assert bc._add_transaction(cheap)[0] and bc._add_transaction(tx("s", 1, 5000))[0]
+    assert bc._add_transaction(tx("t", 1, 9000))[0]
+    d = bc.dropped_txs[cheap.tx_hash()]
+    assert d["tx"]["sender"] == "u" and "higher fee" in d["reason"] and d["fee_rate"] > 0
+    assert bc._add_transaction(cheap)[0] is False                 # still full and still the cheapest: refused, not "dropped"
+    bc.pending_tx = [t for t in bc.pending_tx if t.sender != "s"]
+    assert bc._add_transaction(cheap)[0] and cheap.tx_hash() not in bc.dropped_txs   # sent again: no longer "dropped"
+
+
+def test_tx_route_answers_dropped(monkeypatch):
+    from artcoin.explorer.server import create_explorer
+    real = Blockchain(testnet=True)
+    cheap = tx("u", 1, 1000)
+    real._note_dropped(cheap, "a transaction paying a higher fee took its place in a full mempool", 25)
+    c = create_explorer([real]).test_client()
+    r = c.get("/tx/" + cheap.tx_hash())
+    assert r.status_code == 200 and r.get_json()["status"] == "dropped" and r.get_json()["recipient"] == "b" * 64
+    assert c.get("/tx/" + "0" * 64).status_code == 404
+    for _ in range(Blockchain.DROPPED_KEEP + 5):                  # bounded
+        real._note_dropped(tx("v", _ + 2, 1), "x")
+    assert len(real.dropped_txs) == Blockchain.DROPPED_KEEP and cheap.tx_hash() not in real.dropped_txs

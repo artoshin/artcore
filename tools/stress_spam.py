@@ -168,7 +168,7 @@ class SpamStress:
         chain_id = self.node.account(W[0]["address"]).get("chain_id", "")
         nodes = [x.strip().rstrip("/") for x in (a.spam_nodes or a.node).split(",") if x.strip()]
         base = a.node.rstrip("/")
-        stop_spam, stop_all = threading.Event(), threading.Event()
+        stop_spam, stop_all, settle, user_reset = threading.Event(), threading.Event(), threading.Event(), threading.Event()
         lock = threading.Lock()
         cur = {"mult": 1}
         samples, users, answers = [], [], Counter()
@@ -184,26 +184,39 @@ class SpamStress:
                 code, st, dt = http(base + "/stats", timeout=10)
                 _, fee, _ = http(base + "/fee?size=440", timeout=10)
                 _, cl, _ = http(base + "/chainlock", timeout=10)
+                tips = []
+                for n in nodes if len(nodes) > 1 else []:          # every node the spam goes to: do they stay together?
+                    c2, s2, _ = http(n + "/chainlock", timeout=10)
+                    tips.append(s2.get("tip") if c2 == 200 else None)
                 row = {"t": round(t0 - T0, 1), "answer_s": round(dt, 2), "no_answer": int(code != 200),
                        "height": st.get("height"), "mempool": fee.get("mempool_size"), "fill_pct": fee.get("mempool_fill_pct"),
                        "min_mult": fee.get("min_multiplier"), "medium_fee": (fee.get("medium_priority") or {}).get("total_fee"),
                        "cl_lag": (cl.get("tip", 0) - cl.get("locked_height", 0)) if cl.get("enabled") else None,
+                       "tips": "/".join("-" if x is None else str(x) for x in tips),
+                       "tip_gap": (max(x for x in tips if x is not None) - min(x for x in tips if x is not None))
+                                  if tips and None not in tips else (None if not tips else -1),
+                       "phase": "spam" if not stop_spam.is_set() else ("drain" if not settle.is_set() else "after"),
                        "spam": int(not stop_spam.is_set())}
                 if row["min_mult"]:
                     cur["mult"] = int(row["min_mult"])
                 samples.append(row)
                 if len(samples) % 15 == 0:
                     print(f"    t={row['t']:>5}s  mempool {row['mempool']} ({row['fill_pct']}%)  fee x{row['min_mult']}  "
-                          f"stats {row['answer_s']} s  ChainLock lag {row['cl_lag']}  accepted {sent_ok['n']}")
+                          f"stats {row['answer_s']} s  ChainLock lag {row['cl_lag']}  accepted {sent_ok['n']}"
+                          + (f"  tips {row['tips']}" if tips else ""))
                 stop_all.wait(2)
 
         def user():
-            """An ordinary payment with the fee the node quotes, every --user-every seconds."""
+            """An ordinary payment with the fee the node quotes, every --user-every seconds, while the spam lasts. It does NOT
+            wait for the last one to be mined (it used to, and sent 2 payments in 10 minutes); track_users follows them."""
             to = W[0]["address"]
-            while not stop_all.is_set():
+            n = None
+            while not stop_spam.is_set():
                 _, fee, _ = http(base + "/fee?size=440")
                 f = int((fee.get("medium_priority") or {}).get("total_fee") or 0)
-                n = self.node.account(self.funder["address"]).get("next_nonce")
+                if n is None or user_reset.is_set():
+                    user_reset.clear()
+                    n = int(self.node.account(self.funder["address"]).get("next_nonce") or 1)
                 t = self.s.build_action(self.funder, chain_id, int(n), "transfer", to, 10_000, "")
                 t["fee"] = max(t["fee"], f)
                 t.pop("signature", None)
@@ -213,17 +226,25 @@ class SpamStress:
                 code, r, _ = http(base + "/tx/receive", t, timeout=20)
                 rec = {"t": round(t0 - T0, 1), "fee": t["fee"], "mult": fee.get("min_multiplier"), "ok": bool(r.get("ok")),
                        "why": "" if r.get("ok") else str(r.get("msg") or r.get("error") or code)[:100],
-                       "block_after_s": None, "spam": int(not stop_spam.is_set())}
+                       "block_after_s": None, "dropped": 0, "spam": int(not stop_spam.is_set()), "hash": h, "_t0": t0}
                 users.append(rec)
                 if rec["ok"]:
-                    end = t0 + 900
-                    while now() < end and not stop_all.is_set():
-                        _, d, _ = http(base + "/tx/" + h)
-                        if d.get("block_idx") is not None or d.get("status") == "confirmed":
-                            rec["block_after_s"] = round(now() - t0, 1)
-                            break
-                        time.sleep(2)
-                stop_all.wait(max(0, a.user_every - (now() - t0)))
+                    n += 1
+                elif "nonce" in rec["why"].lower():
+                    user_reset.set()
+                stop_spam.wait(max(0, a.user_every - (now() - t0)))
+
+        def track_users():
+            """Follow every accepted ordinary payment to its block -- or to "dropped" (a better-paying one took its place)."""
+            while not stop_all.is_set():
+                for rec in [x for x in users if x["ok"] and x["block_after_s"] is None and not x["dropped"]]:
+                    _, d, _ = http(base + "/tx/" + rec["hash"])
+                    if d.get("block_idx") is not None or d.get("status") == "confirmed":
+                        rec["block_after_s"] = round(now() - rec["_t0"], 1)
+                    elif d.get("status") == "dropped":
+                        rec["dropped"] = 1
+                        user_reset.set()                  # its nonce is free again
+                stop_all.wait(3)
 
         def doublespender():
             """Two transactions for one (sender, nonce), to two nodes at the same moment."""
@@ -296,7 +317,8 @@ class SpamStress:
                     time.sleep(0.2)
 
         T0 = now()
-        th = [threading.Thread(target=monitor, daemon=True), threading.Thread(target=user, daemon=True)]
+        th = [threading.Thread(target=monitor, daemon=True), threading.Thread(target=user, daemon=True),
+              threading.Thread(target=track_users, daemon=True)]
         th += [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(a.threads)]
         if a.doublespend:
             th.append(threading.Thread(target=doublespender, daemon=True))
@@ -316,10 +338,19 @@ class SpamStress:
             if last.get("fill_pct") is not None and last["fill_pct"] < 5:
                 drained = True
                 break
+        t_drained = now()
+        # After the spam: ChainLock and the nodes must come back together by themselves (testnet 3, 19 December: the test
+        # stopped watching here and passed, while ChainLock stalled for 40 minutes and the seed had lost its link)
+        settle.set()
+        if a.settle_minutes > 0:
+            print(f"  drained; watching ChainLock and the nodes for {a.settle_minutes} more min ...")
+            stop_all.wait(a.settle_minutes * 60)
         stop_all.set()
         time.sleep(3)
         last = samples[-1] if samples else {}
-        self.state["spam"] = {"samples": samples, "users": users, "doubles": doubles, "answers": dict(answers), "accepted": sent_ok["n"],
+        for x in users:
+            x.pop("_t0", None)
+        self.state["spam"] = {"samples": samples, "users": users, "settle_seconds": round(now() - t_drained), "doubles": doubles, "answers": dict(answers), "accepted": sent_ok["n"],
                               "fees_paid": sent_ok["fees"], "spam_seconds": round(t_stop - T0), "drain_seconds": round(now() - t_stop),
                               "drain_blocks": (last.get("height") or 0) - h_stop, "drained": drained}
 
@@ -337,6 +368,9 @@ class SpamStress:
         u_spam = [x for x in U if x["spam"]]
         u_ok = [x for x in u_spam if x["ok"]]
         u_conf = [x["block_after_s"] for x in u_ok if x["block_after_s"] is not None]
+        u_drop = [x for x in u_ok if x.get("dropped")]
+        after = [x for x in S if x.get("phase") == "after"]
+        gaps = [x.get("tip_gap") for x in S if x.get("tip_gap") is not None]
         checks = [
             ("the node answered every time (/stats within 10 s)", sum(x["no_answer"] for x in S) == 0,
              f"NO ANSWER {sum(x['no_answer'] for x in S)} of {len(S)}"),
@@ -344,11 +378,20 @@ class SpamStress:
              f"fill up to {max(fills or [0])} %, fee up to x{max(mults or [0])}"),
             ("an ordinary payment at the quoted fee got in during the spam", bool(u_spam) and len(u_ok) == len(u_spam),
              f"{len(u_ok)}/{len(u_spam)} accepted"),
-            ("every accepted ordinary payment reached a block", len(u_conf) == len(u_ok), f"{len(u_conf)}/{len(u_ok)}"),
+            ("every accepted ordinary payment reached a block (or was reported dropped)",
+             len(u_conf) + len(u_drop) == len(u_ok),
+             f"{len(u_conf)}/{len(u_ok)} mined, {len(u_drop)} dropped for a better-paying one (the wallet says so)"),
             ("the mempool drained after the spam", d["drained"], f"{d['drain_blocks']} blocks, {d['drain_seconds']} s"),
         ]
         if lags:
-            checks.append(("ChainLock kept up (lag at most 20 blocks)", max(lags) <= 20, f"max lag {max(lags)} blocks"))
+            checks.append(("ChainLock kept up (lag at most 20 blocks), during the spam and after it", max(lags) <= 20,
+                           f"max lag {max(lags)} blocks" + (f"; {d.get('settle_seconds', 0)} s watched after the drain, "
+                           f"lag at the end {lags[-1]}" if after else "")))
+        if gaps:
+            bad = [g for g in gaps if g < 0]
+            checks.append(("the nodes stayed together (tips within 3 blocks)", max(gaps) <= 3 and not bad,
+                           f"largest gap {max(gaps)} blocks" + (f", {len(bad)} samples with a node not answering" if bad else "")
+                           + f", gap at the end {gaps[-1]}"))
         D = d.get("doubles") or []
         if D:
             both = sum(1 for x in D if x["a_ok"] and x["b_ok"])
@@ -416,6 +459,8 @@ def main(argv=None):
     ap.add_argument("--amount", type=float, default=0.5, help="ART given to each spam wallet")
     ap.add_argument("--minutes", type=float, default=10, help="how long the spam lasts")
     ap.add_argument("--drain-minutes", type=float, default=15, help="how long to wait for the mempool to drain")
+    ap.add_argument("--settle-minutes", type=float, default=15,
+                    help="after the drain: how long to keep watching ChainLock and the nodes' tips")
     ap.add_argument("--threads", type=int, default=16)
     ap.add_argument("--attacker", choices=["cheap", "pay"], default="pay")
     ap.add_argument("--max-mult", type=int, default=32, help="pay attacker: the highest multiple of the minimum it pays")

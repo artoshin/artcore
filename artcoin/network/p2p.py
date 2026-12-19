@@ -25,6 +25,15 @@ MAX_MSG_SIZE     = 4 * 1024 * 1024  # 4 MB
 PING_INTERVAL    = 60               # seconds
 IDLE_LIMIT       = 3 * PING_INTERVAL + 10   # nothing received for this long: the link is dead, drop it
 OUTQ_MAX_BYTES   = 64 * 1024 * 1024  # a peer that lets this much of our outbound data pile up is too slow: drop it
+# Messages per minute from one peer. Before its handshake: MSG_LIMIT, then disconnected. After it: relay messages (tx, inv,
+# ilock, attest, peers) past RELAY_SOFT_LIMIT are IGNORED for the rest of the minute (logged once); the link is dropped
+# only past FLOOD_LIMIT. Testnet 3, 19 December: one hard limit of 1,000 dropped the seed's link under a spam test (a few
+# thousand relayed transactions and ilocks a minute, then the ilock pool sent on every reconnect) -- silently, for minutes,
+# and the two halves of the network mined apart.
+MSG_LIMIT        = 1_000
+RELAY_SOFT_LIMIT = 20_000
+FLOOD_LIMIT      = 100_000
+RELAY_CMDS       = frozenset({"tx", "inv", "ilock", "attest", "peers", "getpeers", "peercc"})
 
 
 def _keepalive(sock) -> None:
@@ -132,7 +141,9 @@ class PeerConnection:
         # Per-peer rate limiting: 1000 msg/min
         self._msg_count   = 0
         self._msg_window  = time.time()
-        self._MSG_LIMIT   = 1000
+        self._MSG_LIMIT   = MSG_LIMIT
+        self._relay_dropped = 0       # relay messages ignored this minute (over RELAY_SOFT_LIMIT)
+        self.close_reason  = None     # why the link closed (logged by P2PNetwork._on_disconnect)
         # Initial-sync bookkeeping: `expected_blocks` = blocks we asked this peer
         # for (getdata) and have not received yet. Solicited blocks are NOT
         # counted against the 1000 msg/min flood limit (otherwise a fast sync of
@@ -176,14 +187,15 @@ class PeerConnection:
                 with self._lock:
                     self.sock.sendall(data)
                 return True
-            except Exception:
-                self._disconnect()
+            except Exception as e:
+                self._disconnect(f"send failed: {type(e).__name__}")
                 return False
         with self._out_cv:
             if not self.connected:
                 return False
             if self._out_bytes + len(data) > OUTQ_MAX_BYTES:
                 overflow = True
+                self.close_reason = self.close_reason or f"too slow: over {OUTQ_MAX_BYTES >> 20} MB waiting to be sent"
             else:
                 overflow = False
                 self._outq.append(data)
@@ -209,12 +221,13 @@ class PeerConnection:
                     self._out_bytes -= len(data)
                 try:
                     self.sock.sendall(data)
-                except Exception:
-                    ok = False
+                except Exception as e:
+                    ok, err = False, f"send failed: {type(e).__name__}: {e}"
                 else:
                     ok = True
             if not ok:
-                self._disconnect()
+                if self.connected:
+                    self._disconnect(err)
                 return
 
     def _recv_loop(self):
@@ -222,15 +235,17 @@ class PeerConnection:
             try:
                 chunk = self.sock.recv(65536)
                 if not chunk:
-                    self._disconnect(); return
+                    self._disconnect("closed by the peer"); return
                 self.last_recv = time.time()
                 self._buf += chunk
                 # If the buffer exceeds 2x MAX_MSG_SIZE, treat it as a hostile peer and disconnect
                 if len(self._buf) > MAX_MSG_SIZE * 2:
-                    self._disconnect(); return
+                    self._disconnect("oversized message"); return
                 self._process_buf()
-            except Exception:
-                self._disconnect(); return
+            except Exception as e:
+                if self.connected:
+                    self._disconnect(f"{type(e).__name__}: {e}")
+                return
 
     def _process_buf(self):
         while len(self._buf) >= 24:
@@ -251,14 +266,21 @@ class PeerConnection:
                     # Solicited block (we requested it) -- not rate limited.
                     self.expected_blocks -= 1
                 else:
-                    # Per-peer rate limit: 1000 msg/min
                     now = time.time()
                     if now - self._msg_window > 60:
-                        self._msg_count  = 0
-                        self._msg_window = now
+                        if self._relay_dropped:
+                            print(f"[P2P] {self.addr[0]}:{self.addr[1]}: ignored {self._relay_dropped} relay messages over "
+                                  f"{RELAY_SOFT_LIMIT}/min", flush=True)
+                        self._msg_count, self._msg_window, self._relay_dropped = 0, now, 0
                     self._msg_count += 1
-                    if self._msg_count > self._MSG_LIMIT:
-                        self._disconnect(); return
+                    if not self.handshaked:
+                        if self._msg_count > self._MSG_LIMIT:
+                            self._disconnect(f"over {self._MSG_LIMIT} messages a minute before its handshake"); return
+                    elif self._msg_count > FLOOD_LIMIT:
+                        self._disconnect(f"flood: over {FLOOD_LIMIT} messages a minute"); return
+                    elif self._msg_count > RELAY_SOFT_LIMIT and cmd in RELAY_CMDS:
+                        self._relay_dropped += 1          # a busy peer: skip its relays, keep the link (blocks still pass)
+                        continue
                 self.on_message(self, cmd, payload)
 
     def _ping_loop(self):
@@ -270,11 +292,13 @@ class PeerConnection:
             # or NAT that dropped the TCP mapping leaves both ends "connected" for ever. Testnet: the seed kept such a
             # link with a stale "block 499" for minutes, waited for blocks that never came and then mined a fork.
             if time.time() - getattr(self, "last_recv", time.time()) > IDLE_LIMIT:
-                self._disconnect()
+                self._disconnect(f"nothing received for {IDLE_LIMIT} s (dead link)")
                 return
             self.send("ping", {"nonce": int(time.time())})
 
-    def _disconnect(self):
+    def _disconnect(self, reason: str = ""):
+        if self.close_reason is None:
+            self.close_reason = reason or "closed"
         self.connected = False
         self._flush_pending()
         try: self.sock.shutdown(socket.SHUT_RDWR)
@@ -310,6 +334,7 @@ class PeerConnection:
         `shutdown(SHUT_RDWR)` first reliably wakes a blocked recv() with
         0 bytes returned.
         """
+        self.close_reason = self.close_reason or "closed by this node"
         self.connected = False
         self._flush_pending()
         try: self.sock.shutdown(socket.SHUT_RDWR)
@@ -616,6 +641,8 @@ class P2PNetwork:
         # Compare the peer's chain height
         their_height = data.get("height", 0)
         our_height   = self.chain_ref[0].height
+        print(f"[P2P] connected {'to' if peer.outbound else 'from'} {peer.listen_addr or peer.addr[0]} "
+              f"(its height {their_height}, ours {our_height})", flush=True)
         self._note_height(peer, their_height)
         if their_height > our_height:
             # Start a headers-first sync
@@ -767,8 +794,7 @@ class P2PNetwork:
     def _send_ilock_pool(self, peer: PeerConnection):
         """A peer that has just finished its handshake gets the ilocks we hold for unmined transactions (InstantLock)."""
         try:
-            msgs = [m for per_tx in list(self.chain_ref[0].ilocks.by_key.values())
-                    for sigs in per_tx.values() for m in sigs.values()][:2000]
+            msgs = self.chain_ref[0].ilocks.messages(limit=5000)   # contested (sender, nonce) first: proofs depend on them
         except Exception:
             return
         for m in msgs:
@@ -916,15 +942,20 @@ class P2PNetwork:
             return True
         initiator = lambda p: self.node_id if p.outbound else nid
         loser = peer if initiator(peer) > initiator(twin) else twin
-        self._drop(loser)
+        self._drop(loser, "a second link to the same node")
         return loser is not peer
 
-    def _drop(self, peer: PeerConnection):
+    def _drop(self, peer: PeerConnection, reason: str = "dropped by this node"):
+        peer.close_reason = getattr(peer, "close_reason", None) or reason
+        was = getattr(peer, "connected", False)
         peer.force_close()
         with self._lock:
             for k, v in list(self.peers.items()):
                 if v is peer:
                     self.peers.pop(k, None)
+        if was and getattr(peer, "handshaked", False):
+            print(f"[P2P] closed the link to {getattr(peer, 'listen_addr', None) or peer.addr[0]}: {peer.close_reason}",
+                  flush=True)
 
     def _on_disconnect(self, peer: PeerConnection):
         key = f"{peer.addr[0]}:{peer.addr[1]}"
@@ -932,6 +963,11 @@ class P2PNetwork:
             if self.peers.get(key) is peer:       # (a newer link may already use this key)
                 self.peers.pop(key, None)
                 self.peer_ccs.pop(key, None)
+        if getattr(peer, "handshaked", False):    # every lost link is logged with its reason (testnet 3 lost one silently)
+            print(f"[P2P] disconnected from {getattr(peer, 'listen_addr', None) or key} "
+                  f"({'outbound' if getattr(peer, 'outbound', False) else 'inbound'}): "
+                  f"{getattr(peer, 'close_reason', None) or 'closed'}", flush=True)
+        self._wake.set()                          # redial a lost seed now, not at the next maintenance round
 
     # ── Network map: countries of the peers' peers (no addresses) ─────
     PEERCC_EVERY = 300          # seconds between two reports
@@ -1127,10 +1163,26 @@ class P2PNetwork:
                 live = [p for p in self.peers.values() if p.connected and p.handshaked]
             for p in random.sample(live, min(2, len(live))):
                 p.send("getpeers", {})
+        self._save_ilocks(now)
         if self.peers_file and (now - self._last_save >= 30 or
                                 (frozenset(self.known_peers) != self._known_saved and now - self._last_save >= 5)):
             self._last_save = now
             self.save_peers()
+
+    ilocks_file = None
+
+    def _save_ilocks(self, now: float, force: bool = False):
+        """Save the node's ilocks (Blockchain.save_ilocks) at most every 30 s, when they changed."""
+        if not self.ilocks_file:
+            return
+        try:
+            bc = self.chain_ref[0]
+            ch = bc.ilocks.changes
+            if force or (ch != getattr(self, "_ilocks_saved", None) and now - getattr(self, "_ilocks_saved_at", 0) >= 30):
+                bc.save_ilocks(self.ilocks_file)
+                self._ilocks_saved, self._ilocks_saved_at = ch, now
+        except Exception as e:
+            print(f"[P2P] could not save the ilocks: {type(e).__name__}: {e}", flush=True)
 
     def _maintain_loop(self):
         while not self._stop_maintain.is_set():

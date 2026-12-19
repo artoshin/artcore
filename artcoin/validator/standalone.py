@@ -686,7 +686,8 @@ def _block_tainted(node, signed, validator, height, block_hash):
             if e is not None and h >= int(e["h"]) and e["tx"] != txh and not e.get("void"):
                 if _promise_void(node, signed, k, e):
                     continue
-                return f"block #{h} holds a payment that contradicts an InstantLock this validator signed ({k[:16]}...)"
+                return (f"block #{h} holds a payment that contradicts an InstantLock this validator signed ({k[:16]}...); "
+                        f"attesting again from block #{h + _REORG + 1} at the latest")
         h, hx = h - 1, v[1]
     return None
 

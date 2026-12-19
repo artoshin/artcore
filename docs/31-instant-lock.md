@@ -117,7 +117,10 @@ Validators (`standalone.py attest`, the node's attest loop): a promise for T no 
 other transactions for `(S, N)` hold **at least 1/3** of the weight at the promise's height (no validator signs two, so
 T can never have reached more than 2/3), and the v13 rule applies from the next block on. `GET
 /ilock/votes/<sender>/<nonce>?h=<promise height>` gives the weights per transaction; the node keeps contested `(S, N)`
-pairs for `2 x MAX_REORG_DEPTH` blocks even after one side is mined. The promise stays recorded (the validator still
+pairs for `2 x MAX_REORG_DEPTH` blocks even after one side is mined, and every other pair for `MAX_REORG_DEPTH` blocks
+whether mined or not (the other side's ilocks can arrive late: a node that was cut off, a restart). A node saves its
+ilocks to `ilocks.json` next to its chain database (every 30 s and on a clean stop) and reads them back when it starts,
+and on every new P2P link it sends the ilocks it holds, contested pairs first. The promise stays recorded (the validator still
 never signs another transaction for that nonce); it only stops blocking attestations. When the other side holds less
 than 1/3 (validators that signed neither), a lock could still form and the validator stays out until the conflicting
 block leaves the window, as before.
