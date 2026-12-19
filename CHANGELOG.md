@@ -23,6 +23,8 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- `tools/rollback_chain.py`: rolls a stopped node's chain back to a block (from the newest reorg anchor, seconds; a copy
+  of the database is kept first), so it can follow a branch that forked deeper than the finality depth.
 - Explorer, network page: the ChainLock shows in red with how far it trails the tip when more than 20 blocks behind.
 
 Mempool (node policy, no consensus change):
