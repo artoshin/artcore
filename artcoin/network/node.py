@@ -173,6 +173,26 @@ def _verify_request_signature(data: dict, signer: str, message: str):
     return True, None
 
 
+def _flush_on_exit(chain_ref) -> None:
+    """On a clean stop (systemctl stop/restart -> SIGTERM, Ctrl+C), write the chainstate snapshot, so the next start
+    replays no blocks (the snapshot is otherwise written every SNAPSHOT_INTERVAL blocks). Waits at most 20 s for the chain
+    lock: a stop must never hang on it."""
+    try:
+        bc = chain_ref[0]
+        lock = getattr(bc, "_lock", None)
+        if lock is not None and not lock.acquire(timeout=20):
+            print("  shutdown: chain busy, chainstate snapshot not written (the next start replays the last blocks)", flush=True)
+            return
+        try:
+            bc.flush_state()
+            print(f"  shutdown: chainstate snapshot written at block #{bc.height}", flush=True)
+        finally:
+            if lock is not None:
+                lock.release()
+    except Exception as e:
+        print(f"  shutdown: chainstate snapshot not written: {type(e).__name__}: {e}", flush=True)
+
+
 def create_node(chain_ref: list, peers: Set[str],
                 miner_w, miner_obj, mining_state: dict,
                 testnet: bool = False, port: int = 0) -> tuple:
@@ -223,6 +243,7 @@ def create_node(chain_ref: list, peers: Set[str],
             print(f"  InstantLock: ilocks.json not read: {type(e).__name__}: {e}", flush=True)
         import atexit as _atexit
         _atexit.register(lambda: p2p_net._save_ilocks(time.time(), force=True))   # a clean stop keeps the newest ones too
+        _atexit.register(lambda: _flush_on_exit(chain_ref))
 
     def sync_fn():
         for peer_addr in list(peers):
@@ -430,11 +451,12 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
     # ── Rate limiting ──────────────────────────────────────────
+    from . import ratelimit_storage as _rls      # noqa: F401  registers the "artmem://" store
     limiter = Limiter(
         key_func=get_remote_address,
         app=app,
         default_limits=[os.environ.get("ARTCOIN_READ_RATE", "200 per minute")],
-        storage_uri="memory://",
+        storage_uri="artmem://",            # artcoin/network/ratelimit_storage.py: one sweeper thread, no KeyError
     )
     if os.environ.get("ARTCOIN_LIMIT_LOCAL") != "1":
         limiter.request_filter(_is_local_process_request)

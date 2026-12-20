@@ -23,6 +23,12 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **REST rate limiter store** (node policy). limits' in-memory store started a 0.01 s timer thread after nearly every
+  request to sweep expired keys (the seed's threads were numbered past 12,000) and the sweep raced with the requests
+  (`KeyError: 'LIMITER/...'` in the seed's log, 19-20 December). `artcoin/network/ratelimit_storage.py` ("artmem://")
+  keeps the same counters, sweeps from one daemon thread every second and removes keys under their lock.
+- **A clean stop writes the chainstate snapshot** (`systemctl stop/restart`, Ctrl+C): the next start replays no blocks
+  (the snapshot is otherwise written every 100 blocks). It waits at most 20 s for the chain lock.
 - **What a claim paid is shown** (node-local, wallet 0.7.3). A `claim` transaction carries no amount -- it pays the
   rewards owed when it is mined -- so the explorer showed ₳0 although the wallet received the rewards. The node records
   each claim's payout (kept in the chainstate snapshot; a claim from before is found from its payout while unspent):
