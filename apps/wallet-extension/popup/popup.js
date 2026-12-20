@@ -190,7 +190,8 @@ function renderHome() {
   $('h-ava').style.background = avatar(S.address);
   $('h-addr').textContent = short(S.address) + '  ⧉';
   $('h-net').querySelector('span').textContent = currentNetwork() === 'mainnet' ? 'Mainnet' : 'Testnet';
-  if (!info || info.address !== S.address) {
+  if ((!info || info.address !== S.address) && loadView(S.address)) { renderAssets(); renderActivity(); $('h-sub').textContent = 'Updating…'; }
+  else if (!info || info.address !== S.address) {
     $('h-bal').innerHTML = '—'; $('h-sub').textContent = ''; $('h-nftn').textContent = ''; $('h-pend').textContent = '';
     $('t-ast').innerHTML = $('t-act').innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
     $('t-ast').dataset.h = $('t-act').dataset.h = '';
@@ -201,7 +202,20 @@ function renderHome() {
 }
 /* Refreshing: a tiny /chainlock call every few seconds; the address itself is reloaded only when a block arrives, while one
    of its transactions is still pending, or once a minute. The old page reloaded everything every 15 s and redrew it all. */
-let pollT = null, lastFull = 0, busyRefresh = false;
+let pollT = null, lastFull = 0, busyRefresh = false, stale = false;
+// The last balance and activity seen for an address (per network), shown the moment the popup opens and replaced as soon
+// as the node answers. Public data only: what the explorer shows for the address.
+const viewKey = (addr) => 'aw_view_' + currentNetwork() + '_' + getNodeUrl() + '_' + addr;
+function saveView(addr) {
+  try { if (info && info.address === addr) localStorage.setItem(viewKey(addr), JSON.stringify({ at: Date.now(), info, act: (actRows || []).slice(0, 25) })); } catch (e) {}
+}
+function loadView(addr) {
+  try {
+    const v = JSON.parse(localStorage.getItem(viewKey(addr)) || 'null');
+    if (!v || !v.info || v.info.address !== addr) return false;
+    info = v.info; actRows = v.act || []; actPend = []; stale = true; return true;
+  } catch (e) { return false; }
+}
 function startPoll() { stopPoll(); pollT = setInterval(poll, 4000); }
 function stopPoll() { clearInterval(pollT); pollT = null; }
 async function poll() {
@@ -218,18 +232,25 @@ async function refresh(full) {
   busyRefresh = true;
   const addr = S.address;
   try {
-    const [d, t] = await Promise.all([getJson(`/address/${addr}?nft_limit=1`), getJson(`/address/${addr}/txs?limit=${actLimit}`).catch(() => null)]);
+    // the balance shows as soon as /address answers; the activity list follows on its own (it used to wait for both)
+    const tP = getJson(`/address/${addr}/txs?limit=${actLimit}`).catch(() => null);
+    const d = await getJson(`/address/${addr}?nft_limit=1`);
     if (!S || S.address !== addr) return;
-    info = { ...d, address: addr }; lastFull = Date.now();
-    if (t) { actRows = t.txs || []; actPend = t.pending || []; actMore = (t.total || 0) > actRows.length; if (t.height) chainTip = t.height; }
+    info = { ...d, address: addr }; lastFull = Date.now(); stale = false;
     $('h-net').className = 'net ok';
     if (nftRows === null || d.nft_count !== nftTotal) loadNfts(true);
-    renderActivity();
     renderAssets();
+    tP.then(t => {
+      if (!t || !S || S.address !== addr) return;
+      actRows = t.txs || []; actPend = t.pending || []; actMore = (t.total || 0) > actRows.length; if (t.height) chainTip = t.height;
+      renderActivity(); saveView(addr);
+    });
+    saveView(addr);
     if (full || !extra || extra.address !== addr || Date.now() - (extra.at || 0) > 120000) loadExtra(addr);
   } catch (e) {
     $('h-net').className = 'net bad';
-    if (!info) { $('h-bal').innerHTML = '—'; $('t-ast').innerHTML = $('t-act').innerHTML = `<div class="empty">Cannot reach the node<br><span class="small">${esc(getNodeUrl())}</span></div>`; }
+    if (!info) { $('h-bal').innerHTML = '—'; $('t-ast').innerHTML = $('t-act').innerHTML = `<div class="empty">${esc(e.message || 'Cannot reach the node')}<br><span class="small">${esc(getNodeUrl())}</span></div>`; }
+    else if (stale) $('h-sub').textContent = 'Last known balance · the node is not answering';
   } finally { busyRefresh = false; }
 }
 const TL = { token_transfer: 'Token transfer', token_multisend: 'Token transfer', art_multisend: 'Multi-send', transfer: 'Transfer', coinbase: 'Mining reward', nft_transfer: 'NFT transfer', validator_reg: 'Validator registration', stake: 'Stake', unstake: 'Unstake', unstake_release: 'Unstake returned', staker_reward: 'Staking reward', validator_reward: 'Validator reward', claim: 'Claim rewards' };
@@ -353,7 +374,21 @@ function renderNfts(reset) {
 /* ---------- assets: ART first, then the native tokens this address holds ---------- */
 const big = (v) => { try { return BigInt(v || 0); } catch (e) { return 0n; } };
 const artFloat = (sat) => Number(sat) / 1e8;
-async function getJson(path) { const r = await fetch(getNodeUrl() + path); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+// Every node request has a deadline: one stalled request (a busy node, a dead connection) used to hold the whole screen
+// on its placeholders. A timeout or network error is tried once more; an HTTP error answer is not.
+async function fetchT(url, ms = 8000, opts = {}) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ac.signal }); }
+  catch (e) { throw new Error(e && e.name === 'AbortError' ? 'The node did not answer in time' : 'Cannot reach the node'); }
+  finally { clearTimeout(t); }
+}
+async function getJson(path, ms = 8000) {
+  let r;
+  try { r = await fetchT(getNodeUrl() + path, ms); }
+  catch (e) { await new Promise(ok => setTimeout(ok, 400)); r = await fetchT(getNodeUrl() + path, ms); }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
 // units of a token -> "12.5"
 function fmtUnits(u, dec) { let x = big(u).toString(); if (!dec) return x; x = x.padStart(dec + 1, '0'); const f = x.slice(-dec).replace(/0+$/, ''); return x.slice(0, -dec) + (f ? '.' + f : ''); }
 function parseUnits(s, dec) {
@@ -379,7 +414,7 @@ async function usdPrice() {
   const u = (localStorage.getItem('aw_price_url') || '').trim();
   if (!u) return null;
   try {
-    const d = await (await fetch(u)).json();
+    const d = await (await fetchT(u, 6000)).json();
     const v = Number(d.usd ?? d.price ?? (d.artcoin && d.artcoin.usd) ?? (d.data && d.data.price));
     return isFinite(v) && v > 0 ? v : null;
   } catch (e) { return null; }

@@ -23,6 +23,12 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Wallet 0.7.5: no more empty screen while the node is slow.** Every node request has an 8 s deadline (tried once more
+  on a timeout or network error); the balance shows as soon as `/address` answers instead of waiting for the activity
+  list too; and the last balance and activity seen are shown the moment the popup opens ("Updating…"), replaced when the
+  node answers, or marked "Last known balance · the node is not answering". Before, one stalled request held the whole
+  screen on its placeholders (testnet, 20 December). `test_wallet_slow_node_e2e.py`: the real extension behind a proxy
+  that stalls chosen paths.
 - **Quantum sunset policy decided** (docs/25 §5.4, whitepaper §17): after the sunset height ECDSA no longer authorises
   spends, but ART1 coins are neither burned nor confiscated -- the owner moves the whole balance to ART2, with no deadline,
   by signing once with the address's rescue key. Addresses without a rescue key and unwithdrawn shield / private-staking
