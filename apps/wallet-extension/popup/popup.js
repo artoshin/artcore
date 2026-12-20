@@ -166,7 +166,7 @@ async function doImport() {
     const pk = raw.replace(/ /g, '').match(/^([0-9a-f]{64})([0-9a-f]{64})?$/);
     if (pk) {
       priv = pk[1]; if (pk[2]) rescue = pk[2];
-      else if (window.__pkNoRescueOk !== raw) { window.__pkNoRescueOk = raw; return err('i-err', 'A 64-character key restores a different address than a seed wallet. Use the 12/24 words or the 128-character key. Press Import again only if this key never had a seed phrase.'); }
+      else if (window.__pkNoRescueOk !== raw) { window.__pkNoRescueOk = raw; return err('i-err', 'A 64-character key restores a different address than a seed wallet, and that address has no rescue key: if a quantum computer ever forces ECDSA off, its coins cannot be recovered. Use the 12/24 words or the 128-character key. Press Import again only if this key never had a seed phrase.'); }
     }
     else { seed = raw; const ent = mnemonicToEntropy(seed); priv = privFromEntropy(ent); rescue = rescueCommitment(ent, 0); }
   } catch (e) { return err('i-err', e.message); }

@@ -165,13 +165,23 @@ is protected by ECDSA alone. The account model has no change output, so:
 2. **Activation height H.** At H, `is_valid_address` accepts ART2, `_SCHEMES[2]` is live, wallets create ART2 addresses.
 3. **Migration window** (proposal: at least 12 months): holders move funds ART1 → ART2 with ordinary transfers (the ART1
    signature authorises it). Priority is for addresses whose public key is already on chain.
-4. **Sunset height S > H.** After S ART1 spends are rejected unless a transition rule says otherwise. The policy for coins that
-   were not moved is a governance decision with no good answer (burning, freezing, or a time-locked, proof-gated claim);
-   decide and publish it before genesis so nobody is surprised. Until a decision exists, state in the whitepaper that
-   un-migrated ART1 balances are at the holder's own risk.
-5. **Emergency path.** If a CRQC appears without warning, a fork that freezes ART1 spending from addresses with a revealed public key
-   (everything but hash-only holders) buys time; it needs the activation machinery of step 2 to exist already, which is
-   why §3.1 matters now.
+4. **Sunset height S > H — policy for coins not moved (decided before genesis, published in the whitepaper §17).**
+   After S, ECDSA signatures no longer authorise any spend. Coins left on ART1 addresses are **neither burned nor
+   confiscated**: the owner can move the whole balance to an ART2 address **at any time, with no deadline**, by signing once
+   with the address's rescue key (LM-OTS, `docs/29-address-v1.md`). Why this is safe after a quantum break: the rescue key uses
+   SHA-256 only, and its public key stays hidden behind the address hash until that one spend. Rules of the rescue spend:
+   * it reveals the ECDSA public key, the rescue public key and the LM-OTS signature; the address must equal their hash;
+   * it moves the **entire** balance, to an **ART2** address only (the key is one-time: a second signature would let others
+     forge), and the address can never spend again;
+   * nothing else: no ECDSA signature is required or accepted.
+   Not recoverable, therefore **frozen (not burned)** after S: addresses whose commitment is `NO_RESCUE` (keys imported
+   without their seed phrase, stealth one-time keys) and unwithdrawn shield / private-staking notes. Freezing rather than
+   burning keeps the door open should a sound quantum-safe ownership proof for them ever exist (it would need its own fork).
+   Wallets warn whenever they create or import an address without a rescue key.
+5. **Emergency path.** If a CRQC appears without warning there is no time for a migration window: one fork sets H = S, i.e.
+   activates ART2, switches ECDSA spending off for every ART1 address (also those that never spent: spending one with ECDSA
+   would reveal its public key in the mempool, where a quantum attacker could race the owner) and opens the rescue spend of
+   step 4 at once. It needs the ART2 and rescue code to exist already, which is why §3.1 matters now.
 6. **Shield/stealth.** Shield withdrawals and stealth sends are disabled at S unless the PQ pool exists; pool balances must be
    withdrawn to ART2 before S.
 7. **Dual implementation.** Python and Rust must change together; add the PQ vectors to the golden chains and extend

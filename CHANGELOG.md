@@ -23,6 +23,11 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Quantum sunset policy decided** (docs/25 §5.4, whitepaper §17): after the sunset height ECDSA no longer authorises
+  spends, but ART1 coins are neither burned nor confiscated -- the owner moves the whole balance to ART2, with no deadline,
+  by signing once with the address's rescue key. Addresses without a rescue key and unwithdrawn shield / private-staking
+  notes are frozen, not burned. Wallets warn when an address without a rescue key is created or imported.
+- The white paper's source document (`docs/whitepaper/artcoin.docx`) is no longer in the repository; only `artcoin.pdf` is published.
 - **REST rate limiter store** (node policy). limits' in-memory store started a 0.01 s timer thread after nearly every
   request to sweep expired keys (the seed's threads were numbered past 12,000) and the sweep raced with the requests
   (`KeyError: 'LIMITER/...'` in the seed's log, 19-20 December). `artcoin/network/ratelimit_storage.py` ("artmem://")

@@ -10,3 +10,6 @@ run/
 target/
 node_modules/
 !apps/sdk/dist/
+
+# the white paper source stays private; only artcoin.pdf is published
+docs/whitepaper/*.docx

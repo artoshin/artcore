@@ -258,6 +258,7 @@ crypto-js/ripemd160.js:
           <input id="importPk" placeholder="private key">
           <label>Rescue commitment (hex, 64 characters, optional)</label>
           <input id="importRescue" placeholder="leave empty for an address without a rescue key">
+          <p class="small" style="color:var(--warn,#b45309);margin:4px 0 0">Without a rescue key the address cannot be recovered if a quantum computer ever forces ECDSA off (docs/25 §5.4). Prefer the seed phrase.</p>
         </div>
         <div id="importSeedBlock" class="hidden">
           <label>Seed phrase (12 or 24 words, as shown by the wallet or cli.py)</label>
