@@ -70,7 +70,15 @@ See [TESTING.md](TESTING.md). In short: `pip install -r requirements-dev.txt && 
 
 ArtCoin has no company and no owner. Anyone can review the code, run a testnet node, report problems and propose
 changes. Protocol changes that affect consensus need both implementations and the golden vectors updated together.
-Report security issues privately through GitHub's private vulnerability reporting, not in public issues.
+Report security issues privately through GitHub's private vulnerability reporting, not in public issues: see [SECURITY.md](SECURITY.md).
+
+## Important notice
+
+ArtCoin is experimental open-source software with **no promise of value**: there is no company, no token sale and no
+investment. The code has not been audited by an independent firm. You hold your own keys and transactions cannot be
+reversed; the project will never ask for your recovery phrase. It is not intended for anyone in a country or on a list
+under comprehensive sanctions, and you are responsible for following the law where you are. Read
+[DISCLAIMER.md](DISCLAIMER.md) before using it.
 
 ## License
 

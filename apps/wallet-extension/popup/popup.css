@@ -214,3 +214,5 @@ body.web .webtop img{width:20px;height:20px}
 body.web .webtop .lnk{font-weight:500;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 body.web #app{width:100%;max-width:440px;height:min(760px,calc(100% - 64px));border:1px solid var(--line);background:var(--bg);box-shadow:0 18px 40px -28px rgba(0,0,0,.35)}
 @media (max-width:480px){body.web .webtop{padding:10px 12px 8px}body.web #app{height:calc(100% - 44px);border-left:0;border-right:0}}
+.welcome-note{max-width:300px;margin:14px auto 0;line-height:1.45;text-align:center}
+.welcome-note a{color:inherit;text-decoration:underline}

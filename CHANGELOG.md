@@ -23,6 +23,12 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Important notice, security policy, privacy policy.** `DISCLAIMER.md` (no promise of value, no token sale, unaudited
+  software, self-custody, early validators run by contributors, sanctions and the law where you are, services run by
+  contributors, limitation of liability) and `SECURITY.md` (report privately through GitHub's private vulnerability
+  reporting; response times; scope; safe harbor), linked from the README. The website gets /disclaimer and
+  /privacy-policy (rendered from the same text) and a Legal column in its footer; the explorer footer links them; the
+  wallet's welcome screen carries a one-line notice (0.7.9); the white paper opens with an important notice.
 - **The DEAD address** `ART1dead00000000000000000000000000000000000000000000000000000000ad569634dead`: a valid address
   nobody can spend from (its payload is hand-picked by a published rule, `security.dead_address()`: "dead" + zeros +
   the smallest n whose checksum ends in "dead", n = 44374; no key hashes to it). ART, NFTs and tokens sent to it are
