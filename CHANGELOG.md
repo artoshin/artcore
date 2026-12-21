@@ -23,6 +23,12 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **The DEAD address** `ART1dead00000000000000000000000000000000000000000000000000000000ad569634dead`: a valid address
+  nobody can spend from (its payload is hand-picked by a published rule, `security.dead_address()`: "dead" + zeros +
+  the smallest n whose checksum ends in "dead", n = 44374; no key hashes to it). ART, NFTs and tokens sent to it are
+  locked for ever and stay visible; unlike a burn to `"0"*64` they remain counted in the supply. `/address/<it>` answers
+  `"dead_address": true`; the explorer labels it (DEAD, unspendable) with a notice on its page; wallet 0.7.8 shows a red
+  warning before sending to it. docs/29-address-v1.md and whitepaper 3.2. `test_dead_address.py`.
 - **Review of release68.** `docs/32-release-signing.md` was listed but missing (the file was never written): added.
   The wallet's "fee much higher than the network asks" warning no longer moves past 20x the minimum with the node's busy
   figure (it could reach 100x); wallet 0.7.7. `test_chainlock.py` covers the mainnet minimum of four: each one offline in

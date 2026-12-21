@@ -643,6 +643,8 @@ function feeArtoshi() {
   // the node's figure is advice, never trusted beyond MAX_FEE_MULT times the minimum (a hostile node or a MITM on HTTP)
   return asked < min ? min : asked > min * BigInt(MAX_FEE_MULT) ? min * BigInt(MAX_FEE_MULT) : asked;
 }
+// the DEAD address (docs/29-address-v1.md): valid, nobody's key; what is sent there is locked for ever
+const DEAD_ADDRESS = 'ART1dead00000000000000000000000000000000000000000000000000000000ad569634dead';
 // the most a node's "busy network" figure may raise a fee: 10x the minimum (review of release67)
 const MAX_FEE_MULT = 10;
 // the minimum fee times what a busy mempool asks right now (/fee: min_multiplier, 1 when it is not busy)
@@ -699,7 +701,8 @@ async function reviewSend() {
   rowIf('r-inv', memo); rowIf('r-exp', req && req.exp ? new Date(req.exp * 1000).toLocaleString() : '');
   const known = knownAddrs(), look = known.find(k => k !== to && lookAlike(k, to));
   const w = $('r-warn'); w.classList.add('hidden'); w.classList.remove('danger');
-  if (look) { w.innerHTML = '<b>Check this address carefully.</b> It starts and ends like ' + esc(contactName(look) || short(look)) + ' (' + esc(short(look)) + ') but it is a different address. Scammers send tiny amounts from look-alike addresses so that you copy the wrong one from your history.'; w.classList.add('danger'); w.classList.remove('hidden'); }
+  if (to === DEAD_ADDRESS) { w.innerHTML = '<b>This is the DEAD address.</b> Nobody holds its key: what you send here is locked for ever and can never be moved or returned.'; w.classList.add('danger'); w.classList.remove('hidden'); }
+  else if (look) { w.innerHTML = '<b>Check this address carefully.</b> It starts and ends like ' + esc(contactName(look) || short(look)) + ' (' + esc(short(look)) + ') but it is a different address. Scammers send tiny amounts from look-alike addresses so that you copy the wrong one from your history.'; w.classList.add('danger'); w.classList.remove('hidden'); }
   else if (!known.includes(to) && !name) { w.textContent = 'You have not sent to this address before. Check the whole address with the recipient.'; w.classList.remove('hidden'); }
   $('r-new').classList.toggle('hidden', !!contactName(to) || getIndex().includes(to)); $('r-cname').value = '';
   err('r-err'); show('review');

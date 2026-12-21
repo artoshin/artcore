@@ -85,3 +85,22 @@ and `artcoin-crypto::rescue::verify` (Rust) are the shared reference for that fo
   format": import it again from the seed phrase.
 * A Bitcoin comparison: a Taproot (P2TR) output also holds 32 bytes, but that is the public key itself; ArtCoin holds a hash
   of two public keys, so the ECDSA key stays hidden until the first spend and the rescue key until it is used.
+
+## The DEAD address
+
+```
+ART1dead00000000000000000000000000000000000000000000000000000000ad569634dead
+```
+
+A valid address that nobody can spend from. ART, NFTs and tokens can be sent to it like to any address; they are then
+locked for ever, and the explorer shows them on its page. Unlike a burn (recipient `"0" * 64`), which removes ART from
+the supply, what is sent to the DEAD address stays counted in the supply.
+
+**How it was made (anyone can recompute it, `security.dead_address()`):** payload = `"dead"` + zeros + `hex(n)`, 64 hex
+digits, for the smallest `n >= 1` whose checksum (double-SHA-256 of the payload, first 4 bytes) ends in `dead`; the
+address is `"ART1" + payload + checksum`, and `n = 44374`. A real address's payload is
+`SHA-256("artcoin-addr-v1" || spend key)`; a key for this hand-picked payload would be a SHA-256 preimage, so no key
+exists that anyone, the project included, could hold.
+
+The explorer labels it "DEAD address", the node answers `"dead_address": true` on `/address/<it>`, and the wallet warns
+before anything is sent to it.

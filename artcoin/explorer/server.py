@@ -8,6 +8,7 @@ from ..core import constants as C
 from ..core.models import ACTION_TYPES
 
 import json
+from ..core.security import DEAD_ADDRESS
 
 # The kinds of transaction the explorer's address page lists separately (/address/<addr>/txs?type=...).
 from ..core.txkind import TX_KINDS, _KIND_OF, _KIND_PREFIX, tx_kind   # noqa: F401 (re-exported)
@@ -251,6 +252,7 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         }
         return jsonify({
             "address": addr,
+            "dead_address": addr == DEAD_ADDRESS,      # nobody can spend from it (docs/29-address-v1.md)
             "balance": bal,
             "breakdown": breakdown,
             "nonce":   bc.account_nonces.get(addr, 0),     # .get: a defaultdict lookup would create a record for every address ever asked about        # confirmed

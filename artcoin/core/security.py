@@ -45,6 +45,28 @@ def is_valid_address(addr) -> bool:
     return addr[68:] == cs
 
 
+def dead_address() -> str:
+    """The DEAD address: a well-formed address that nobody can spend from, so ART, NFTs and tokens sent to it are visibly
+    locked for ever (the explorer shows its balance). Unlike the burn recipient "0"*64, which removes ART from the supply,
+    what is sent here stays counted in the supply.
+
+    Rule (anyone can recompute it): payload = "dead" + zeros + hex(n), 64 hex digits, for the SMALLEST n >= 1 whose
+    checksum (double-SHA-256 of the payload, first 4 bytes) ends in "dead"; address = "ART1" + payload + checksum.
+    n = 44374. A real address's payload is SHA-256("artcoin-addr-v1" || spend key); finding a key whose hash is this
+    hand-picked payload is a SHA-256 preimage, so no key exists that anyone could hold."""
+    n = 1
+    while True:
+        h = f"{n:x}"
+        payload = "dead" + "0" * (60 - len(h)) + h
+        cs = hashlib.sha256(hashlib.sha256(bytes.fromhex(payload)).digest()).digest()[:4].hex()
+        if cs.endswith("dead"):
+            return "ART1" + payload + cs
+        n += 1
+
+
+DEAD_ADDRESS = "ART1dead00000000000000000000000000000000000000000000000000000000ad569634dead"
+
+
 def _sha256_digest(m: bytes) -> bytes:
     return hashlib.sha256(m).digest()
 

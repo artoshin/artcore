@@ -51,8 +51,10 @@ const knownAddrs = () => [...new Set([...Object.keys(contacts()), ...jget('aw_re
 // the popup's rule: same first 6 and last 4 characters after "ART1", but another address
 const lookAlike = (a, b) => a !== b && a.slice(4, 10) === b.slice(4, 10) && a.slice(-4) === b.slice(-4);
 // what to say about an address the site wants this wallet to pay / hand something to
+const DEAD_ADDRESS = 'ART1dead00000000000000000000000000000000000000000000000000000000ad569634dead';
 function addrNotes(a, what) {
   if (typeof a !== 'string' || !a.startsWith('ART1')) return [];
+  if (a === DEAD_ADDRESS) return ['DANGER: ' + what + ' is the DEAD address. Nobody holds its key: what is sent there is locked for ever and can never be moved or returned.'];
   const known = knownAddrs(), c = contacts();
   if (c[a]) return [];
   if (known.includes(a)) return [];
