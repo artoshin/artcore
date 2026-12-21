@@ -54,6 +54,21 @@ def header_parts(t: dict, miner: str):
     return raw[:i + 8].encode(), raw[i + 9:].encode()
 
 
+def _send_timeout(sock, seconds: int) -> None:
+    """A timeout on SENDS only (SO_SNDTIMEO). socket.settimeout() set around a write also applied to the read the handler
+    thread was blocked in at that moment: a miner quiet for 10 s was disconnected."""
+    import socket as _socket
+    import struct
+    try:
+        if os.name == "nt":
+            val = struct.pack("I", seconds * 1000)
+        else:
+            val = struct.pack("ll", seconds, 0)
+        sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_SNDTIMEO, val)
+    except (OSError, AttributeError, struct.error):
+        pass
+
+
 def block_target(difficulty: int) -> int:
     if difficulty <= 0:
         return MAX_TARGET
@@ -283,16 +298,36 @@ class Pool:
         if not st:                                        # node unreachable: say nothing, try again next round
             return
         # not known (lost by the node, or dropped from its mempool): the same signed transaction again. If its nonce
-        # has been used by another transaction of the pool wallet, it can never be mined: give the balances back.
+        # has been used, it may be by THIS payout, mined between the two questions (or known to one node of a failover
+        # list and not yet to the other): restoring the balances then would pay twice. So a used nonce is only noted;
+        # the balances come back after PAYOUT_CONFIRMATIONS more blocks in which /tx still does not know the payout
+        # (every call asks /tx first, and a payout found there is settled as paid).
         info = self._get(f"/address/{self.address}")
         if isinstance(info, dict) and "nonce" in info and int(info["nonce"]) >= int(pend["nonce"]):
+            st_ = self._get("/stats")
+            height = st_.get("height") if isinstance(st_, dict) else None
+            if height is None:
+                return
+            with self.lock:
+                if pend.get("unminable_at") is None:
+                    pend["unminable_at"] = int(height)
+                    self.save()
+                    return
+            if int(height) < int(pend["unminable_at"]) + PAYOUT_CONFIRMATIONS:
+                return
+            again = self._get(f"/tx/{pend['hash']}")                     # one last look, just before giving back
+            if not (isinstance(again, dict) and again.get("error")):
+                return
             with self.lock:
                 for a, v in pend["outputs"]:
                     self.state["balances"][a] = self.state["balances"].get(a, 0) + v
                 self.state["pending"] = None
                 self.save()
-            print(f"payout {pend['hash'][:16]}... can never be mined (nonce {pend['nonce']} used): balances restored")
+            print(f"payout {pend['hash'][:16]}... can never be mined (nonce {pend['nonce']} used by another transaction "
+                  f"for {PAYOUT_CONFIRMATIONS} blocks): balances restored")
             return
+        with self.lock:
+            pend.pop("unminable_at", None)                # the nonce is free again: the payout can still be mined
         self._send_pending()
 
     def _sign_multisend(self, outputs, total):
@@ -337,6 +372,7 @@ class Conn(socketserver.StreamRequestHandler):
         self.wlock = threading.Lock()
         self.window = (time.time(), 0)
         self.ip = self.client_address[0] if isinstance(self.client_address, tuple) else str(self.client_address)
+        _send_timeout(self.connection, WRITE_TIMEOUT)
         with p.lock:
             self.refused = len(p.conns) >= MAX_CONNS or p.ip_conns[self.ip] >= MAX_CONNS_PER_IP
             if not self.refused:
@@ -346,17 +382,11 @@ class Conn(socketserver.StreamRequestHandler):
         """A miner that does not read for WRITE_TIMEOUT seconds is disconnected (a blocked write used to hold the pool)."""
         with self.wlock:
             try:
-                self.connection.settimeout(WRITE_TIMEOUT)
                 self.wfile.write((json.dumps(obj) + "\n").encode())
                 self.wfile.flush()
             except OSError:
                 try:
                     self.connection.shutdown(2)
-                except OSError:
-                    pass
-            finally:
-                try:
-                    self.connection.settimeout(None)
                 except OSError:
                     pass
 

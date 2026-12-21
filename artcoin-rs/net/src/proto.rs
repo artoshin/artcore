@@ -20,7 +20,7 @@ pub const PROTOCOL_VERSION: i64 = 3; // authenticated handshake (artcoin_crypto:
 pub const MAX_INBOUND_PER_IP: usize = 3;
 
 /// Loopback, RFC 1918, link-local and IPv6 unique-local addresses (Python `_is_local_ip`): not limited per host.
-fn is_local_ip(ip: &str) -> bool {
+pub fn is_local_ip(ip: &str) -> bool {
     use std::net::IpAddr;
     match ip.parse::<IpAddr>() {
         Ok(IpAddr::V4(a)) => a.is_loopback() || a.is_link_local() || a.is_private(),
@@ -37,7 +37,7 @@ fn is_local_ip(ip: &str) -> bool {
 
 /// A gossiped host that is local (Python `_is_local_host`): a private / loopback / link-local IP, an unspecified,
 /// multicast or reserved one, or a localhost / .local name. Other host names are resolved when dialed.
-fn is_local_host(host: &str) -> bool {
+pub fn is_local_host(host: &str) -> bool {
     use std::net::IpAddr;
     let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
     if h == "localhost" || h == "localhost.localdomain" || h.ends_with(".localhost") || h.ends_with(".local") {

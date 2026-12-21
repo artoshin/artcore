@@ -448,11 +448,17 @@ class P2PNetwork:
         h = (host or "").strip("[]").lower()
         if h in ("localhost", "localhost.localdomain") or h.endswith(".localhost") or h.endswith(".local"):
             return True
+        import ipaddress
         try:
-            import ipaddress
             a = ipaddress.ip_address(h)
         except ValueError:
-            return False                         # a host name: resolved when dialed
+            # the legacy IPv4 spellings the resolver accepts ("127.1", "2130706433", "0x7f.0.0.1"): what they dial
+            import socket as _socket
+            try:
+                h = _socket.inet_ntoa(_socket.inet_aton(h))
+                a = ipaddress.ip_address(h)
+            except (OSError, ValueError):
+                return False                     # a real host name: checked again once resolved (_dial)
         if getattr(a, "ipv4_mapped", None):
             a = a.ipv4_mapped
         # an explicit rule, the same in the Rust node (proto.rs is_local_host)
@@ -1141,9 +1147,33 @@ class P2PNetwork:
         f = self._fails.get(addr)
         return f is None or now >= f[1]
 
+    def _local_setup(self) -> bool:
+        """A test network or a LAN of nodes, where local peers are normal: the node listens on a local address (not on all
+        interfaces), or every configured seed is a local address."""
+        host = str(self.host or "")
+        if host not in ("", "0.0.0.0", "::") and self._is_local_host(host):
+            return True
+        return bool(self.seeds) and all(self._is_local_host((parse_addr(a) or ("", 0))[0]) for a in self.seeds)
+
+    def _resolves_local(self, host: str) -> bool:
+        """Does a gossiped host name lead to a local address once resolved (router.lan, 127.0.0.1.nip.io, ...)?"""
+        import socket as _socket
+        try:
+            infos = _socket.getaddrinfo(host.strip("[]"), None, proto=_socket.IPPROTO_TCP)
+        except OSError:
+            return False
+        return any(self._is_local_host(i[4][0]) for i in infos)
+
     def _dial(self, addr: str):
         pa = parse_addr(addr)
         if not pa:
+            return
+        # a learned (gossiped) address may not lead into a local network: a name or a legacy IP spelling can hide one
+        # from the check made when it was learned. Seeds and --peer addresses are the operator's choice.
+        if addr not in self.seeds and not self._local_setup() and \
+                (self._is_local_host(pa[0]) or self._resolves_local(pa[0])):
+            with self._lock:
+                self.known_peers.discard(addr)
             return
         before = len(self.peers)
         ok = self._try_connect(pa[0], pa[1])

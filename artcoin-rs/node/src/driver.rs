@@ -205,7 +205,20 @@ impl Node {
                     }
                     cands.into_iter().take(m.target_outbound.saturating_sub(out_n)).collect()
                 };
+                let (seeds, local_setup) = {
+                    let c = me.core.lock().unwrap();
+                    let seeds = c.net.seeds.clone();
+                    let local = !seeds.is_empty()
+                        && seeds.iter().all(|s| s.rsplit_once(':').map_or(false, |(h, _)| artcoin_net::proto::is_local_host(h)));
+                    (seeds, local)
+                };
                 for a in to_dial {
+                    // a learned address may not lead into a local network once resolved ("127.1", a name pointing at
+                    // 192.168.x): Python `_dial` refuses the same. Seeds are the operator's choice.
+                    if !seeds.contains(&a) && !local_setup && resolves_local(&a) {
+                        me.core.lock().unwrap().net.known_peers.remove(&a);
+                        continue;
+                    }
                     let ok = me.connect(&a).is_ok();
                     let e = backoff.entry(a).or_insert((0.0, 0));
                     if ok {
@@ -264,5 +277,25 @@ impl Node {
 impl Core {
     fn chain_height(&self) -> i64 {
         self.chain.pc.fork().height() as i64
+    }
+}
+
+/// Does `host:port` resolve to a local address (loopback, private, link-local, ...)?
+fn resolves_local(hostport: &str) -> bool {
+    match hostport.to_socket_addrs() {
+        Ok(it) => it.into_iter().any(|sa| artcoin_net::proto::is_local_host(&sa.ip().to_string())),
+        Err(_) => false,
+    }
+}
+
+
+#[cfg(test)]
+mod dial_filter_tests {
+    #[test]
+    fn legacy_spellings_and_local_names_resolve_local() {
+        for a in ["127.1:6001", "2130706433:6001", "localhost:6001", "10.0.0.1:6001"] {
+            assert!(super::resolves_local(a), "{a}");
+        }
+        assert!(!super::resolves_local("8.8.8.8:6001"));
     }
 }

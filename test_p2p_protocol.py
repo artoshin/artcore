@@ -252,3 +252,27 @@ def test_a_public_peer_cannot_plant_private_addresses():
     lan = _FakePeer(ip="192.168.1.2")
     net._on_peers(lan, {"peers": ["192.168.1.9:6001", "127.0.0.1:6002"]})
     assert {"192.168.1.9:6001", "127.0.0.1:6002"} <= net.known_peers
+
+
+def test_legacy_ip_spellings_and_names_that_resolve_locally_are_not_dialed(monkeypatch):
+    """127.1, 2130706433 and 0x7f.0.0.1 all dial loopback; a name can resolve to a private address (router.lan,
+    127.0.0.1.nip.io). Learned addresses like these are refused; seeds stay the operator's choice."""
+    net = P2PNetwork("0.0.0.0", 0, chain_ref=[None])             # a real node listens on every interface
+    public = _FakePeer(ip="203.0.113.7")
+    net._on_peers(public, {"peers": ["127.1:6001", "2130706433:6001", "0x7f.0.0.1:6001", "10.1:6001",
+                                     "router.lan:6001", "8.8.8.8:6001"]})
+    assert "127.1:6001" not in net.known_peers and "2130706433:6001" not in net.known_peers
+    assert "0x7f.0.0.1:6001" not in net.known_peers and "10.1:6001" not in net.known_peers
+    assert {"router.lan:6001", "8.8.8.8:6001"} <= net.known_peers       # names are checked when dialed
+    import socket as _socket
+    real = _socket.getaddrinfo
+    monkeypatch.setattr(_socket, "getaddrinfo", lambda host, *a, **k: (
+        [(2, 1, 6, "", ("192.168.1.1", 0))] if host == "router.lan" else real(host, *a, **k)))
+    dialed = []
+    monkeypatch.setattr(net, "_try_connect", lambda h, p: dialed.append(h) or False)
+    net.seeds = {"149.28.21.138:6001"}
+    net._dial("router.lan:6001")
+    assert dialed == [] and "router.lan:6001" not in net.known_peers
+    net.seeds.add("router.lan:6001")                                     # a seed the operator chose is dialed
+    net._dial("router.lan:6001")
+    assert dialed == ["router.lan"]

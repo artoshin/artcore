@@ -23,6 +23,17 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Pool payout: no second payment when the payout is mined between two questions** (review of release66). After `/tx`
+  answered "not found", a payout mined before `/address` was asked (or known to one node of a failover list and not yet
+  to the other) looked like "nonce used by another transaction": the balances came back and were paid again. A used
+  nonce is now only noted; the balances come back after 3 more blocks in which `/tx` still does not know the payout,
+  and `/tx` is asked once more just before. The pool's write timeout is now SO_SNDTIMEO (sends only): a socket timeout
+  set around a write also cut the read the handler thread was blocked in, disconnecting a miner quiet for 10 s.
+- **P2P: legacy IP spellings and names that lead to local addresses are not dialed.** `127.1`, `2130706433` or
+  `0x7f.0.0.1` passed the gossip check (the resolver still dials loopback), and a name can resolve to a private address
+  (`router.lan`, `127.0.0.1.nip.io`). Learned addresses are now resolved before they are dialed and refused if they lead
+  into a local network, unless the node itself listens on a local address or all its seeds are local (test networks,
+  LANs). Seeds and `--peer` addresses stay the operator's choice. Rust node: the same check in its dial loop.
 - **Mining pool: one solution counts once, a payout is never lost or paid twice** (review, 21 December). Duplicate
   shares were checked per connection by (job id, nonce): every connection of one address hashes the same header, so one
   solution sent through 20 connections (or under several job ids) was credited 20 times and took the other members'

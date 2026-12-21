@@ -165,8 +165,11 @@ class _Node:
         self.mempool, self.mined, self.confirm = {}, {}, 0
         self.nonce, self.posts = 0, 0
         self.timeout_next = False
+        self.height = 100
 
     def get(self, path):
+        if path == "/stats":
+            return {"height": self.height}
         if path.startswith("/tx/"):
             h = path[4:]
             if h in self.mined:
@@ -239,14 +242,66 @@ def test_a_payout_the_node_lost_is_sent_again_unchanged(tmp_path):
     assert pool.state["paid"] == want
 
 
-def test_a_payout_whose_nonce_was_used_elsewhere_gives_the_balances_back(tmp_path):
+def test_a_payout_whose_nonce_was_used_elsewhere_gives_the_balances_back_only_later(tmp_path):
     pool, node, signed = _pool_with_node(tmp_path)
     want = dict(pool.state["balances"])
     pool.pay()
     node.mempool.clear()
     node.nonce = signed[0]["nonce"]               # the operator spent that nonce by hand: this payout can never be mined
     pool.pay()
+    assert pool.state["pending"]["unminable_at"] == 100 and not pool.state["balances"]      # noted, not given back yet
+    node.height += P.PAYOUT_CONFIRMATIONS - 1
+    pool.pay()
+    assert pool.state["pending"] and not pool.state["balances"]
+    node.height += 1
+    pool.pay()
     assert pool.state["pending"] is None and pool.state["balances"] == want and not pool.state["paid"]
+
+
+def test_a_payout_mined_between_the_two_questions_is_not_paid_twice(tmp_path):
+    """/tx answers "not found", then the payout is mined, then /address shows its nonce used (review of release66)."""
+    pool, node, signed = _pool_with_node(tmp_path)
+    want = dict(pool.state["balances"])
+    pool.pay()
+    real_get = node.get
+    raced = {"done": False}
+
+    def racing_get(path):
+        if path.startswith("/address/") and not raced["done"]:
+            raced["done"] = True
+            node.mine_all()                       # mined right after /tx said "not found"
+        return real_get(path)
+    node.mempool[signed[0]["hash"]] = signed[0]
+    pool._get = lambda path: (racing_get(path) if not path.startswith("/tx/") or raced["done"]
+                              else {"error": "TX not found"})
+    pool.pay()
+    assert pool.state["pending"] and not pool.state["balances"]       # NOT restored
+    node.confirm = P.PAYOUT_CONFIRMATIONS
+    pool._get = node.get
+    pool.pay()
+    assert pool.state["pending"] is None and pool.state["paid"] == want and not pool.state["balances"]
+
+
+def test_a_quiet_miner_is_not_disconnected_by_a_job_being_sent(tmp_path):
+    import socket
+    pool, _ = _fake_pool(tmp_path)
+    srv = P.serve(pool, "127.0.0.1", 0)
+    s_ = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=30)
+    try:
+        f = s_.makefile("rw")
+        f.write('{"id":1,"method":"mining.authorize","params":["ART1' + "ab" * 38 + '","x"]}\n'); f.flush()
+        deadline = time.time() + 5
+        while not pool.conns and time.time() < deadline:
+            time.sleep(0.05)
+        c = next(iter(pool.conns))
+        import struct
+        sec, _us = struct.unpack("ll", c.connection.getsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, 16))
+        assert sec == P.WRITE_TIMEOUT                                   # a timeout on sends only...
+        c.write({"id": None, "method": "mining.notify", "params": []})
+        assert c.connection.gettimeout() is None                       # ...reads stay blocking: a quiet miner stays
+    finally:
+        s_.close()
+        srv.shutdown()
 
 
 def test_the_payout_in_flight_and_the_pplns_window_survive_a_restart(tmp_path):
