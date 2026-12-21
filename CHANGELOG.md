@@ -23,6 +23,14 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Smaller chainstate in memory and on disk (no consensus change).** After release63 the testnet seed still held a
+  73 MB chainstate and three 69 MB anchors: the unspent outputs are real (every coinbase a miner never spends stays an
+  output) and the NFTs are real. Now: the snapshot stores outputs and NFTs as rows under one field list instead of one
+  json object each (-44% on a busy regtest chain); `UTXO` and `ArtNFT` use `__slots__` and share one string per address
+  (-30% memory for 60,000 NFTs and 150,000 outputs); a restart reads only the anchors' heights and hashes, and an
+  anchor's state is checked against its MAC when a reorganisation reads it (the three were read in full at every start).
+  Older snapshots (objects) are still read; a node downgraded to an older release cannot read the new form and rebuilds
+  its state from its blocks.
 - **Chainstate no longer grows with every output ever created.** Spent outputs were only marked spent and kept for
   good: on testnet (block 59,634) they were 57 MB of a 99 MB chainstate, written into every snapshot and every reorg
   anchor. They are now deleted when spent and skipped when an older snapshot is loaded. Nothing read them (balances,

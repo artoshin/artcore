@@ -1,6 +1,7 @@
 """ArtCoin -- ArtNFT: metadata, merge, mining license, deflationary burn"""
 
 import hashlib, time
+import sys
 from dataclasses import dataclass, field, asdict
 from typing import List, Optional, Tuple
 
@@ -35,7 +36,10 @@ MERGE_FEE = {
 }
 
 
-@dataclass
+_SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}    # Python 3.9: plain dataclass
+
+
+@dataclass(**_SLOTS)          # 60,000 NFTs on testnet: no per-instance __dict__
 class ArtNFT:
     nft_id:         str
     block_idx:      int
@@ -161,5 +165,40 @@ class ArtNFT:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ArtNFT":
-        fields = set(cls.__dataclass_fields__)
-        return cls(**{k: d[k] for k in d if k in fields})
+        fields = cls.__dataclass_fields__
+        kw = {k: d[k] for k in d if k in fields}
+        for k in ("owner", "miner", "rarity", "staked_to"):   # a few thousand distinct values over 60,000 records: one copy each
+            if isinstance(kw.get(k), str):
+                kw[k] = sys.intern(kw[k])
+        return cls(**kw)
+
+
+# -- snapshot form (release64) -----------------------------------------------------------------------------------------
+# A snapshot (and every reorg anchor) used to hold one json object per NFT, field names included: 41 MB for 60,000 NFTs
+# on testnet. Rows under one field list are about a third smaller. nfts_from_snapshot() reads both forms.
+
+def nfts_to_snapshot(nfts: dict) -> dict:
+    fields = list(ArtNFT.__dataclass_fields__)
+    return {"_fields": fields, "_rows": [[k] + [getattr(n, f) for f in fields] for k, n in nfts.items()]}
+
+
+def nfts_from_snapshot(d) -> dict:
+    out = {}
+    if not d:
+        return out
+    if "_fields" in d:
+        fields = d["_fields"]
+        for row in d["_rows"]:
+            key = row[0]
+            nft = ArtNFT.from_dict(dict(zip(fields, row[1:])))
+            if nft.nft_id == key:
+                nft.nft_id = key                      # one string for the key and the id
+            out[key] = nft
+        return out
+    for k, v in d.items():
+        nft = ArtNFT.from_dict(v)
+        if nft.nft_id == k:
+            nft.nft_id = k
+        out[k] = nft
+    return out
+

@@ -269,10 +269,10 @@ def test_v28_2_edited_snapshot_is_detected_and_rebuilt_from_the_blocks(tmp_path)
     good.store.close()
     con = sqlite3.connect(path)
     state = json.loads(con.execute("SELECT value FROM meta WHERE key='chainstate'").fetchone()[0])
-    first = next(iter(state["utxo"]["utxos"].values())) if isinstance(state["utxo"].get("utxos"), dict) else None
     # an attacker (or a bad disk) adds money to the UTXO set inside the snapshot, without touching the digest
     orig = json.dumps(state)
-    text = orig.replace('"amount": ', '"amount": 9', 1)
+    state["utxo"]["rows"][0][3] += 9 * 10 ** 8            # rows: [tx_hash, out_idx, owner, amount, block, mint]
+    text = json.dumps(state)
     assert text != orig, "the test must really change the snapshot"
     con.execute("UPDATE meta SET value=? WHERE key='chainstate'", (text,))
     con.commit()
@@ -294,7 +294,8 @@ def test_v28_2_snapshot_without_its_mac_is_not_trusted(tmp_path):
     con = sqlite3.connect(path)
     state = json.loads(con.execute("SELECT value FROM meta WHERE key='chainstate'").fetchone()[0])
     orig = json.dumps(state)
-    forged = orig.replace('"amount": ', '"amount": 9', 1)
+    state["utxo"]["rows"][0][3] += 9 * 10 ** 8
+    forged = json.dumps(state)
     assert forged != orig
     con.execute("UPDATE meta SET value=? WHERE key='chainstate'", (forged,))
     con.execute("DELETE FROM meta WHERE key LIKE 'chainstate_%' AND key != 'chainstate_height'")

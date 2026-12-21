@@ -16,7 +16,7 @@ from .difficulty import (
     compact_to_target, target_to_compact, initial_target, asert_target,
     stall_eased_target, max_target, difficulty_bits, block_work,
 )
-from .nft import ArtNFT
+from .nft import ArtNFT, nfts_from_snapshot, nfts_to_snapshot
 from .assets import AssetState
 from .poaw import aesthetic_score, meets_difficulty, nft_rarity_q
 from .utxo import UTXOSet
@@ -1503,7 +1503,7 @@ class Blockchain:
             "governance":     self.governance.to_dict(),
             "assets":         self.assets.to_dict(),
             "mining_pool":    self.mining_pool.to_dict() if self.mining_pool else None,
-            "nfts":           {k: v.to_dict() for k, v in self.nfts.items()},
+            "nfts":           nfts_to_snapshot(self.nfts),
             "utxo":           self.utxo.to_dict(),
             "chain_id":       self.chain_id,
             "lockw_hist":     [[h, dict(ws)] for h, ws in self.__dict__.get("_lockw_hist", [])],
@@ -2049,7 +2049,7 @@ class Blockchain:
         bc._restore_difficulty_state(data)
         bc.reward_pool   = int(data.get("reward_pool", 0))
         bc.account_nonces= defaultdict(int, data.get("account_nonces", {}))
-        bc.nfts          = {k: ArtNFT.from_dict(v) for k, v in data.get("nfts", {}).items()}
+        bc.nfts          = nfts_from_snapshot(data.get("nfts"))
         bc.registry      = ValidatorRegistry.from_dict(data.get("registry", {}))
         bc.governance    = Governance.from_dict(data.get("governance", {}))
         bc.assets        = AssetState.from_dict(data.get("assets", {}))
@@ -2165,9 +2165,13 @@ class Blockchain:
         import json as _json
         anchors = []
         try:
-            for h, hsh, txt in store.load_anchors():
+            if hasattr(store, "anchor_heads"):
+                rows = [(h, hsh, None) for h, hsh in store.anchor_heads()]      # states stay on disk (MAC checked on read)
+            else:
+                rows = store.load_anchors()
+            for h, hsh, txt in rows:
                 if 0 < h < len(self.chain) and self.chain[h].hash == hsh:
-                    anchors.append((h, hsh, None if hasattr(store, "load_anchor") else txt))   # state stays on disk
+                    anchors.append((h, hsh, txt))
         except Exception:
             anchors = []
         if (not anchors and data is not None and snap_height is not None and 0 < snap_height < len(self.chain)
@@ -2223,7 +2227,7 @@ class Blockchain:
         bc._restore_difficulty_state(data)
         bc.reward_pool   = int(data.get("reward_pool", 0))
         bc.account_nonces= defaultdict(int, data.get("account_nonces", {}))
-        bc.nfts          = {k: ArtNFT.from_dict(v) for k, v in data.get("nfts", {}).items()}
+        bc.nfts          = nfts_from_snapshot(data.get("nfts"))
         bc.registry      = ValidatorRegistry.from_dict(data.get("registry", {}))
         bc.governance    = Governance.from_dict(data.get("governance", {}))
         bc.assets        = AssetState.from_dict(data.get("assets", {}))
@@ -2389,7 +2393,7 @@ class Blockchain:
         bc._restore_difficulty_state(data)
         bc.reward_pool   = int(data.get("reward_pool", 0))
         bc.account_nonces= defaultdict(int,data.get("account_nonces",{}))
-        bc.nfts          = {k:ArtNFT.from_dict(v) for k,v in data.get("nfts",{}).items()}
+        bc.nfts          = nfts_from_snapshot(data.get("nfts"))
         bc.registry      = ValidatorRegistry.from_dict(data.get("registry",{}))
         bc.governance    = Governance.from_dict(data.get("governance", {}))
         bc.assets        = AssetState.from_dict(data.get("assets", {}))

@@ -298,6 +298,12 @@ class ChainStore:
         return out
 
     @_locked
+    def anchor_heads(self) -> list:
+        """(height, block hash) of every stored anchor, lowest first, WITHOUT reading their states (3 x 70 MB on testnet).
+        A state is checked against its MAC when it is read (load_anchor)."""
+        return [(int(h), hsh) for h, hsh in self.conn.execute("SELECT height, hash FROM anchors ORDER BY height")]
+
+    @_locked
     def load_anchor(self, height: int, block_hash: str):
         """The state json of one stored anchor, or None (missing, another block, or a MAC that does not check out)."""
         row = self.conn.execute("SELECT hash, data, mac FROM anchors WHERE height = ?", (int(height),)).fetchone()
