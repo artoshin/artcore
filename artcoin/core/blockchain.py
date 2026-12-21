@@ -1,6 +1,7 @@
 """ArtCoin — Blockchain core"""
-import hashlib, json, time, math
-from collections import defaultdict, deque
+import hashlib, json, time, math, threading
+import os as _os
+from collections import defaultdict, deque, OrderedDict
 from typing import List, Dict, Tuple, Optional
 
 from . import constants as C
@@ -10,13 +11,14 @@ from . import constants as C
 # import would freeze the *original* value into this module's namespace at
 # import time, silently ignoring any later testnet override.
 from .units import artoshi_to_str, artoshi_to_art, art_to_artoshi
-from .models import Block, Transaction, merkle_root, FEE_TYPES, ACTION_TYPES
+from .models import Block, ColdBlock, Transaction, merkle_root, FEE_TYPES, ACTION_TYPES
 from . import actions as _actions
 from .difficulty import (
     compact_to_target, target_to_compact, initial_target, asert_target,
     stall_eased_target, max_target, difficulty_bits, block_work,
 )
 from .nft import ArtNFT, nfts_from_snapshot, nfts_to_snapshot
+from .txkind import tx_kind, KIND_CODE, CODE_KIND
 from .assets import AssetState
 from .poaw import aesthetic_score, meets_difficulty, nft_rarity_q
 from .utxo import UTXOSet
@@ -70,7 +72,8 @@ LEGACY_SYSTEM_TYPES = ("unstake_release", "staker_reward", "validator_reward",
 ZERO_ADDR         = "0" * 64
 UNINDEXED_TYPES   = (ATTEST_TYPE, "ilock")    # not in the address / tx-hash indexes (see Blockchain._index_block_txs)
 TX_LOOKUP_RECENT  = 2_000                      # blocks find_tx searches for a full hash the index does not have
-_REF_BITS, _REF_MASK = 20, (1 << 20) - 1       # address index ref = (height << 20) | position in the block
+_REF_BITS, _REF_MASK = 20, (1 << 20) - 1       # address index ref = (height << 20) | (kind << 16) | position in the block
+_POS_MASK, _KIND_SHIFT = (1 << 16) - 1, 16      # a 1 MB block holds far fewer than 65,536 transactions
 MAX_ORPHANS       = 256
 
 
@@ -412,12 +415,22 @@ class Blockchain:
             # not indexed: attestations and ilocks are left out of the index (see _index_block_txs), and an entry can be
             # stale for a moment after a reorg. Look through the recent blocks only: a full scan for every unknown hash
             # would let anyone make the node hash the whole chain with one request.
-            for b in reversed(self.chain[-TX_LOOKUP_RECENT:]):
+            for b in reversed(self.chain[-min(TX_LOOKUP_RECENT, self.HOT_BLOCKS):]):   # never reads cold blocks
                 for tx in b.transactions:
                     if tx.tx_hash() == q:
                         return b, tx
             return None
-        for b in reversed(self.chain):
+        # a prefix: the hash index (newest first), then the recent blocks for what it leaves out. It used to scan every
+        # block of the chain, and with cold blocks (release65) that meant reading the whole database for one request.
+        n = len(self.chain)
+        for h in reversed(getattr(self, "_txh_index", {})):
+            if h.startswith(q):
+                idx = self._txh_index.get(h)
+                if idx is not None and idx < n:
+                    for tx in self.chain[idx].transactions:
+                        if tx.tx_hash() == h:
+                            return self.chain[idx], tx
+        for b in reversed(self.chain[-min(TX_LOOKUP_RECENT, self.HOT_BLOCKS):]):   # never reads cold blocks
             for tx in b.transactions:
                 if tx.tx_hash().startswith(q):
                     return b, tx
@@ -432,7 +445,7 @@ class Blockchain:
 
     def tx_ref(self, ref: int):
         """(block, tx) of an index ref, or None when the ref no longer points into the chain."""
-        h, pos = ref >> _REF_BITS, ref & _REF_MASK
+        h, pos = ref >> _REF_BITS, ref & _POS_MASK
         if h >= len(self.chain):
             return None
         txs = self.chain[h].transactions
@@ -445,6 +458,14 @@ class Blockchain:
         b, tx = bt
         return {"tx_hash": tx.tx_hash(), "block_idx": b.index, "amount": tx.amount, "fee": tx.fee, "tx_type": tx.tx_type,
                 "timestamp": tx.timestamp, "sender": tx.sender, "recipient": tx.recipient}
+
+    @staticmethod
+    def ref_kind(ref: int) -> Optional[str]:
+        """The address-page kind recorded in an index ref (None for a ref without one)."""
+        return CODE_KIND.get((ref & _REF_MASK) >> _KIND_SHIFT)
+
+    def ref_in_chain(self, ref: int, n_blocks: Optional[int] = None) -> bool:
+        return (ref >> _REF_BITS) < (len(self.chain) if n_blocks is None else n_blocks)
 
     def get_address_txs(self, address: str, last: Optional[int] = None) -> list:
         """The address' transactions as dicts, oldest first; `last`: only the newest `last` of them."""
@@ -461,7 +482,7 @@ class Blockchain:
             if tx.tx_type in UNINDEXED_TYPES:
                 continue
             self._txh_index[tx.tx_hash()] = block.index
-            entry = (block.index << _REF_BITS) | pos
+            entry = (block.index << _REF_BITS) | (KIND_CODE[tx_kind(tx.tx_type)] << _KIND_SHIFT) | pos
             # (a send to oneself used to be listed twice)
             touched = self._touched_addrs(tx)
             for a in touched:
@@ -1144,6 +1165,8 @@ class Blockchain:
         """Validate and append a block. Never raises on hostile input: any
         unexpected error while checking is reported as an invalid block (the
         state is rolled back by the checks themselves before anything commits)."""
+        if type(block) is ColdBlock:                 # a replay (reorg, rebuild) walking our own old blocks
+            block = block.full()
         n0 = len(self.chain)
         try:
             with self._lock:
@@ -1402,6 +1425,8 @@ class Blockchain:
         self._maybe_anchor()
         self._evict_dead_pending()
 
+        if self.store or self.__dict__.get("_cold_store"):
+            self._cool()                             # the block that just left the hot window keeps only its header
         if self.store:
             self.store.append_block(block)          # O(1) per block
             # Chainstate is O(state size) -- refresh it only every
@@ -1855,14 +1880,10 @@ class Blockchain:
     # ── Helpers ───────────────────────────────────────────────
     def get_tx_status(self, tx_hash: str, amount: int = 0) -> dict:
         """Tx finality status"""
-        for b in reversed(self.chain):
-            for tx in b.transactions:
-                if tx.tx_hash().startswith(tx_hash):
-                    return {
-                        'found': True,
-                        'block': b.index,
-                        **confirm_status(b.index, self.height, amount),
-                    }
+        found = self.find_tx(tx_hash)                 # index + recent blocks: never a walk through cold blocks
+        if found:
+            b = found[0]
+            return {'found': True, 'block': b.index, **confirm_status(b.index, self.height, amount)}
         for tx in self.pending_tx:
             if tx.tx_hash().startswith(tx_hash):
                 return {'found': True, 'block': -1,
@@ -1928,7 +1949,12 @@ class Blockchain:
         if cache and cache[0] < len(self.chain) and self.chain[cache[0]].hash == cache[1]:
             start, count = cache[0] + 1, cache[2]
         else:
-            start, count = 0, 0
+            b0, f = self._cold_base()
+            if f is not None:
+                start = b0
+                count = f["user_tx"] + sum(1 for t in self.chain[0].transactions if t.tx_type not in ("coinbase", "attestation"))
+            else:
+                start, count = 0, 0
         for b in self.chain[start:]:
             count += sum(1 for t in b.transactions if t.tx_type not in ("coinbase", "attestation"))
         self._utx_cache = (tip.index, tip.hash, count)
@@ -1946,9 +1972,12 @@ class Blockchain:
             # the first call (and after a reorg) sums the chain without re-hashing it: every block was fully checked
             # when it was accepted (or by the snapshot/replay on start-up); re-hashing 25,000 blocks took 43 s under
             # the chain lock on the testnet seed. Only blocks added from now on are re-checked here.
-            c = {"n": 1, "hash": self.chain[0].hash, "valid": True, "total_tx": len(self.chain[0].transactions),
-                 "score_sum": 0.0, "score_max": None, "score_n": 0}
-            start, check_from = 1, len(self.chain)
+            b0, f = self._cold_base()                 # cold blocks are already summed (_freeze_add): start above them
+            c = {"n": b0, "hash": self.chain[b0 - 1].hash, "valid": True,
+                 "total_tx": len(self.chain[0].transactions) + (f["total_tx"] if f else 0),
+                 "score_sum": f["score_sum"] if f else 0.0, "score_max": f["score_max"] if f else None,
+                 "score_n": f["score_n"] if f else 0}
+            start, check_from = b0, len(self.chain)
         for i in range(start, len(self.chain)):
             cur, prv = self.chain[i], self.chain[i - 1]
             c["total_tx"] += len(cur.transactions)
@@ -2068,10 +2097,21 @@ class Blockchain:
         # (written since the last snapshot -- at most SNAPSHOT_INTERVAL-1 after a
         # normal run). Replay goes through submit_block() so every consensus rule
         # is applied again; `store` is detached meanwhile so nothing is re-written.
+        # Each block is indexed as it is read and, below the hot window, kept as its header only (ColdBlock): the whole
+        # chain is never held in memory at once, not even while starting.
         bc.chain = []
+        bc.confirmed_tx_hashes = set()
+        bc._tx_index = defaultdict(list)
+        bc._txh_index = {}
+        cold_below = snap_height - bc.HOT_BLOCKS
         for blk in store.iter_blocks(0):
             if blk.index > snap_height:
                 break
+            bc._index_block_txs(blk)
+            bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+            if 0 < blk.index < cold_below:
+                bc._freeze_add(blk)
+                blk = ColdBlock(blk, bc._load_cold, bc.chain[-1] if bc.chain else None)
             bc.chain.append(blk)
         if not bc.chain or bc.chain[-1].index != snap_height:
             raise RuntimeError(
@@ -2080,18 +2120,14 @@ class Blockchain:
         if data.get("tip_hash") and bc.chain[-1].hash != data["tip_hash"]:
             print("  WARNING: snapshot belongs to a different tip than the stored blocks -- rebuilding by replay")
             return cls._rebuild_from_blocks(store, testnet)
-        bc.confirmed_tx_hashes = set()
-        bc._tx_index = defaultdict(list)
-        bc._txh_index = {}
-        for blk in bc.chain:
-            bc._index_block_txs(blk)
-            bc._remember_confirmed(tx.tx_hash() for tx in blk.transactions)
+        bc.__dict__["_cool_from"] = max(1, cold_below)
         bc._restore_difficulty_state(data)   # now that the chain is loaded (anchor fallback)
         bc._restore_lock_weights(data)
         bc.__dict__["_claimed"] = {str(k): int(v) for k, v in (data.get("claimed") or {}).items()}
         bc._load_anchors(store, data, snap_height)
 
         bc.store = None
+        bc.__dict__["_cold_store"] = store           # replayed blocks still cool down (they are already in the database)
         tail = list(store.iter_blocks(snap_height + 1))
         for blk in tail:
             # Blocks from our OWN database: the node-issued-tx lookup is
@@ -2103,6 +2139,7 @@ class Blockchain:
                       f"-- the database is backed up to {store.quarantine_from(blk.index)} and cut there (will re-sync from peers)")
                 break
         bc.store = store
+        bc._cool()
         if tail:
             store.save_state_snapshot(bc.height, bc._state_snapshot_dict())
         lowest = bc.height - C.MAX_REORG_DEPTH
@@ -2118,6 +2155,78 @@ class Blockchain:
     # newest anchor below the fork point and replays only the blocks after it, so its cost is bounded by the finality depth
     # (the Rust core does the same: ForkChain anchors). Anchors older than the deepest possible fork are dropped.
     ANCHOR_STEP = 72
+
+    # ── Cold blocks (release65) ──────────────────────
+    # Blocks below the hot window keep only their header in memory (models.ColdBlock); the body is read back from the
+    # database on use, through a small cache. The hot window covers everything a new block, a reorganisation, an
+    # attestation or an ilock looks at (all within 2 x MAX_REORG_DEPTH of the tip).
+    HOT_BLOCKS = int(_os.environ.get("ARTCOIN_HOT_BLOCKS", "2000"))   # = TX_LOOKUP_RECENT: unindexed txs stay findable
+    COLD_CACHE = 512
+
+    def _cold_source(self):
+        return self.__dict__.get("_cold_store") or getattr(self, "store", None)
+
+    def _load_cold(self, height: int, block_hash: str) -> "Block":
+        lock = self.__dict__.get("_cold_lock")
+        if lock is None:
+            lock = self.__dict__.setdefault("_cold_lock", threading.Lock())
+        with lock:
+            cache = self.__dict__.get("_cold_cache")
+            if cache is None:
+                cache = self.__dict__.setdefault("_cold_cache", OrderedDict())
+            blk = cache.get(block_hash)
+            if blk is not None:
+                cache.move_to_end(block_hash)
+                return blk
+        store = self._cold_source()
+        blk = store.get_block(height) if store is not None else None
+        if blk is None or blk.hash != block_hash:
+            blk = store.get_block_by_hash(block_hash) if store is not None else None
+        if blk is None:
+            raise RuntimeError(f"block #{height} {block_hash[:12]}... is not in the database")
+        with lock:
+            cache[block_hash] = blk
+            while len(cache) > self.COLD_CACHE:
+                cache.popitem(last=False)
+            self.__dict__["_cold_loads"] = self.__dict__.get("_cold_loads", 0) + 1
+        return blk
+
+    def _freeze_add(self, b) -> None:
+        """Add a block that is about to go cold to the /stats totals of the cold part of the chain (it can no longer be
+        reorganised away: the hot window is deeper than MAX_REORG_DEPTH), so /stats never reads cold blocks back."""
+        f = self.__dict__.get("_frozen")
+        if f is None:
+            f = self.__dict__.setdefault("_frozen", {"total_tx": 0, "user_tx": 0, "score_sum": 0.0, "score_n": 0,
+                                                       "score_max": None})
+        f["total_tx"] += len(b.transactions)
+        f["user_tx"] += sum(1 for t in b.transactions if t.tx_type not in ("coinbase", "attestation"))
+        sc = (b.art_score or {}).get("total", 0)
+        f["score_sum"] += sc
+        f["score_n"] += 1
+        f["score_max"] = sc if f["score_max"] is None else max(f["score_max"], sc)
+
+    def _cold_base(self):
+        """(first hot index, totals of blocks 1 .. that index - 1) when every block below it is cold and counted."""
+        f = self.__dict__.get("_frozen")
+        b0 = int(self.__dict__.get("_cool_from", 1))
+        if f is None or b0 <= 1 or b0 > len(self.chain):
+            return 1, None
+        return b0, f
+
+    def _cool(self) -> None:
+        """Turn the blocks that left the hot window into headers (only when a database can give their bodies back)."""
+        if self._cold_source() is None:
+            return
+        end = len(self.chain) - self.HOT_BLOCKS
+        start = max(1, int(self.__dict__.get("_cool_from", 1)))
+        chain = self.chain
+        for i in range(start, end):
+            b = chain[i]
+            if type(b) is Block:
+                self._freeze_add(b)
+                chain[i] = ColdBlock(b, self._load_cold, chain[i - 1])
+        if end > start:
+            self.__dict__["_cool_from"] = end
 
     def _maybe_anchor(self) -> None:
         if self.__dict__.get("_no_anchors") or not self.chain or self.chain[0].index != 0:
@@ -2289,6 +2398,7 @@ class Blockchain:
         snapshot and write a fresh one. Used when the snapshot is damaged, edited, or --verify-db was asked for."""
         bc = cls(testnet=testnet)
         bc.__dict__["_anchor_from"] = store.tip_height() - C.MAX_REORG_DEPTH - cls.ANCHOR_STEP
+        bc.__dict__["_cold_store"] = store           # cool down while replaying: never the whole chain in memory
         for blk in store.iter_blocks(1):
             ok, msg = bc.submit_block(blk, _trusted_replay=True)
             if not ok:
@@ -2296,6 +2406,7 @@ class Blockchain:
                       f"{store.quarantine_from(blk.index)} and cut there (will re-sync from peers)")
                 break
         bc.store = store
+        bc._cool()
         store.save_state_snapshot(bc.height, bc._state_snapshot_dict())
         bc._store_anchors()
         return bc
@@ -2724,6 +2835,7 @@ class Blockchain:
         except Exception:                    # a damaged anchor is never fatal: replay from genesis instead
             shadow = None
         start = shadow.height + 1 if shadow is not None else 1
+        from_genesis = start == 1
         if shadow is None:
             shadow = Blockchain(testnet=self.testnet, prune_blocks=0)
         if self.__dict__.get("_no_anchors"):
@@ -2762,6 +2874,9 @@ class Blockchain:
                 self._index_block_txs(blk)
         self.__dict__["_anchors"] = old_anchors + [a for a in shadow.__dict__.get("_anchors", []) if a[0] >= fork_at]
         self._store_anchors()
+        self.__dict__["_cool_from"] = 1                # a replay from genesis gives back whole blocks: sweep once
+        if from_genesis:
+            self.__dict__.pop("_frozen", None)         # ...and they are counted again as they cool
         ws = self.lock_weights()                               # a lock the adopted branch carries (Rust `adopt_chain`)
         lk = self._locked_in(self.chain[fork_at:], ws, self.locked_height) if ws else None
         if lk is not None:

@@ -64,7 +64,8 @@ def test_index_is_the_same_after_a_restart(tmp_path):
             assert bc.add_transaction(a.create_tx(bc, b.address, 0.5))[0]
         assert bc.submit_block(mine_instant(bc, a.address))[0]
     before = {k: list(v) for k, v in bc._tx_index.items()}
+    txs_b = bc.get_address_txs(b.address)          # before closing: old blocks are read back from the database (cold)
     bc.store.close()
     again = Blockchain.open_db(db)
     assert {k: list(v) for k, v in again._tx_index.items()} == before
-    assert again.get_address_txs(b.address) == bc.get_address_txs(b.address)
+    assert again.get_address_txs(b.address) == txs_b

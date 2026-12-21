@@ -5,7 +5,7 @@ No float ever enters tx_hash() or Block.compute_hash() -- this is what makes
 independently-run nodes compute byte-identical hashes for the same data.
 """
 
-import hashlib, json, time
+import hashlib, json, sys, time
 from dataclasses import dataclass, field, asdict
 from typing import List, Optional, Dict, Any
 
@@ -233,3 +233,49 @@ class Block:
             art_score     = d.get("art_score", {}),
             nft           = d.get("nft"),
         )
+
+
+# -- Cold blocks (release65) ---------------------------------------------------------------------------------------------
+
+class ColdBlock:
+    """A block below the hot window (Blockchain.HOT_BLOCKS): its header stays in memory, its body (transactions, art
+    score, NFT) is read back from the database when something asks for it. Every block used to stay whole in memory:
+    on testnet, 60,000 blocks (199 MB of json) took about 300 MB of a 1 GB seed and grew with every block.
+
+    Reading any attribute that is not part of the header loads the whole block (`load(height, hash)`, cached by the
+    chain), so code that walks old blocks still works -- only more slowly, which is why the walks that run on every
+    request use indexes or the header instead."""
+
+    HEADER = ("index", "previous_hash", "timestamp", "nonce", "miner", "difficulty", "merkle_root", "hash")
+    __slots__ = HEADER + ("_load",)
+
+    def __init__(self, blk, load, prev=None):
+        for f in self.HEADER:
+            object.__setattr__(self, f, getattr(blk, f))
+        object.__setattr__(self, "miner", sys.intern(blk.miner))                 # a handful of miners: one string each
+        if prev is not None and prev.hash == blk.previous_hash:
+            object.__setattr__(self, "previous_hash", prev.hash)                  # the parent's own string, not a copy
+        object.__setattr__(self, "_load", load)
+
+    def full(self) -> "Block":
+        return self._load(self.index, self.hash)
+
+    def __getattr__(self, name):                  # only for names that are not slots: the body and Block's methods
+        if name.startswith("__") or name == "_load":
+            raise AttributeError(name)
+        return getattr(self.full(), name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"block #{self.index} is cold (read-only); change it through the chain")
+
+    def compute_hash(self) -> str:
+        return Block.compute_hash(self)
+
+    def __eq__(self, other):
+        return isinstance(other, (Block, ColdBlock)) and other.hash == self.hash and other.index == self.index
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"ColdBlock(#{self.index} {self.hash[:12]})"
+

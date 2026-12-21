@@ -23,6 +23,16 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Old blocks no longer stay whole in memory (cold blocks, no consensus change).** Every block of the chain used to be
+  held with all its transactions, art score and NFT: on testnet (60,000 blocks, 199 MB of json) about 300 MB of a 1 GB
+  seed, growing with every block. Blocks deeper than `HOT_BLOCKS` (2,000; `ARTCOIN_HOT_BLOCKS`) now keep only their
+  header (`models.ColdBlock`, ~400 bytes); the body is read back from the database on use through a 512-block cache.
+  Startup indexes each block as it is read and never holds the whole chain. Request paths do not read cold blocks:
+  `/stats` keeps running totals of the cold part (counted as blocks cool, below any possible reorg); the address index
+  stores each entry's kind (bits 16-18 of the ref), so an address page counts and filters without reading blocks and
+  reads only the rows it shows; a tx-hash prefix search uses the hash index instead of walking the chain. On a
+  5,000-block regtest chain: blocks in memory 31.5 MB -> 4.9 MB (hot window 500), every endpoint as fast as before.
+  `test_cold_blocks.py`; the whole suite also passes with a 10-block hot window.
 - **Smaller chainstate in memory and on disk (no consensus change).** After release63 the testnet seed still held a
   73 MB chainstate and three 69 MB anchors: the unspent outputs are real (every coinbase a miner never spends stays an
   output) and the NFTs are real. Now: the snapshot stores outputs and NFTs as rows under one field list instead of one

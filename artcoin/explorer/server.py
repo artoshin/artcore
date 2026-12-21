@@ -10,26 +10,7 @@ from ..core.models import ACTION_TYPES
 import json
 
 # The kinds of transaction the explorer's address page lists separately (/address/<addr>/txs?type=...).
-TX_KINDS = ("all", "art", "token", "nft", "names", "validator", "mining", "other")
-_KIND_OF = {"transfer": "art", "art_multisend": "art", "coinbase": "mining",
-            "nft_transfer": "nft", "nft_merge": "nft", "nft_merge_fee": "nft", "public_mint": "nft",
-            "collection_sale": "nft", "stake": "validator", "unstake": "validator", "claim": "validator",
-            "attestation": "validator", "ilock": "validator", "unstake_release": "validator",
-            "staker_reward": "validator", "validator_reward": "validator", "validator_reg": "validator"}
-_KIND_PREFIX = (("token_", "token"), ("pool_", "token"), ("order_", "token"), ("collection_", "nft"),
-                ("item_", "nft"), ("listing_", "nft"), ("auction_", "nft"), ("name_", "names"),
-                ("validator_", "validator"))
-
-
-def tx_kind(tx_type: str) -> str:
-    """The address-page kind of a transaction type: art, token, nft, names, validator, mining or other."""
-    k = _KIND_OF.get(tx_type)
-    if k:
-        return k
-    for pre, k in _KIND_PREFIX:
-        if tx_type.startswith(pre):
-            return k
-    return "other"
+from ..core.txkind import TX_KINDS, _KIND_OF, _KIND_PREFIX, tx_kind   # noqa: F401 (re-exported)
 
 
 def _int_arg(name: str, default: int, lo: int, hi: int) -> int:
@@ -301,11 +282,16 @@ def create_explorer(chain_ref: list, install_lock: bool = True) -> Flask:
         rows   = bc.address_tx_refs(addr)
         counts = dict.fromkeys(TX_KINDS, 0)
         picked = []
+        n_blocks = len(bc.chain)
         for ref in rows:
-            bt = bc.tx_ref(ref)
-            if bt is None:
+            if not bc.ref_in_chain(ref, n_blocks):
                 continue
-            k = tx_kind(bt[1].tx_type)
+            k = bc.ref_kind(ref)                       # stored in the index: no block is read to count or filter
+            if k is None:
+                bt = bc.tx_ref(ref)
+                if bt is None:
+                    continue
+                k = tx_kind(bt[1].tx_type)
             counts[k] += 1
             if kind == "all" or k == kind:
                 picked.append(ref)
