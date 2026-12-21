@@ -98,3 +98,26 @@ def test_state_changing_posts_accept_nothing_unsigned(node):
     att = Wallet("not-a-validator").create_attestation(bc.chain_id, bc.height, bc.last_block.hash).to_dict()
     r = c.post("/attest", json=att, environ_base=REMOTE)
     assert r.get_json().get("ok") is False, (r.status_code, r.get_json())
+
+
+def test_local_only_routes_need_the_admin_token_too(node, monkeypatch, tmp_path):
+    """Loopback alone is not enough: nginx in its default setup forwards internet requests with Host 127.0.0.1 and no
+    X-Forwarded-For, so they looked local (review of release67). The token is the operator's (admin.token, 0600)."""
+    app, *_ = node
+    c = app.test_client()
+    c.environ_base.pop("HTTP_X_ADMIN_TOKEN", None)
+    LOCAL = {"REMOTE_ADDR": "127.0.0.1"}
+    for path in ("/node/info", "/node/peers", "/node/stats"):
+        assert c.get(path, environ_base=LOCAL).status_code == 403
+        assert c.get(path, environ_base=LOCAL, headers={"X-Admin-Token": "wrong"}).status_code == 403
+        assert c.get(path, environ_base=LOCAL,
+                     headers={"X-Admin-Token": app.config["ADMIN_TOKEN"]}).status_code == 200
+    # a node with a database keeps its token in the data folder, readable by its owner only
+    import stat
+    from artcoin.network.node import admin_token_for
+    monkeypatch.delenv("ARTCOIN_ADMIN_TOKEN", raising=False)
+    bc = Blockchain(testnet=True, db_path=str(tmp_path / "chain.db"))
+    tok, path = admin_token_for(bc)
+    assert path == str(tmp_path / "admin.token") and len(tok) == 64
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert admin_token_for(bc) == (tok, path)                       # stable across restarts

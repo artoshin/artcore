@@ -22,7 +22,7 @@ needs the validators too.
 * **Cap:** no validator counts for more than 1/3 of the total. Every weight is capped at `c`, the largest integer with
   `3c ≤ Σ min(w, c)` (Python `Blockchain.cap_lock_weights`, Rust `fork::cap_lock_weights`). Since a lock needs more than 2/3,
   it always takes at least three validators; one validator with a large stake cannot lock a block on its own.
-* **Minimum size:** with fewer than `CHAINLOCK_MIN_VALIDATORS` validators in the set (mainnet 7, testnet 3) there are no
+* **Minimum size:** with fewer than `CHAINLOCK_MIN_VALIDATORS` validators in the set (mainnet 4, testnet 3) there are no
   locks at all and the chain is plain proof of work. A tiny or single-owner validator set must not be able to steer the chain.
   Locks also do not exist before `VALIDATOR_PHASE_START`.
 
@@ -97,7 +97,7 @@ exactly as before.
 
 | Constant | Mainnet | Testnet | Regtest |
 |---|---|---|---|
-| `CHAINLOCK_MIN_VALIDATORS` | 7 | 3 | 7 |
+| `CHAINLOCK_MIN_VALIDATORS` | 4 | 3 | 4 |
 | `CHAINLOCK_DEPTH` | 6 | 6 | 6 |
 | `SLASH_BPS` | 1000 (10 %) | 1000 | 1000 |
 | `RULES_VERSION` | 4 | 4 | 4 |

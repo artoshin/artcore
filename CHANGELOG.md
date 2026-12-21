@@ -23,6 +23,28 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Mainnet ChainLock minimum 7 -> 4 (consensus parameter, before genesis).** With the 1/3 cap, three validators must
+  all sign, so one offline stops every lock; with four, any three lock. Proof of work is cheapest to attack in the first
+  months: the project's own validators protect the young chain from the start, said openly in the whitepaper (11.1),
+  and their share falls as independent validators join. Testnet stays at 3. Rust default follows.
+- **Admin routes need the admin token** (review of release67). `/node/*` checked only that a request was local (loopback
+  socket, no X-Forwarded-For, loopback Host); nginx in its default setup forwards internet requests exactly like that.
+  They now also need `X-Admin-Token`, read from `<data dir>/admin.token` (created 0600 at first start) or
+  ARTCOIN_ADMIN_TOKEN, like Bitcoin Core's cookie. `/node/stats` no longer fails on a node started without a miner.
+- **Wallet 0.7.6: the approval window shows whole addresses and warns about look-alikes.** It showed the first 10 and last
+  6 characters, which a vanity address can match (address poisoning). Every address is now shown in full, in groups of
+  4; an address that starts and ends like a contact, a recent recipient or one of the wallet's own is a red DANGER
+  warning, and one never paid before says so. The node's "busy network" fee multiplier is capped at 10x (popup and
+  approval): a hostile node or a MITM on HTTP could raise every default fee and the "10x" warning with it. (An empty
+  or unexpected chain id was already refused: `assertPinnedChain`.)
+- **Replay guard keyed by signer + message hash**, not by the signature's bytes: a captured signed request re-sent with
+  the same signature in its other encoding (DER / raw r||s, both valid) passed as new within the 10-minute window.
+- **The REST mining pool never starts on mainnet** (it cannot check share proof of work; off by default since audit
+  #12, now refused on mainnet even with ARTCOIN_UNSAFE_POOL=1). The Stratum pool is the one to run.
+- **Release signing on the first install too:** `vps_setup.sh` verifies `<zip>.minisig` against
+  ARTCOIN_RELEASE_PUBKEY (downloaded from the website and GitHub, compared) and installs that key as
+  `deploy/release.pub` for `update.sh`. `docs/32-release-signing.md`: create the key once, sign every release.
+  The mainnet service file no longer calls the node "central": it is one public node (seed + API) of the network.
 - **Pool payout: no second payment when the payout is mined between two questions** (review of release66). After `/tx`
   answered "not found", a payout mined before `/address` was asked (or known to one node of a failover list and not yet
   to the other) looked like "nonce used by another transaction": the balances came back and were paid again. A used

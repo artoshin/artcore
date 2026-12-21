@@ -50,6 +50,18 @@ if [ "$(swapon --show --noheadings | wc -l)" = 0 ]; then
     grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
+# (M5) the FIRST install verifies the release too (it used not to: only update.sh did). The public key comes from the
+# project, out of band: download release.pub from the website AND from GitHub, check that both are the same, and pass
+# its path. ARTCOIN_ALLOW_UNSIGNED=1 skips the check (testnet / dev only).
+PUB="${ARTCOIN_RELEASE_PUBKEY:-}"
+if [ "${ARTCOIN_ALLOW_UNSIGNED:-0}" != "1" ]; then
+    [ -n "$PUB" ] && [ -f "$PUB" ] || { echo "set ARTCOIN_RELEASE_PUBKEY=/path/to/release.pub (from the website and GitHub, compared), or ARTCOIN_ALLOW_UNSIGNED=1 for a test install" >&2; exit 1; }
+    [ -f "$ZIP.minisig" ] || { echo "no signature $ZIP.minisig next to the zip: refusing an unsigned release" >&2; exit 1; }
+    minisign -Vm "$ZIP" -p "$PUB" -x "$ZIP.minisig" || { echo "BAD SIGNATURE on $ZIP: not installing" >&2; exit 1; }
+else
+    echo "WARNING: ARTCOIN_ALLOW_UNSIGNED=1 -- installing a release WITHOUT verifying its signature"
+fi
+
 echo "== 2/6 user + code"
 id artcoin >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nologin artcoin
 mkdir -p "$APP"
@@ -63,6 +75,8 @@ if [ ! -f "$SRC/cli.py" ]; then
 fi
 [ -f "$SRC/cli.py" ] || { echo "no cli.py in $ZIP: not an ArtCoin source zip" >&2; exit 1; }
 rsync -a --exclude /testnet_data --exclude /data "$SRC"/ "$APP"/
+# the verified key becomes the one update.sh checks every later release against
+[ -n "$PUB" ] && [ -f "$PUB" ] && mkdir -p "$APP/deploy" && cp "$PUB" "$APP/deploy/release.pub"
 mkdir -p "$APP/$DATA_SUBDIR" /var/backups/artcoin
 python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install -q --upgrade pip

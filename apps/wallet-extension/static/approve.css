@@ -9,3 +9,5 @@
 .raw pre{white-space:pre-wrap;word-break:break-all;font:11px/1.45 var(--mono);background:var(--soft);padding:8px;margin-top:6px;max-height:160px;overflow:auto;color:var(--ink)}
 .warn{margin-top:12px;padding:9px 10px;border:1px solid var(--gold);background:#fff8e6;font-size:12px}
 .rows b.big{font-size:15px}
+.rows b.addr{font-family:ui-monospace,Menlo,monospace;font-size:11px;word-break:break-all;white-space:normal;text-align:right;letter-spacing:.02em}
+.warn.danger{border-color:#c0392b;background:#fdecea;color:#7b1d14;font-weight:600}

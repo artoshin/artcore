@@ -1580,9 +1580,12 @@ class Blockchain:
     # ── Mining pool (local, NOT consensus state) ──────────────
     @_mutates_state
     def start_mining_pool(self, pool_address, fee_pct=0.01):
-        if not C.MINING_POOL_ENABLED:
+        if not C.MINING_POOL_ENABLED or not self.testnet:
+            # never on mainnet, whatever the environment says: use the Stratum pool (artcoin/pool/server.py), which
+            # checks every share's proof of work against its target (review of release67)
             return False, ("Mining pool is disabled: shares cannot be verified (no proof of work), so rewards could be "
-                           "claimed by anyone. Set ARTCOIN_UNSAFE_POOL=1 only for experiments.")
+                           "claimed by anyone. Use the Stratum pool (python -m artcoin.pool.server). "
+                           "ARTCOIN_UNSAFE_POOL=1 turns this one on for testnet experiments only.")
         if self.mining_pool is not None:
             return False, "Pool already running"
         try:

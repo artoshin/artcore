@@ -1,5 +1,8 @@
-# ArtCoin v2 -- MAINNET central node (one server holds the chain; people mine
-# from home with the thin miner and talk to this node over HTTPS).
+# ArtCoin v2 -- MAINNET public node: the seed other nodes connect to and the HTTPS API behind the explorer, the wallets
+# and the SDK. It is ONE node of the network, not "the" chain: every node keeps the whole chain and checks every block,
+# and the network keeps running without this server. Validators run on their OWN servers with their own private nodes
+# (no public API, keys encrypted); miners mine from anywhere. Run at least two of these public nodes (different
+# providers) once the network grows, and list them in artcoin/network/seeds.py.
 #
 # MAINNET CHECKLIST (do not skip):
 #  - run it on its OWN server; never reuse a testnet chain.db or testnet wallets
@@ -22,7 +25,7 @@
 #   reboot. A hard kill loses at most the blocks since the last state snapshot,
 #   and they are replayed from chain.db on start (no data loss).
 [Unit]
-Description=ArtCoin v2 MAINNET node (central server, no mining)
+Description=ArtCoin v2 MAINNET public node (seed + API, no mining)
 After=network-online.target
 Wants=network-online.target
 

@@ -292,7 +292,7 @@ impl Params {
             // one cap per product (older files: no cap; an older-rules file is refused anyway by RULES_VERSION)
             shield_cap_bps: get("SHIELD_CAP_BPS").map_or(0, |v| v as u64),
             spool_cap_bps: get("SPOOL_CAP_BPS").map_or(0, |v| v as u64),
-            chainlock_min_validators: get("CHAINLOCK_MIN_VALIDATORS").map_or(7, |v| v as usize),
+            chainlock_min_validators: get("CHAINLOCK_MIN_VALIDATORS").map_or(4, |v| v as usize),
             chainlock_depth: get("CHAINLOCK_DEPTH").map_or(6, |v| v as u64),
             slash_bps: get("SLASH_BPS").map_or(1_000, |v| v as u64),
             // optional: older parameter files have no floor

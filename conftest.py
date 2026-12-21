@@ -51,3 +51,20 @@ def _isolate_constants_module():
             setattr(constants_mod, k, original[k])
         else:
             delattr(constants_mod, k)
+
+
+# Admin routes need the admin token (artcoin/network/node.py _admin_token_ok). Tests talk to their nodes as the operator
+# would: one known token for the whole run, sent by every Flask test client. The tests of the token itself remove it.
+import os as _os
+_os.environ.setdefault("ARTCOIN_ADMIN_TOKEN", "test-admin-token-0123456789abcdef0123456789abcdef")
+try:
+    from flask.testing import FlaskClient as _FC
+    _fc_init = _FC.__init__
+
+    def _fc_init_with_token(self, *a, **k):
+        _fc_init(self, *a, **k)
+        self.environ_base.setdefault("HTTP_X_ADMIN_TOKEN", _os.environ.get("ARTCOIN_ADMIN_TOKEN", ""))
+    _FC.__init__ = _fc_init_with_token
+except Exception:
+    pass
+

@@ -75,8 +75,11 @@ def probe_p2p(hostport: str, chain_id: str, testnet: bool, timeout: float = 6.0,
 
 
 def probe_rest(url: str, timeout: float = 6.0) -> dict:
+    tok = os.environ.get("ARTCOIN_ADMIN_TOKEN", "")                 # /node/* are admin routes: the node's admin token
+
     def get(path):
-        with urllib.request.urlopen(url.rstrip("/") + path, timeout=timeout) as r:
+        req = urllib.request.Request(url.rstrip("/") + path, headers={"X-Admin-Token": tok} if tok else {})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode())
     try:
         info, sh = get("/node/info"), get("/node/state_hash")

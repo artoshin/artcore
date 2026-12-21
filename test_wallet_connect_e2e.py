@@ -98,7 +98,7 @@ def test_dapp_connects_sends_signs_and_is_refused_after_disconnect(live, site, e
                                 .then(() => null, (x) => x.code)""")
             assert err == 4100
 
-            def approve(click, fill_password=False, expect_title=None, reject=False):
+            def approve(click, fill_password=False, expect_title=None, reject=False, check=None):
                 d.evaluate("document.getElementById('out').textContent = ''")
                 with ctx.expect_page(timeout=15000) as pi:
                     d.click(click)
@@ -110,6 +110,8 @@ def test_dapp_connects_sends_signs_and_is_refused_after_disconnect(live, site, e
                 if os.environ.get("ARTCOIN_SHOTS"):            # pictures of the approval window, for a look at the UI
                     a.wait_for_timeout(300)
                     a.screenshot(path=os.path.join(os.environ["ARTCOIN_SHOTS"], click.strip("#") + ".png"))
+                if check:
+                    check(a)
                 if reject:
                     a.close()
                     return
@@ -124,11 +126,21 @@ def test_dapp_connects_sends_signs_and_is_refused_after_disconnect(live, site, e
             assert d.text_content("#addr") == e.miner.address
             assert d.evaluate("artcoin.request({method: 'art_accounts'})") == [e.miner.address]
 
-            # 4. send 1.5 ART
+            # 4. send 1.5 ART. The approval shows the WHOLE recipient address (in groups of 4), and since a contact of this
+            # browser starts and ends like it (address poisoning), a DANGER warning (review of release67)
+            fake = bob[:10] + ("0" if bob[10] != "0" else "1") * (len(bob) - 14) + bob[-4:]
+            w.evaluate("([f]) => localStorage.setItem('aw_contacts', JSON.stringify({[f]: 'Bob'}))", [fake])
             d.fill("#to", bob)
             d.fill("#amt", "1.5")
             before = e.bc.get_balance(bob)
-            approve("#send", expect_title="Send ART")
+
+            def shows_full_address_and_danger(a):
+                a.wait_for_selector("#q-warn:not(.hidden)")
+                rows = a.text_content("#q-rows").replace(" ", "")
+                assert bob in rows, rows
+                warn = a.text_content("#q-warn")
+                assert warn.startswith("DANGER") and "Bob" in warn, warn
+            approve("#send", expect_title="Send ART", check=shows_full_address_and_danger)
             d.wait_for_function("document.getElementById('out').textContent.includes('hash')", timeout=30000)
             h = json.loads(d.text_content("#out"))["hash"]
             t = node_tx(url, h)

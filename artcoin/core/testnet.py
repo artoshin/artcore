@@ -71,7 +71,7 @@ class TestnetConfig:
         # testnet Community Grants address (the testnet operator's third wallet)
         _c.GRANTS_ADDRESS = "ART121fe1a36241f6308331ac8d621c924adad74343e503b3842411871d2f5a3b8fb300245c2"
         _c.SHIELD_ACTIVATION_HEIGHT = 1000    # earliest height (mainnet: 210,000); the pool is switched on by a governance vote
-        _c.CHAINLOCK_MIN_VALIDATORS = 3      # testnet: locks with 3+ validators (mainnet: 7)
+        _c.CHAINLOCK_MIN_VALIDATORS = 3      # testnet: locks with 3+ validators (mainnet: 4)
         # v5 governance, short periods so a whole proposal (vote -> signal -> switch) runs in minutes (mainnet values in brackets)
         _c.GOV_VOTING_PERIOD     = 50       # (4,032)
         _c.GOV_SIGNAL_WINDOW     = 20       # (2,016)

@@ -8,5 +8,6 @@
 - `27-chainlocks.md` — validators, ChainLocks and equivocation slashing.
 - `28-governance.md` — feature-switch governance.
 - `29-address-v1.md` — 256-bit addresses and the seed-derived rescue key.
+- `32-release-signing.md` — the release key (minisign): create it once, sign every release, verify on install.
 - `31-instant-lock.md` — InstantLock: payments final in seconds (validator locks, slashing evidence).
 - `*.json` — golden test vectors that both implementations must reproduce (see TESTING.md).

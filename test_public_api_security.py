@@ -202,3 +202,37 @@ def test_mining_node_still_creates_its_wallet_owner_only(tmp_path, monkeypatch, 
     cli.build_node_app(5098, [], False, testnet=True)
     assert "seed phrase" in capsys.readouterr().out.lower()
     assert os.stat("testnet_data/miner_wallet.json").st_mode & 0o777 == 0o600
+
+
+def test_a_request_resent_in_the_other_signature_encoding_is_a_replay():
+    """One signature, two valid encodings (DER and raw r||s): the replay guard keyed by the signature's bytes let the second
+    one through (review of release67). It is keyed by signer + message now."""
+    import time as _t
+    from artcoin.network import node as N
+    from artcoin.wallet.wallet import Wallet
+    w = Wallet("replay-enc")
+    ts = int(_t.time()) + 1
+    msg = f"pool_join:{w.address}:{ts}"
+    der = bytes.fromhex(w.sign(msg))
+    assert der[0] == 0x30
+    rl = der[3]; r = der[4:4 + rl]; sl = der[5 + rl]; s_ = der[6 + rl:6 + rl + sl]
+    raw = (r.lstrip(b"\0").rjust(32, b"\0") + s_.lstrip(b"\0").rjust(32, b"\0")).hex()
+    N._PROC_START = 0
+    base = {"public_key": w.public_key_hex, "timestamp": ts}
+    ok, e = N._verify_request_signature({**base, "signature": der.hex()}, w.address, msg)
+    assert ok, e
+    ok, e = N._verify_request_signature({**base, "signature": raw}, w.address, msg)
+    assert not ok and "Replay" in e
+
+
+def test_the_rest_mining_pool_never_starts_on_mainnet(monkeypatch):
+    """/pool/share cannot verify a share's proof of work: off by default since audit #12, and now refused on mainnet even
+    with ARTCOIN_UNSAFE_POOL=1 (review of release67). The Stratum pool checks every share."""
+    from artcoin.core import constants as C
+    from artcoin.core.blockchain import Blockchain
+    from artcoin.wallet.wallet import Wallet
+    monkeypatch.setattr(C, "MINING_POOL_ENABLED", True)
+    ok, msg = Blockchain(testnet=False).start_mining_pool(Wallet("p").address)
+    assert not ok and "Stratum" in msg
+    ok, _ = Blockchain(testnet=True).start_mining_pool(Wallet("q").address)
+    assert ok

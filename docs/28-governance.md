@@ -160,7 +160,7 @@ Finished proposals stay in the state (they are few: the deposit, the cooldown an
 * **Delegators override:** stakers are not forced to follow their validator; silent delegators follow it.
 * **40 % quorum, 2/3, 1/3 veto:** a feature that changes the legal and cryptographic exposure of the chain should not switch on
   with a thin majority; a determined third can stop it.
-* **21 validators:** with the ChainLock minimum (7) a handful of people could decide; 21 makes capture harder.
+* **21 validators:** with the ChainLock minimum (4) a handful of people could decide; 21 makes capture harder.
 * **Miner signalling:** proof of work secures the chain; a switch should not happen against the miners.
 * **Delays:** four weeks to vote, two to signal, at least thirty days before the switch: everyone can upgrade, read and react.
 * **Withdrawals never stop:** governance can close the door in, never the door out.

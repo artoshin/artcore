@@ -41,11 +41,31 @@ const id = new URLSearchParams(location.search).get('id');
 let REQ = null, S = null, TX = null;
 
 const short = (a) => (a && a.length > 20 ? a.slice(0, 10) + '…' + a.slice(-6) : String(a));
+// a whole address in groups of 4: an approval shows every character, so a vanity look-alike matching the start and end
+// (address poisoning: ~48 bits are enough to fake what short() shows) cannot pass unnoticed (review of release67)
+const full = (a) => (typeof a === 'string' && a.startsWith('ART1') ? a.match(/.{1,4}/g).join(' ') : String(a));
+const jget = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+const contacts = () => jget('aw_contacts', {});
+const knownAddrs = () => [...new Set([...Object.keys(contacts()), ...jget('aw_recent', []).map((r) => r && r.address).filter(Boolean),
+                                     ...getIndex()])];
+// the popup's rule: same first 6 and last 4 characters after "ART1", but another address
+const lookAlike = (a, b) => a !== b && a.slice(4, 10) === b.slice(4, 10) && a.slice(-4) === b.slice(-4);
+// what to say about an address the site wants this wallet to pay / hand something to
+function addrNotes(a, what) {
+  if (typeof a !== 'string' || !a.startsWith('ART1')) return [];
+  const known = knownAddrs(), c = contacts();
+  if (c[a]) return [];
+  if (known.includes(a)) return [];
+  const look = known.find((k) => lookAlike(k, a));
+  if (look) return ['DANGER: ' + what + ' starts and ends like ' + (c[look] ? c[look] + ' (' + short(look) + ')' : short(look)) +
+                    ' but it is a DIFFERENT address. Scammers make look-alike addresses so that the wrong one is used. Compare every character.'];
+  return [what + ' is an address this wallet has never paid before: compare it, character by character, with the one you expect.'];
+}
 const err = (m) => { $('q-err').textContent = m || ''; };
-function row(k, v, big) {
+function row(k, v, big, cls) {
   const d = document.createElement('div');
   const s = document.createElement('span'); s.textContent = k;
-  const b = document.createElement('b'); b.textContent = v; if (big) b.className = 'big';
+  const b = document.createElement('b'); b.textContent = v; if (big) b.className = 'big'; if (cls) b.classList.add(cls);
   d.append(s, b); $('q-rows').append(d);
 }
 
@@ -79,8 +99,11 @@ const reject = (code = 4001, message = 'The user rejected the request') => answe
 function isInt(v) { return Number.isSafeInteger(v) && v >= 0; }
 // what a busy mempool asks right now: a multiple of the minimum fee (/fee: min_multiplier; 1 when it is not busy)
 let BUSY = 1;
+const MAX_BUSY = 10;
 async function loadBusy() {
-  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) BUSY = Math.max(1, Number((await r.json()).min_multiplier) || 1); } catch (e) {}
+  // capped: the node's figure is advice; a hostile node (or a MITM on HTTP) could otherwise raise every default fee and the
+  // "more than 10 times" warning with it (review of release67)
+  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) BUSY = Math.min(MAX_BUSY, Math.max(1, Math.floor(Number((await r.json()).min_multiplier)) || 1)); } catch (e) {}
 }
 function checkTx(p) {
   if (!p || typeof p !== 'object') throw new Error('params must be an object');
@@ -111,14 +134,14 @@ const LEADS = {
 async function validatorName(addr) {
   try {
     const v = await (await fetch(`${getNodeUrl()}/validator/${addr}`)).json();
-    if (v && v.name) document.querySelectorAll('#q-rows b').forEach((b) => { if (b.textContent === short(addr)) b.textContent = v.name + ' · ' + short(addr); });
+    if (v && v.name) document.querySelectorAll('#q-rows b').forEach((b) => { if (b.textContent === full(addr)) b.textContent = v.name + ' · ' + full(addr); });
   } catch (e) { /* the address alone is shown */ }
 }
 
 function showTx(tx) {
   $('q-title').textContent = TITLES[tx.tx_type] || tx.tx_type;
   $('q-lead').textContent = LEADS[tx.tx_type] || 'This site asks your wallet to sign and send a transaction.';
-  if (tx.recipient !== ZERO) row('To', short(tx.recipient));
+  if (tx.recipient !== ZERO) row('To', full(tx.recipient), false, 'addr');
   if (tx.amount > 0) row('ART leaving your wallet', '₳' + fmtArt(tx.amount), true);
   let d = null;
   try { d = tx.memo && /^[{[]/.test(tx.memo) ? JSON.parse(tx.memo) : null; } catch (e) { d = null; }
@@ -126,16 +149,17 @@ function showTx(tx) {
     const artKeys = ART_FIELDS[tx.tx_type] || [];
     for (const [k, v] of Object.entries(d)) {
       if (k === 'app_fee' && v && typeof v === 'object') {          // rules v11: a payment to the app, in this transaction
-        row('App fee', '₳' + fmtArt(v.amount) + ' → ' + short(v.to));
+        row('App fee', '₳' + fmtArt(v.amount) + ' → ' + full(v.to), false, 'addr');
         continue;
       }
       const label = (FIELD_LABELS[tx.tx_type] || {})[k] || k;
       if (artKeys.includes(k) && Number.isSafeInteger(v) && !(d.asset && k === 'amount')) row(label, '₳' + fmtArt(v), k === 'amount');
-      else if (k === 'validator' && typeof v === 'string') { row(label, short(v)); validatorName(v); }
+      else if (k === 'validator' && typeof v === 'string') { row(label, full(v), false, 'addr'); validatorName(v); }
       else if (Array.isArray(v)) row(label, v.length + (v.length === 1 ? ' entry' : ' entries'));
       else if (v && typeof v === 'object') row(label, JSON.stringify(v).slice(0, 60));
       else if (k === 'name' && tx.tx_type.startsWith('name_')) row('ArtName', v + '.art');
-      else row(label, typeof v === 'string' && v.startsWith('ART1') ? short(v) : String(v));
+      else if (typeof v === 'string' && v.startsWith('ART1')) row(label, full(v), false, 'addr');
+      else row(label, String(v));
     }
   } else if (tx.memo) row('Memo', tx.memo.length > 70 ? tx.memo.slice(0, 70) + '…' : tx.memo);
   row('Network fee', '₳' + fmtArt(tx.fee));
@@ -143,13 +167,20 @@ function showTx(tx) {
   row('Network', expectedChain().network);
   if (tx.memo) { $('q-raw').classList.remove('hidden'); $('q-raw-text').textContent = tx.memo; }
   const warns = [];
+  if (tx.recipient !== ZERO) warns.push(...addrNotes(tx.recipient, 'The recipient'));
+  if (d && d.app_fee && d.app_fee.to) warns.push(...addrNotes(d.app_fee.to, 'The app fee address'));
+  if (d && typeof d.to === 'string') warns.push(...addrNotes(d.to, 'The receiving address'));
   if (tx.fee > 10 * calcMinFee(tx.memo) * BUSY) warns.push('The site set a fee more than 10 times what the network asks now.');
   if (d && d.app_fee && d.app_fee.amount > tx.amount / 2)
     warns.push('More than half of what you pay is an app fee to the site, not the action itself.');
   if (tx.tx_type === 'validator_exit') warns.push('Exiting starts the unbonding of your validator stake.');
   if (tx.tx_type === 'name_transfer' || tx.tx_type === 'nft_transfer' || tx.tx_type.endsWith('_transfer_batch'))
     warns.push('Check the recipient: transfers cannot be undone.');
-  if (warns.length) { $('q-warn').textContent = warns.join(' '); $('q-warn').classList.remove('hidden'); }
+  if (warns.length) {
+    $('q-warn').textContent = warns.join(' ');
+    $('q-warn').classList.remove('hidden');
+    $('q-warn').classList.toggle('danger', warns.some((w) => w.startsWith('DANGER')));
+  }
 }
 
 /* ---------- art_pay: a payment request (artcoin: URI, …/pay link, or its fields) ---------- */
@@ -179,13 +210,19 @@ function showPay(p, host) {
   if (r.label) row('Pay to', r.label);
   if (r.message) row('For', r.message);
   if (r.name) row('ArtName', r.name);
-  row('Address', short(tx.recipient));
+  row('Address', full(tx.recipient), false, 'addr');
   if (r.invoice) row('Invoice', r.invoice);
   row('Amount', '₳' + fmtArt(tx.amount), true);
   row('Network fee', '₳' + fmtArt(tx.fee));
   row('Total paid', '₳' + fmtArt(tx.amount + tx.fee), true);
   if (r.exp) row('Pay before', new Date(r.exp * 1000).toLocaleString());
   row('Network', expectedChain().network);
+  const warns = addrNotes(tx.recipient, 'The address');
+  if (warns.length) {
+    $('q-warn').textContent = warns.join(' ');
+    $('q-warn').classList.remove('hidden');
+    $('q-warn').classList.toggle('danger', warns.some((w) => w.startsWith('DANGER')));
+  }
 }
 
 /* ---------- actions ---------- */

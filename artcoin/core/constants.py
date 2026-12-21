@@ -103,7 +103,10 @@ ATTEST_WINDOW         = 3
 # has less work. Lock weight of a validator = (100 + nft_boost) x bonded stake (own + delegated, artoshi), capped so that no single
 # validator counts for more than 1/3 of the total. Locks only exist while at least CHAINLOCK_MIN_VALIDATORS validators are active:
 # with fewer, the chain is plain proof of work (a lone or tiny validator set must not be able to steer the chain).
-CHAINLOCK_MIN_VALIDATORS = 7
+# 4, not 3: with the 1/3 cap, three validators must ALL sign (2/3 is not "more than 2/3"), so one of them offline stops
+# every lock (testnet); with four, any three lock. 4, not 7: proof of work is cheapest to attack in the first months, and
+# the project's own validators protect the chain from the start (said openly: whitepaper section 10) until others join.
+CHAINLOCK_MIN_VALIDATORS = 4
 # The depth lets proof of work settle an ordinary race (two miners finding a block at the same time) before anything is locked.
 CHAINLOCK_DEPTH          = 6
 # A validator that signs two different blocks at the same height (provable from the two signed attestations) is slashed by a

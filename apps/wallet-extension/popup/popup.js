@@ -638,12 +638,17 @@ async function openSend() {
 }
 function feeArtoshi() {
   const k = { low: 'low_priority', med: 'medium_priority', high: 'high_priority' }[feePick];
-  const t = feeTiers && feeTiers[k]; return BigInt(t && t.total_fee ? t.total_fee : calcMinFee(''));
+  const t = feeTiers && feeTiers[k], min = BigInt(calcMinFee(''));
+  const asked = t && t.total_fee ? BigInt(Math.max(0, Math.floor(Number(t.total_fee)) || 0)) : min;
+  // the node's figure is advice, never trusted beyond MAX_FEE_MULT times the minimum (a hostile node or a MITM on HTTP)
+  return asked < min ? min : asked > min * BigInt(MAX_FEE_MULT) ? min * BigInt(MAX_FEE_MULT) : asked;
 }
+// the most a node's "busy network" figure may raise a fee: 10x the minimum (review of release67)
+const MAX_FEE_MULT = 10;
 // the minimum fee times what a busy mempool asks right now (/fee: min_multiplier, 1 when it is not busy)
 async function netFee(minFee) {
   let m = 1;
-  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) m = Math.max(1, Number((await r.json()).min_multiplier) || 1); } catch (e) {}
+  try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) m = Math.min(MAX_FEE_MULT, Math.max(1, Math.floor(Number((await r.json()).min_multiplier)) || 1)); } catch (e) {}
   return BigInt(minFee) * BigInt(m);
 }
 function showFee() {

@@ -93,18 +93,66 @@ def _admin_origin_ok() -> bool:
     return request.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
 
 
+ADMIN_TOKEN_HEADER = "X-Admin-Token"
+
+
+def _admin_token_ok() -> bool:
+    """The admin token (cookie auth, like Bitcoin Core's .cookie): a request must also carry the token that only the node's
+    operator can read (<data dir>/admin.token, mode 0600, or ARTCOIN_ADMIN_TOKEN). The loopback checks alone depended on the
+    reverse proxy: nginx in its default setup sends neither X-Forwarded-For nor the public Host, so a request from the
+    internet looked local and reached the admin routes (review of release67)."""
+    import hmac
+    from flask import current_app
+    want = current_app.config.get("ADMIN_TOKEN") or os.environ.get("ARTCOIN_ADMIN_TOKEN", "").strip()
+    got = request.headers.get(ADMIN_TOKEN_HEADER, "")
+    return bool(want) and hmac.compare_digest(got.encode(), want.encode())
+
+
 def _local_only(fn):
     @functools.wraps(fn)
     def wrapper(*a, **k):
         if not _is_local_admin_request():
             return jsonify({"ok": False,
                             "error": "Admin endpoint: only reachable from the node's own machine (use SSH)"}), 403
+        if not _admin_token_ok():
+            from flask import current_app
+            return jsonify({"ok": False, "error": f"Admin endpoint: send the {ADMIN_TOKEN_HEADER} header "
+                            f"(the token is in {current_app.config.get('ADMIN_TOKEN_FILE') or 'ARTCOIN_ADMIN_TOKEN'})"}), 403
         return fn(*a, **k)
     return wrapper
 
 
+def admin_token_for(chain) -> tuple:
+    """(token, file or None): ARTCOIN_ADMIN_TOKEN, else <data dir>/admin.token (created 0600 on first start), else a random
+    token for this process only (a node without a database: tests, tools)."""
+    import secrets
+    env = os.environ.get("ARTCOIN_ADMIN_TOKEN", "").strip()
+    if env:
+        return env, None
+    store = getattr(chain, "store", None)
+    db = getattr(store, "db_path", None) if store is not None else None
+    if db and db != ":memory:":
+        path = os.path.join(os.path.dirname(os.path.abspath(db)), "admin.token")
+        try:
+            with open(path) as f:
+                tok = f.read().strip()
+            if len(tok) >= 32:
+                return tok, path
+        except OSError:
+            pass
+        tok = secrets.token_hex(32)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(tok + "\n")
+            return tok, path
+        except OSError:
+            pass
+    return secrets.token_hex(32), None
+
+
 _ADDR_RE   = re.compile(r"ART1[0-9a-f]{72}")
-_SEEN_SIGS = {}                       # signature -> time first seen (replay guard)
+_SEEN_SIGS = {}                       # sha256(signer, message) -> time first seen (replay guard)
 _SIG_LOCK  = threading.Lock()
 # (C) _SEEN_SIGS lives in memory, so a restart used to re-open the
 # 10-minute replay window for every request captured before it. A request
@@ -160,15 +208,17 @@ def _verify_request_signature(data: dict, signer: str, message: str):
             return False, msg
         return False, f"Invalid signature: {msg}"
 
-    # Replay guard: a captured request must not be re-submittable inside the
-    # 10-minute window. Signatures are deterministic, so an identical request
-    # (same fields, same second) yields an identical signature -> seen before.
+    # Replay guard: a captured request must not be re-submittable inside the 10-minute window. Keyed by WHAT was signed
+    # and by whom (signer + sha256 of the message), not by the signature's bytes: one signature has several valid
+    # encodings (DER and raw r||s both verify), so a captured request re-sent in the other encoding passed as new
+    # (review of release67). The same signer signing the same message twice is the same request.
+    key = hashlib.sha256(f"{signer}\x00{message}".encode()).hexdigest()
     with _SIG_LOCK:
         for sg in [k for k, v in _SEEN_SIGS.items() if now - v > 1200]:
             _SEEN_SIGS.pop(sg, None)
-        if signature in _SEEN_SIGS:
+        if key in _SEEN_SIGS:
             return False, "Replay detected: this signed request was already used"
-        _SEEN_SIGS[signature] = now
+        _SEEN_SIGS[key] = now
 
     return True, None
 
@@ -217,6 +267,7 @@ def create_node(chain_ref: list, peers: Set[str],
 
     # Chain sync
     syncer = ChainSync(chain_ref, p2p_net)
+    app.config["ADMIN_TOKEN"], app.config["ADMIN_TOKEN_FILE"] = admin_token_for(chain_ref[0])
     app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024   # a 1 MB block fits; bigger bodies are refused before they are read
     app.config["TX_RELAY"] = p2p_net.broadcast_tx     # accepted transactions spread to every peer
     app.config["P2P"] = p2p_net
@@ -561,7 +612,8 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
     @_local_only
     def node_stats():
         s = chain_ref[0].stats()
-        s.update(miner_obj.get_stats())
+        if miner_obj is not None:                    # a node started without a miner (a seed, a validator's node)
+            s.update(miner_obj.get_stats())
         s["peers"]  = list(peers)
         s["mining"] = mining_state["active"]
         s["testnet"]= testnet
