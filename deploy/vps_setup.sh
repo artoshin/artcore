@@ -67,7 +67,9 @@ mkdir -p "$APP/$DATA_SUBDIR" /var/backups/artcoin
 python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install -q --upgrade pip
 "$APP/venv/bin/pip" install -q --require-hashes -r "$APP/requirements.lock"   # hashed, pinned (requirements.lock)
-chown -R artcoin:artcoin "$APP" /var/backups/artcoin
+# code: root (read-only for the services); data and backups: artcoin (see deploy/update.sh)
+chown -R --no-dereference root:root "$APP"; chmod -R go-w "$APP"
+chown -R artcoin:artcoin "$APP/$DATA_SUBDIR" /var/backups/artcoin
 
 echo "== 3/6 firewall (ssh, http, https and the P2P port)"
 ufw --force reset >/dev/null

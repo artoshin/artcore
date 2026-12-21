@@ -23,6 +23,30 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Mining pool: one solution counts once, a payout is never lost or paid twice** (review, 21 December). Duplicate
+  shares were checked per connection by (job id, nonce): every connection of one address hashes the same header, so one
+  solution sent through 20 connections (or under several job ids) was credited 20 times and took the other members'
+  rewards. Shares are now deduplicated by their hash, pool-wide, per tip. Payouts deducted the balances once the node
+  had put the transaction in its mempool (lost if it was dropped later) and signed a new one with a new nonce when the
+  node's answer timed out (paid twice). Now one payout is in flight at a time: signed, written to the state with the
+  balances moved into it (fsync) and only then sent; re-sent unchanged until it is 3 blocks deep; its balances come back
+  only if its nonce was used by another transaction. The state file is written with fsync and keeps the PPLNS window
+  across restarts. At most 2,000 connections (64 per IP); a miner that does not read a job within 10 s is disconnected,
+  and jobs are sent on separate threads (one slow miner held up every job). `--new` writes the pool wallet encrypted
+  and the pool asks for its passphrase once at start. `test_pool.py`.
+- **`seed.artcoin.org` removed from the DNS seeds**: the domain is not the project's, and whoever registers it would
+  point every new mainnet node at hosts of their choice.
+- **P2P: a public peer can no longer plant private addresses.** Gossiped 10.x / 172.16-31.x / 192.168.x, loopback,
+  link-local, unspecified, multicast and 240/4 addresses (and localhost / .local names) are ignored unless the peer that
+  sends them is itself on a local network; each counted as its own netgroup, so the table could be filled with them and
+  the node made to dial them. Same rule in the Rust node (`is_local_host`).
+- **Wallet files written by the stand-alone miner are mode 0600** (they hold the seed phrase; they were world-readable).
+- **Signing refuses the pure-Python `ecdsa` fallback** in the validator / pool signer unless ARTCOIN_ALLOW_PURE_ECDSA=1:
+  it is not constant-time (Minerva) and a validator signs thousands of messages with one key. coincurve is required.
+- **Deploy: the code belongs to root, only the data to `artcoin`.** `update.sh` gave the whole /opt/artcoin to the
+  service account and then ran its scripts and pip as root (a compromised service account could become root at the
+  next update). `vps_setup.sh` likewise. The ARTCOIN_TRUST_PROXY comment no longer says the compose file sets it: that
+  file publishes the node port directly and must not.
 - **Old blocks no longer stay whole in memory (cold blocks, no consensus change).** Every block of the chain used to be
   held with all its transactions, art score and NFT: on testnet (60,000 blocks, 199 MB of json) about 300 MB of a 1 GB
   seed, growing with every block. Blocks deeper than `HOT_BLOCKS` (2,000; `ARTCOIN_HOT_BLOCKS`) now keep only their

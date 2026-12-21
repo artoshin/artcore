@@ -41,7 +41,19 @@ if [ "$SRC" = "$TMP" ] && [ "$(ls -A "$TMP" | wc -l)" = 1 ] && [ -d "$TMP/$(ls -
 [ -f "$SRC/cli.py" ] || { echo "no cli.py in $ZIP: not an ArtCore project zip" >&2; systemctl start "$SERVICE"; exit 1; }
 EXCL=(--exclude /testnet_data --exclude /data --exclude /venv)
 rsync -a "${EXCL[@]}" "$SRC"/ "$APP"/
-chown -R artcoin:artcoin "$APP" --no-dereference
+# The CODE belongs to root, only the data belongs to artcoin. It used to be chowned to artcoin as a whole, and this script
+# (as root) then ran backup_chain_db.sh and venv/bin/pip from that tree: whoever got the artcoin account could replace
+# them (or deploy/release.pub) and be root at the next update. The services run as artcoin and write only to their
+# ReadWritePaths (the data folders), so they need no write access to the code.
+for f in "$APP"/* "$APP"/.[!.]*; do
+    [ -e "$f" ] || continue
+    case "$(basename "$f")" in testnet_data|data|wallets) ;; *) chown -R --no-dereference root:root "$f"; chmod -R go-w "$f" ;; esac
+done
+chown root:root "$APP"; chmod 755 "$APP"
+for d in testnet_data data wallets; do
+    [ -e "$APP/$d" ] && chown -R --no-dereference artcoin:artcoin "$APP/$d"
+done
+[ -d "$APP/wallets" ] && chmod 700 "$APP/wallets" && find "$APP/wallets" -type f -exec chmod 600 {} +
 # (M5) exact, hash-checked versions (requirements.lock), never the open ranges of requirements.txt
 "$APP/venv/bin/pip" install -q --require-hashes -r "$APP/requirements.lock"
 cp "$APP/deploy/$SERVICE.service" "/etc/systemd/system/$SERVICE.service"

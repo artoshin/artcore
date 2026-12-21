@@ -352,11 +352,11 @@ class P2PNetwork:
     Bitcoin's peer discovery + message relay model.
     """
 
-    # DNS seed nodes (add real domains for mainnet)
+    # DNS seed nodes: ONLY domains the project controls. A name in this list that someone else can register points every
+    # new node at the hosts of their choice (an eclipse of fresh nodes): seed.artcoin.org was listed and is not ours.
     DNS_SEEDS = [
         "seed1.artcoin.network",
         "seed2.artcoin.network",
-        "seed.artcoin.org",
     ]
 
     # Testnet seed nodes
@@ -441,6 +441,22 @@ class P2PNetwork:
             return a.is_loopback or a in ipaddress.ip_network("fc00::/7") or a in ipaddress.ip_network("fe80::/10")
         except ValueError:
             return False
+
+    @classmethod
+    def _is_local_host(cls, host: str) -> bool:
+        """A gossiped host that is a local address (an IP of a private / loopback / link-local range, or localhost)."""
+        h = (host or "").strip("[]").lower()
+        if h in ("localhost", "localhost.localdomain") or h.endswith(".localhost") or h.endswith(".local"):
+            return True
+        try:
+            import ipaddress
+            a = ipaddress.ip_address(h)
+        except ValueError:
+            return False                         # a host name: resolved when dialed
+        if getattr(a, "ipv4_mapped", None):
+            a = a.ipv4_mapped
+        # an explicit rule, the same in the Rust node (proto.rs is_local_host)
+        return cls._is_local_ip(h) or a.is_unspecified or a.is_multicast or (a.version == 4 and int(a) >> 28 == 0xF)
 
     def _is_banned(self, ip: str) -> bool:
         until = self.banned.get(ip)
@@ -898,10 +914,19 @@ class P2PNetwork:
         """Learn addresses. Connecting is left to the maintenance loop: dialing here would
         block this peer's receive thread for up to CONNECT_TIMEOUT per unreachable address."""
         added = False
+        # a peer on the public internet may not hand us addresses of private networks or loopback: they are never its
+        # neighbours, and each one counted as its own netgroup, so up to the table's size of fake 10.x / 192.168.x
+        # addresses could be planted and dialed (probing the operator's local network). A peer on a local network (test
+        # setups, a LAN of nodes) still may.
+        src_local = self._is_local_ip(peer.addr[0]) if getattr(peer, "addr", None) else True
         with self._lock:
             for a in (data.get("peers") or [])[:100]:
-                if parse_addr(a) and a not in self._self_addrs:
-                    added = self._learn(a) or added
+                pa = parse_addr(a)
+                if not pa or a in self._self_addrs:
+                    continue
+                if not src_local and self._is_local_host(pa[0]):
+                    continue
+                added = self._learn(a) or added
         if added:
             self._wake.set()
 

@@ -17,7 +17,8 @@ rule changes for this; nodes always accepted a `miner` different from the coinba
 ```sh
 python -m artcoin.pool.server --node http://127.0.0.1:5001 --wallet pool_wallet.json --new --testnet \
        --port 3333 --http-port 8080 --fee-bps 100 --min-payout 1
-#   --new creates pool_wallet.json the first time (write the seed phrase down); leave it out afterwards
+#   --new creates pool_wallet.json the first time, ENCRYPTED (you choose a passphrase; write the seed phrase down
+#   offline); leave it out afterwards. Every start asks for the passphrase, or reads ARTCOIN_PASSPHRASE.
 ```
 
 | Option | |
@@ -44,13 +45,20 @@ leaves the miner.
 
 * **Shares.** The pool gives each connection an easier share target and adjusts it to about one share every 10 s.
   A share's weight is proportional to its difficulty. A share that also meets the block target is a block and is sent
-  to the node at once.
+  to the node at once. A share hash is credited once per tip, pool-wide: the same solution sent through several
+  connections of one address, or under several job ids, counts once.
+* **Limits.** At most 2,000 connections, 64 from one IP address; a miner that does not read a job within 10 s is
+  disconnected (it cannot hold up the jobs of the others).
 * **PPLNS.** A block's reward minus the pool fee is split over the newest shares worth two blocks of work. Pool hopping
   does not pay, and a member who stops is paid for its recent work by the next blocks.
 * **Maturity.** A split becomes a balance once the block is `COINBASE_MATURITY` deep and still in the chain; an
   orphaned block pays nothing.
 * **Payouts.** Every 10 minutes balances above `--min-payout` are paid with `art_multisend`, up to 100 members per
-  transaction.
+  transaction, one transaction at a time. It is signed and written to the state file (fsync) with the balances moved
+  into it BEFORE it is sent; until it is 3 blocks deep the pool checks it and sends the same signed transaction again if
+  the node lost it. A lost answer therefore never leads to a second payment, and a dropped transaction never to a lost
+  one. If its nonce was used by another transaction of the pool wallet, it can never be mined: the balances come back.
+* **Restarts.** Balances, blocks, the payout in flight and the PPLNS window are in the state file.
 
 ## Protocol
 

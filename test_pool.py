@@ -76,12 +76,16 @@ def test_pool_pays_members_and_gives_the_artnft_to_the_finder(live):
 
     before = {a: e.bc.get_balance(a) for a in bal}
     pool.pay()
-    assert pool.state["payouts"] and not pool.state["balances"]
+    assert pool.state["pending"] and not pool.state["balances"] and not pool.state["payouts"]   # in flight, durable
     assert e.bc.submit_block(mine_instant(e.bc, e.miner.address))[0]
     txs = e.bc.chain[-1].transactions
     assert any(t.tx_type == "art_multisend" and t.sender == pool.address for t in txs)
     for a, v in bal.items():
         assert e.bc.get_balance(a) - before[a] == v
+    for _ in range(P.PAYOUT_CONFIRMATIONS):
+        assert e.bc.submit_block(mine_instant(e.bc, e.miner.address))[0]
+    pool.pay()                                                        # deep enough: recorded as paid
+    assert pool.state["payouts"] and pool.state["pending"] is None and pool.state["paid"] == bal
     srv.shutdown()
 
 
@@ -91,3 +95,186 @@ def test_share_checks():
     prefix, suffix = P.header_parts(FakePool.template, "ART1x")
     assert prefix.endswith(b'"nonce":') and suffix.startswith(b",")
     assert P.block_target(0) == P.MAX_TARGET
+
+
+# -- duplicate shares (pool-wide, by hash) -----------------------------------------------------------------------------
+
+def _fake_pool(tmp, **kw):
+    sm = _miner_module()
+    pw = sm.generate_wallet("pool")
+    sm.save_wallet(pw, str(tmp / "pool.json"))
+    tmpl = {"index": 5, "previous_hash": "00" * 32, "merkle_root": "11" * 32, "timestamp": 1,
+            "difficulty": 0x1f00ffff, "transactions": [{"amount": 50 * 10 ** 8}]}
+    pool = P.Pool("http://127.0.0.1:1", str(tmp / "pool.json"), state_path=str(tmp / "state.json"),
+                  http_get=kw.get("get", lambda path: tmpl), http_post=kw.get("post", lambda path, d: {"ok": True}),
+                  payer=kw.get("payer"))
+    pool.template = tmpl
+    return pool, tmpl
+
+
+class _FakeConn:
+    """Conn.submit without a socket."""
+    def __init__(self, pool, address):
+        self.pool, self.address, self.target = pool, address, P.MAX_TARGET
+        self.jobs, self.window, self.sent = {}, (time.time(), 0), []
+
+    def write(self, obj):
+        self.sent.append(obj)
+
+    def add_job(self, jid):
+        prefix, suffix = P.header_parts(self.pool.template, self.address)
+        self.jobs[jid] = {"template": self.pool.template, "prefix": prefix, "suffix": suffix}
+
+
+for _name in ("submit", "_vardiff"):
+    setattr(_FakeConn, _name, getattr(P.Conn, _name))
+
+
+def test_one_solution_is_credited_once_across_connections_and_job_ids(tmp_path):
+    pool, _ = _fake_pool(tmp_path)
+    addr = "ART1" + "ab" * 38
+    conns = [_FakeConn(pool, addr) for _ in range(20)]               # 20 connections of one address: same header
+    for i, c in enumerate(conns):
+        c.add_job(f"1-{i}")
+        c.add_job(f"1-{i}-again")                                    # the same template under a second job id
+    assert conns[0].submit([addr, "1-0", 7]) is True
+    dup = 0
+    for i, c in enumerate(conns):
+        for jid in (f"1-{i}", f"1-{i}-again"):
+            try:
+                c.submit([addr, jid, 7])
+            except ValueError as e:
+                assert "duplicate" in str(e)
+                dup += 1
+    assert dup == 40 and len(pool.shares) == 1                         # was: 20 (or 8) shares for one solution
+    other = "ART1" + "cd" * 38                                        # another address hashes another header
+    c2 = _FakeConn(pool, other)
+    c2.add_job("1-x")
+    assert c2.submit([other, "1-x", 7]) is True and len(pool.shares) == 2
+    pool.template = dict(pool.template, previous_hash="22" * 32)       # a new tip: the set starts again
+    c3 = _FakeConn(pool, addr)
+    c3.add_job("2-0")
+    assert c3.submit([addr, "2-0", 7]) is True
+
+
+# -- payouts: never lost, never twice -----------------------------------------------------------------------------------
+
+class _Node:
+    """A node that can lose a transaction, time out, or mine it."""
+    def __init__(self):
+        self.mempool, self.mined, self.confirm = {}, {}, 0
+        self.nonce, self.posts = 0, 0
+        self.timeout_next = False
+
+    def get(self, path):
+        if path.startswith("/tx/"):
+            h = path[4:]
+            if h in self.mined:
+                return {"block_idx": 10, "confirmations": self.confirm}
+            if h in self.mempool:
+                return {"status": "pending"}
+            return {"error": "TX not found"}
+        if path.startswith("/address/"):
+            return {"nonce": self.nonce, "balance": 10 ** 15, "next_nonce": self.nonce + 1 + len(self.mempool)}
+        return {}
+
+    def post(self, path, t):
+        self.posts += 1
+        self.mempool[t["hash"]] = t
+        if self.timeout_next:                    # accepted, but the answer never arrives
+            self.timeout_next = False
+            return {}
+        return {"ok": True}
+
+    def mine_all(self):
+        for h, t in self.mempool.items():
+            self.mined[h] = t
+            self.nonce = max(self.nonce, t["nonce"])
+        self.mempool.clear()
+
+
+def _pool_with_node(tmp_path):
+    node = _Node()
+    signed = []
+
+    def payer(outputs, total):                   # what _sign_multisend returns, without a wallet
+        n = node.nonce + 1
+        h = f"{len(signed):064x}"
+        t = {"hash": h, "nonce": n, "outputs": outputs}
+        signed.append(t)
+        return t, h, n
+    pool, _ = _fake_pool(tmp_path, get=node.get, post=node.post, payer=payer)
+    pool.min_payout = 1
+    pool.state["balances"] = {"ART1" + "aa" * 38: 5 * 10 ** 8, "ART1" + "bb" * 38: 3 * 10 ** 8}
+    return pool, node, signed
+
+
+def test_a_timed_out_payout_is_not_signed_again(tmp_path):
+    pool, node, signed = _pool_with_node(tmp_path)
+    want = dict(pool.state["balances"])
+    node.timeout_next = True
+    pool.pay()                                    # accepted by the node, answer lost
+    assert len(signed) == 1 and pool.state["pending"] and not pool.state["balances"]
+    for _ in range(3):
+        pool.pay()                                # pending in the mempool: nothing new is signed
+    assert len(signed) == 1
+    node.mine_all()
+    node.confirm = P.PAYOUT_CONFIRMATIONS
+    pool.pay()
+    assert pool.state["paid"] == want and pool.state["pending"] is None and len(pool.state["payouts"]) == 1
+    assert len(signed) == 1                       # paid once
+
+
+def test_a_payout_the_node_lost_is_sent_again_unchanged(tmp_path):
+    pool, node, signed = _pool_with_node(tmp_path)
+    want = dict(pool.state["balances"])
+    pool.pay()
+    t0 = signed[0]
+    node.mempool.clear()                          # dropped / lost (restart, eviction)
+    pool.pay()
+    assert node.mempool == {t0["hash"]: t0} and len(signed) == 1     # the same signed transaction
+    node.mine_all()
+    node.confirm = P.PAYOUT_CONFIRMATIONS
+    pool.pay()
+    assert pool.state["paid"] == want
+
+
+def test_a_payout_whose_nonce_was_used_elsewhere_gives_the_balances_back(tmp_path):
+    pool, node, signed = _pool_with_node(tmp_path)
+    want = dict(pool.state["balances"])
+    pool.pay()
+    node.mempool.clear()
+    node.nonce = signed[0]["nonce"]               # the operator spent that nonce by hand: this payout can never be mined
+    pool.pay()
+    assert pool.state["pending"] is None and pool.state["balances"] == want and not pool.state["paid"]
+
+
+def test_the_payout_in_flight_and_the_pplns_window_survive_a_restart(tmp_path):
+    pool, node, signed = _pool_with_node(tmp_path)
+    pool.credit("ART1" + "cc" * 38, P.MAX_TARGET >> 10)
+    pool.pay()
+    again, _ = _fake_pool(tmp_path, get=node.get, post=node.post)
+    assert again.state["pending"]["hash"] == signed[0]["hash"]
+    assert list(again.shares) == list(pool.shares)
+
+
+
+def test_connections_per_ip_are_capped(tmp_path, monkeypatch):
+    import socket
+    monkeypatch.setattr(P, "MAX_CONNS_PER_IP", 2)
+    pool, _ = _fake_pool(tmp_path)
+    srv = P.serve(pool, "127.0.0.1", 0)
+    port = srv.server_address[1]
+    socks = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(3)]
+    try:
+        socks[2].settimeout(5)
+        line = socks[2].makefile().readline()
+        assert "too many connections" in line
+        deadline = time.time() + 5
+        while len(pool.conns) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        assert len(pool.conns) == 2
+    finally:
+        for s_ in socks:
+            s_.close()
+        srv.shutdown()

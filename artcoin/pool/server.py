@@ -39,6 +39,10 @@ SHARE_SECONDS = 10           # aim: one share per connection every 10 s
 PPLNS_FACTOR = 2             # the window holds the shares of about two blocks of work
 MAX_JOBS = 8                 # jobs remembered per connection (older shares are stale)
 BATCH = 100                  # art_multisend outputs per transaction
+MAX_CONNS = 2000             # miner connections in total
+MAX_CONNS_PER_IP = 64        # ...and from one IP address (a farm behind one NAT)
+PAYOUT_CONFIRMATIONS = 3     # a payout counts as paid once its transaction is this deep
+WRITE_TIMEOUT = 10           # seconds a miner may take to read a job before it is disconnected
 
 
 def header_parts(t: dict, miner: str):
@@ -70,7 +74,10 @@ class Pool:
         self.s = s
         self.node = node.rstrip("/")
         self.wallet_path = wallet_path
-        self.address = s.load_wallet(wallet_path)["address"]
+        # loaded ONCE: an encrypted pool wallet asks for its passphrase at start (or reads ARTCOIN_PASSPHRASE), never
+        # again for each payout
+        self.wallet = s.load_wallet(wallet_path)
+        self.address = self.wallet["address"]
         self.fee_bps, self.min_payout, self.maturity = fee_bps, min_payout, maturity
         self.state_path = state_path
         self.start_share_target = start_share_target
@@ -84,8 +91,13 @@ class Pool:
         self.conns = set()
         self.seq = itertools.count(1)
         self.shares = collections.deque()               # (address, weight) newest last
-        self.state = {"balances": {}, "blocks": [], "paid": {}, "payouts": []}
+        # every share hash credited on the current tip, pool-wide: one solution counted once however many connections
+        # or job ids it is sent through (all connections of one address hash the same header)
+        self.seen, self.seen_tip = set(), None
+        self.ip_conns = collections.Counter()
+        self.state = {"balances": {}, "blocks": [], "paid": {}, "payouts": [], "pending": None, "shares": []}
         self._load()
+        self.shares.extend((a, int(w)) for a, w in self.state.get("shares") or [])   # PPLNS window survives a restart
 
     # -- persistence ---------------------------------------------------------------------------------------------
     def _load(self):
@@ -96,11 +108,33 @@ class Pool:
             pass
 
     def save(self):
+        """Write the state atomically and durably (fsync before the rename): balances and the payout in flight are money."""
         with self.lock:
+            self.state["shares"] = [[a, w] for a, w in self.shares]
             tmp = self.state_path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(self.state, f, indent=1, sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.state_path)
+            try:
+                dfd = os.open(os.path.dirname(os.path.abspath(self.state_path)), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+
+    def accept_share(self, digest: bytes, tip: str) -> bool:
+        """True the first time a share hash is seen on this tip, pool-wide."""
+        with self.lock:
+            if self.seen_tip != tip:
+                self.seen, self.seen_tip = set(), tip
+            if digest in self.seen:
+                return False
+            self.seen.add(digest)
+            return True
 
     # -- templates -----------------------------------------------------------------------------------------------
     def refresh(self) -> bool:
@@ -116,8 +150,8 @@ class Pool:
             self.template, self._template_time = t, time.time()
             self.template_id += 1
             conns = list(self.conns)
-        for c in conns:
-            c.send_job(clean)
+        for c in conns:                                   # one thread each: a miner that reads slowly holds up no one
+            threading.Thread(target=c.send_job, args=(clean,), daemon=True).start()
         return True
 
     # -- shares ------------------------------------------------------------------------------------------------------
@@ -190,28 +224,82 @@ class Pool:
             self.save()
 
     def pay(self):
+        """One payout transaction in flight at a time. It is signed, written to the state with the balances already moved
+        into it (fsync) and only then sent; until it is PAYOUT_CONFIRMATIONS deep, every call checks it and sends the SAME
+        signed transaction again if the node lost it. A payout used to deduct the balances once the node had accepted it
+        into its mempool (lost if the transaction was later dropped) and to sign a new one with a new nonce when the
+        node's answer timed out (paid twice if the first one had been accepted)."""
+        with self.lock:
+            pend = self.state.get("pending")
+        if pend:
+            self._settle(pend)
+            return
         with self.lock:
             due = sorted((a, v) for a, v in self.state["balances"].items() if v >= self.min_payout and a != self.address)
-        for i in range(0, len(due), BATCH):
-            chunk = due[i:i + BATCH]
-            outputs = [{"to": a, "amount": v} for a, v in chunk]
-            txid = self._send_multisend(outputs, sum(v for _, v in chunk))
-            if not txid:
-                break
-            with self.lock:
-                for a, v in chunk:
-                    self.state["balances"][a] -= v
-                    if self.state["balances"][a] == 0:
-                        del self.state["balances"][a]
-                    self.state["paid"][a] = self.state["paid"].get(a, 0) + v
-                self.state["payouts"].append({"tx": txid, "outputs": len(chunk), "total": sum(v for _, v in chunk),
-                                              "time": int(time.time())})
-                self.save()
+        if not due:
+            return
+        chunk = due[:BATCH]
+        total = sum(v for _, v in chunk)
+        signed = self._sign_multisend([{"to": a, "amount": v} for a, v in chunk], total)
+        if signed is None:
+            return
+        t, txid, nonce = signed
+        with self.lock:
+            for a, v in chunk:
+                self.state["balances"][a] -= v
+                if self.state["balances"][a] == 0:
+                    del self.state["balances"][a]
+            self.state["pending"] = {"tx": t, "hash": txid, "nonce": nonce, "outputs": [[a, v] for a, v in chunk],
+                                     "total": total, "created": int(time.time()), "sends": 0}
+            self.save()                                  # durable BEFORE it leaves the process
+        self._send_pending()
 
-    def _send_multisend(self, outputs, total):
+    def _send_pending(self):
+        with self.lock:
+            pend = self.state.get("pending")
+            if not pend:
+                return None
+            pend["sends"] = int(pend.get("sends", 0)) + 1
+        r = self._post("/tx/receive", pend["tx"])
+        if not (isinstance(r, dict) and r.get("ok")):
+            print(f"payout {pend['hash'][:16]}... not accepted (will retry): {r}")
+        return r
+
+    def _settle(self, pend):
+        st = self._get(f"/tx/{pend['hash']}")
+        if isinstance(st, dict) and st.get("block_idx") is not None:
+            if int(st.get("confirmations", 0)) < PAYOUT_CONFIRMATIONS:
+                return
+            with self.lock:
+                for a, v in pend["outputs"]:
+                    self.state["paid"][a] = self.state["paid"].get(a, 0) + v
+                self.state["payouts"].append({"tx": pend["hash"], "outputs": len(pend["outputs"]),
+                                              "total": pend["total"], "time": int(time.time())})
+                self.state["pending"] = None
+                self.save()
+            return
+        if isinstance(st, dict) and st.get("status") == "pending":
+            return                                        # in the mempool: wait
+        if not st:                                        # node unreachable: say nothing, try again next round
+            return
+        # not known (lost by the node, or dropped from its mempool): the same signed transaction again. If its nonce
+        # has been used by another transaction of the pool wallet, it can never be mined: give the balances back.
+        info = self._get(f"/address/{self.address}")
+        if isinstance(info, dict) and "nonce" in info and int(info["nonce"]) >= int(pend["nonce"]):
+            with self.lock:
+                for a, v in pend["outputs"]:
+                    self.state["balances"][a] = self.state["balances"].get(a, 0) + v
+                self.state["pending"] = None
+                self.save()
+            print(f"payout {pend['hash'][:16]}... can never be mined (nonce {pend['nonce']} used): balances restored")
+            return
+        self._send_pending()
+
+    def _sign_multisend(self, outputs, total):
+        """(signed tx dict, tx hash, nonce) of an art_multisend paying `outputs`, or None."""
         if self._payer:
             return self._payer(outputs, total)
-        w = self.s.load_wallet(self.wallet_path)
+        w = self.wallet
         info = self._get(f"/address/{self.address}")
         if not isinstance(info, dict) or "nonce" not in info:
             return None
@@ -221,11 +309,7 @@ class Pool:
         nonce = int(info.get("next_nonce", info["nonce"] + 1))
         memo = json.dumps({"outputs": outputs}, separators=(",", ":"), sort_keys=True)
         t = self.s.build_action(w, info.get("chain_id", ""), nonce, "art_multisend", None, total, memo)
-        r = self._post("/tx/receive", t)
-        if not (isinstance(r, dict) and r.get("ok")):
-            print(f"payout refused: {r}")
-            return None
-        return self.s.tx_hash_of(t)
+        return t, self.s.tx_hash_of(t), nonce
 
     def stats(self) -> dict:
         with self.lock:
@@ -250,17 +334,31 @@ class Conn(socketserver.StreamRequestHandler):
         self.address = None
         self.target = p.start_share_target
         self.jobs = collections.OrderedDict()
-        self.seen = set()
         self.wlock = threading.Lock()
         self.window = (time.time(), 0)
+        self.ip = self.client_address[0] if isinstance(self.client_address, tuple) else str(self.client_address)
+        with p.lock:
+            self.refused = len(p.conns) >= MAX_CONNS or p.ip_conns[self.ip] >= MAX_CONNS_PER_IP
+            if not self.refused:
+                p.ip_conns[self.ip] += 1
 
     def write(self, obj):
+        """A miner that does not read for WRITE_TIMEOUT seconds is disconnected (a blocked write used to hold the pool)."""
         with self.wlock:
             try:
+                self.connection.settimeout(WRITE_TIMEOUT)
                 self.wfile.write((json.dumps(obj) + "\n").encode())
                 self.wfile.flush()
             except OSError:
-                pass
+                try:
+                    self.connection.shutdown(2)
+                except OSError:
+                    pass
+            finally:
+                try:
+                    self.connection.settimeout(None)
+                except OSError:
+                    pass
 
     def send_job(self, clean: bool):
         p = self.pool
@@ -273,11 +371,12 @@ class Conn(socketserver.StreamRequestHandler):
         self.jobs[jid] = {"template": t, "prefix": prefix, "suffix": suffix}
         while len(self.jobs) > MAX_JOBS:
             self.jobs.popitem(last=False)
-        if clean:
-            self.seen.clear()
         self.write({"id": None, "method": "mining.notify", "params": [jid, prefix.hex(), suffix.hex(), clean]})
 
     def handle(self):
+        if self.refused:
+            self.write({"id": None, "result": None, "error": "too many connections"})
+            return
         self.pool.conns.add(self)
         try:
             for line in self.rfile:
@@ -294,7 +393,12 @@ class Conn(socketserver.StreamRequestHandler):
                 except ValueError as e:
                     self.write({"id": mid, "result": None, "error": str(e)})
         finally:
-            self.pool.conns.discard(self)
+            p = self.pool
+            p.conns.discard(self)
+            with p.lock:
+                p.ip_conns[self.ip] -= 1
+                if p.ip_conns[self.ip] <= 0:
+                    del p.ip_conns[self.ip]
 
     def dispatch(self, method, params):
         if method == "mining.subscribe":
@@ -326,15 +430,15 @@ class Conn(socketserver.StreamRequestHandler):
         nonce = params[2]
         if not isinstance(nonce, int) or isinstance(nonce, bool) or nonce < 0 or nonce > 10 ** 30:
             raise ValueError("bad nonce")
-        key = (params[1], nonce)
-        if key in self.seen:
-            raise ValueError("duplicate share")
-        self.seen.add(key)
         d = hashlib.sha256(job["prefix"] + b"%d" % nonce + job["suffix"]).digest()
         v = int.from_bytes(d, "big")
         if v > self.target:
             raise ValueError("share above target")
         p = self.pool
+        # pool-wide, by the hash: the same solution through another connection of the same address, or through another
+        # job id of the same template, used to be credited again (20 connections = 20 shares)
+        if not p.accept_share(d, cur["previous_hash"]):
+            raise ValueError("duplicate share")
         p.credit(self.address, self.target)
         if v <= block_target(job["template"]["difficulty"]):
             p.found_block(job, nonce, d.hex(), self.address)
@@ -404,15 +508,21 @@ def main(argv=None):
     if a.new:
         if os.path.exists(a.wallet):
             raise SystemExit(f"{a.wallet} exists: not overwriting it")
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "artcoin_standalone_miner", os.path.join(os.path.dirname(__file__), "..", "miner", "standalone.py"))
-        sm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sm)
-        w = sm.generate_wallet("pool")
-        sm.save_wallet(w, a.wallet)
-        print(f"pool wallet {w['address']} saved to {a.wallet}\nSEED PHRASE (write it down, it is the only backup):\n  "
-              f"{w['seed_phrase']}\n")
+        # The pool wallet holds every member's unpaid balance: it is written ENCRYPTED (scrypt + AES-256-GCM, mode 0600).
+        # The passphrase is asked here and at every start (or read from ARTCOIN_PASSPHRASE, e.g. a systemd credential).
+        import getpass
+        from ..wallet.wallet import Wallet
+        pw = os.environ.get("ARTCOIN_PASSPHRASE") or ""
+        while not pw:
+            p1 = getpass.getpass("  Passphrase for the pool wallet (at least 12 characters): ")
+            if len(p1) >= 12 and getpass.getpass("  Repeat it: ") == p1:
+                pw = p1
+            else:
+                print("  too short or not the same: again")
+        w = Wallet("pool")
+        w.save(a.wallet, pw)
+        print(f"pool wallet {w.address} saved (encrypted) to {a.wallet}\nSEED PHRASE (write it down offline, it is the only "
+              f"backup):\n  {w.seed_phrase}\n")
     from ..core import constants as C
     if a.testnet:
         from ..core.testnet import TestnetConfig

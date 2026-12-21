@@ -442,8 +442,10 @@ def _build_rest(chain_ref, peers, miner_w, miner_obj,
     # only trust our own reverse proxy, not arbitrary client-supplied
     # headers. Harmless when run without a proxy (dev server / direct
     # exposure) since nothing sets those headers in that case.
-    # Opt-in (ARTCOIN_TRUST_PROXY=1, set by the shipped systemd unit / compose
-    # file that run behind Caddy). It used to be unconditional, which let anyone
+    # Opt-in (ARTCOIN_TRUST_PROXY=1): set by the shipped systemd units, which bind
+    # the node to 127.0.0.1 behind Caddy. Set it ONLY when every request reaches
+    # the node through your own proxy: docker-compose.yml publishes the node port
+    # directly and must NOT set it. It used to be unconditional, which let anyone
     # who reaches the node port DIRECTLY spoof X-Forwarded-For and so bypass the
     # per-IP rate limits.
     if os.environ.get("ARTCOIN_TRUST_PROXY") == "1":

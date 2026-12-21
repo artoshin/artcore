@@ -184,8 +184,15 @@ def restore_wallet(phrase, name="miner", legacy=False):
     return _wallet_from_seed(name, phrase, seed, bytes(mn.to_entropy(phrase)))
 
 def save_wallet(w, path):
-    with open(path,"w") as f:
+    """Write a wallet file readable by its owner only (0600): it holds the seed phrase in clear. A miner's wallet only
+    receives; keep large amounts in an encrypted wallet (`cli.py wallet`) and the seed phrase written down offline."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump({**w,"WARNING":"NEVER SHARE YOUR SEED PHRASE WITH ANYONE!"},f,indent=2)
+    try:
+        os.chmod(path, 0o600)                     # an existing file keeps its old mode through O_TRUNC
+    except OSError:
+        pass
 
 def load_wallet(path):
     with open(path) as f: return json.load(f)

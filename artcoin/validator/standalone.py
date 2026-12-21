@@ -138,7 +138,11 @@ def sign_message(private_key_hex: str, message: str) -> str:
         sig_der = sk.sign(msg_bytes, hasher=lambda m: hashlib.sha256(m).digest())
         return sig_der.hex()
     except ImportError:
-        pass
+        # The pure-Python `ecdsa` fallback is not constant-time (Minerva, CVE-2024-23342): a validator or a pool signs
+        # thousands of messages with ONE key, which is exactly what that attack needs. Refuse unless explicitly allowed.
+        if os.environ.get("ARTCOIN_ALLOW_PURE_ECDSA") != "1":
+            raise SystemExit("coincurve (libsecp256k1) is required to sign: pip install coincurve "
+                             "(ARTCOIN_ALLOW_PURE_ECDSA=1 forces the slow, non-constant-time fallback)")
     from ecdsa import SigningKey, SECP256k1
     sk  = SigningKey.from_string(priv_bytes, curve=SECP256k1)
     sig = sk.sign(msg_bytes, hashfunc=hashlib.sha256)

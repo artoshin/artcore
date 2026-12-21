@@ -238,3 +238,17 @@ def test_resync_on_junk_is_linear():
     pc._buf += frame[2:]
     pc._process_buf()
     assert got == ["ping"]
+
+
+def test_a_public_peer_cannot_plant_private_addresses():
+    """Each private address counted as its own netgroup: a public peer could fill the table with fake 10.x / 192.168.x
+    hosts for the node to dial (release66). A peer on a local network still may share local addresses."""
+    net = P2PNetwork("127.0.0.1", 0, chain_ref=[None])
+    public = _FakePeer(ip="203.0.113.7")
+    net._on_peers(public, {"peers": ["10.0.0.5:6001", "192.168.1.9:6001", "127.0.0.1:6001", "[::1]:6001",
+                                     "localhost:6001", "0.0.0.0:6001", "224.0.0.1:6001", "250.1.2.3:6001",
+                                     "198.51.100.4:6001", "seed1.example.org:6001"]})
+    assert net.known_peers == {"198.51.100.4:6001", "seed1.example.org:6001"}
+    lan = _FakePeer(ip="192.168.1.2")
+    net._on_peers(lan, {"peers": ["192.168.1.9:6001", "127.0.0.1:6002"]})
+    assert {"192.168.1.9:6001", "127.0.0.1:6002"} <= net.known_peers

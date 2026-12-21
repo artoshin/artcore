@@ -35,6 +35,23 @@ fn is_local_ip(ip: &str) -> bool {
     }
 }
 
+/// A gossiped host that is local (Python `_is_local_host`): a private / loopback / link-local IP, an unspecified,
+/// multicast or reserved one, or a localhost / .local name. Other host names are resolved when dialed.
+fn is_local_host(host: &str) -> bool {
+    use std::net::IpAddr;
+    let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if h == "localhost" || h == "localhost.localdomain" || h.ends_with(".localhost") || h.ends_with(".local") {
+        return true;
+    }
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => {
+            is_local_ip(&h) || a.is_unspecified() || a.is_multicast() || a.is_broadcast() || a.octets()[0] >= 240
+        }
+        Ok(IpAddr::V6(a)) => is_local_ip(&h) || a.is_unspecified() || a.is_multicast(),
+        Err(_) => false,
+    }
+}
+
 /// One key per host (Python `_ip_key`): an IPv6 /48 is one customer, `::ffff:a.b.c.d` is the IPv4 address.
 fn ip_key(ip: &str) -> String {
     use std::net::{IpAddr, Ipv6Addr};
@@ -356,7 +373,10 @@ impl Net {
                 self.on_getpeers(&mut out, i);
                 Ok(())
             }
-            "peers" => self.on_peers(data),
+            "peers" => {
+                let src_local = is_local_ip(&self.peers[i].ip);
+                self.on_peers(data, src_local)
+            }
             _ => Ok(()), // pong and unknown commands are ignored
         };
         if res.is_err() {
@@ -845,7 +865,9 @@ impl Net {
         self.send(out, i, "peers", json!({ "peers": known }));
     }
 
-    fn on_peers(&mut self, data: &Value) -> Handler {
+    /// A public peer may not hand us private / loopback addresses (Python `_on_peers`, release66): they are never its
+    /// neighbours and each counted as its own netgroup, so a table full of fake 10.x addresses could be planted and dialed.
+    fn on_peers(&mut self, data: &Value, src_local: bool) -> Handler {
         let d = self.get(data)?;
         let list: Vec<Value> = match d.get("peers") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => vec![],
@@ -857,7 +879,9 @@ impl Net {
         };
         for a in list {
             if let Some(s) = a.as_str() {
-                if parse_addr(s).is_some()
+                let host = parse_addr(s).map(|(h, _)| h.to_string());
+                if host.is_some()
+                    && (src_local || !is_local_host(host.as_deref().unwrap_or("")))
                     && !self.self_addrs.contains(s)
                     && self.known_peers.len() < MAX_KNOWN_PEERS
                 {
@@ -866,5 +890,22 @@ impl Net {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gossip_filter_tests {
+    use super::is_local_host;
+
+    #[test]
+    fn local_hosts_match_python_is_local_host() {
+        for h in ["10.0.0.5", "192.168.1.9", "172.16.3.1", "127.0.0.1", "::1", "[::1]", "fd00::1", "fe80::1",
+                  "169.254.1.1", "0.0.0.0", "224.0.0.1", "250.1.2.3", "255.255.255.255", "localhost", "box.local",
+                  "::ffff:10.0.0.1"] {
+            assert!(is_local_host(h), "{h} must be local");
+        }
+        for h in ["198.51.100.4", "8.8.8.8", "2001:db8::1", "seed1.artcoin.network", "149.28.21.138"] {
+            assert!(!is_local_host(h), "{h} must not be local");
+        }
     }
 }
