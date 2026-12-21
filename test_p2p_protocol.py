@@ -173,6 +173,32 @@ def test_on_block_orphan_does_not_penalize():
     net._on_block(peer, {"block": b2.to_dict()})   # b1 is missing, so b2 is an orphan
     assert peer.misbehavior_score == 0
 
+def test_on_block_survives_sync_until_cleared_while_the_block_is_checked():
+    """Seed under memory pressure (testnet, block 52671): another thread cleared peer.sync_until while submit_block()
+    ran, and `block.index >= peer.sync_until` raised TypeError, dropping the block handler."""
+    from artcoin.core.blockchain import Blockchain
+    from artcoin.core.regtest import RegtestConfig, mine_instant
+    from artcoin.wallet.wallet import Wallet
+    RegtestConfig.apply()
+    src = Blockchain(testnet=True)
+    w = Wallet("m")
+    b1 = mine_instant(src, w.address); src.submit_block(b1)
+    b2 = mine_instant(src, w.address); src.submit_block(b2)
+    bc = Blockchain(testnet=True)
+    net = P2PNetwork("127.0.0.1", 0, chain_ref=[bc])
+    peer = _FakePeer()
+    peer.sync_until = 5
+    real = bc.submit_block
+
+    def submit_and_clear(block):
+        peer.sync_until = None                   # the other thread
+        return real(block)
+    bc.submit_block = submit_and_clear
+    net._on_block(peer, {"block": b2.to_dict()})     # orphan path
+    peer.sync_until = 5
+    net._on_block(peer, {"block": b1.to_dict()})     # accepted path
+    assert bc.height >= 1 and peer.misbehavior_score == 0
+
 def test_on_tx_malformed_data_penalizes_peer():
     from artcoin.core.blockchain import Blockchain
     bc = Blockchain(testnet=True)

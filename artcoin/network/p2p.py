@@ -722,7 +722,10 @@ class P2PNetwork:
             # re-announce). That is not misbehavior -- resubmitting it would be
             # rejected ("timestamp went backwards") and wrongly penalized.
             return
-        solicited = getattr(peer, "sync_until", None) is not None
+        # read once: another thread can clear peer.sync_until while submit_block() runs (seed under memory pressure,
+        # testnet block 52671: "'>=' not supported between 'int' and 'NoneType'" dropped the block handler)
+        until = getattr(peer, "sync_until", None)
+        solicited = until is not None
         try:
             ok, msg = chain.submit_block(block)
         except Exception:
@@ -737,11 +740,11 @@ class P2PNetwork:
             if not solicited:
                 self.broadcast_except("block", data, peer)
             # Finished the in-flight batch -> immediately ask for the next one
-            if solicited and chain.height >= peer.sync_until:
+            if solicited and chain.height >= until:
                 peer.sync_until = None
                 peer.send("getblocks", {"from_height": chain.height, "limit": 500})
         elif msg == "Orphan block":
-            if solicited and block.index >= peer.sync_until:
+            if solicited and block.index >= until:
                 peer.sync_until = None
             # We lack the parent: this peer is probably on a competing branch.
             # Ask it for its blocks from a little before our tip so the whole

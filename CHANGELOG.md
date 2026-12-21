@@ -23,6 +23,14 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **A node that is far behind no longer mines its own branch when its peer is slow** (testnet, 21 December, block
+  52671). The seed ran out of memory (31 MB free, 1.2 GB swap) and sent nothing for minutes; a node that had been off
+  overnight hit the mining gate's stall fallback and, at ASERT's eased difficulty, mined 5,900 blocks of its own -- past
+  the finality depth. The fallback now applies only when the peer is at most `FALLBACK_GAP` (6) blocks ahead or our own
+  tip is recent (`OLD_TIP_BLOCKS` = 30 block times); otherwise the node keeps asking for the peer's branch and waits.
+- **P2P block handler: `sync_until` read once.** Another thread could clear it while `submit_block()` ran and the handler
+  failed with `TypeError: '>=' not supported between 'int' and 'NoneType'` (seed log, same day).
+- `tools/interop_p2p.py` prints its verdict in one write (a P2P log line could split it and fail the test).
 - **Wallet 0.7.5: no more empty screen while the node is slow.** Every node request has an 8 s deadline (tried once more
   on a timeout or network error); the balance shows as soon as `/address` answers instead of waiting for the activity
   list too; and the last balance and activity seen are shown the moment the popup opens ("Updating…"), replaced when the

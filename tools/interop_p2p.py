@@ -176,5 +176,5 @@ if not GOLDEN:
     check("E: Rust redials the seed after it restarted", wait(lambda: linked(pa2), 40))
     r4.kill(); pa2.stop(); pb.stop()
 
-print("\nINTEROP:", "ALL PASSED" if not fails else f"FAILED {fails}")
+print("\nINTEROP: " + ("ALL PASSED" if not fails else f"FAILED {fails}"), flush=True)   # one write: P2P log lines interleave
 sys.exit(1 if fails else 0)

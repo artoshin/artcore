@@ -3,6 +3,8 @@
 import threading, time
 from typing import List
 
+from ..core import constants as C
+
 
 class ChainSync:
     """
@@ -71,11 +73,18 @@ class MiningGate:
       * with no peer connected, mine only if the node was started without any peer or seed (the first node of a
         new network, a local test); otherwise wait for a peer;
       * a peer that announces a higher block but sends nothing for STALL_SECS (it lies, or it is on a branch we
-        reject) no longer holds mining back.
+        reject) no longer holds mining back -- unless that peer is more than FALLBACK_GAP blocks ahead AND our own tip
+        is older than OLD_TIP_BLOCKS block times. Then we are the node that is behind (switched off for a while), the
+        peer is only slow, and mining our own branch would race ahead at ASERT's eased difficulty and fork deeper than
+        MAX_REORG_DEPTH within minutes (testnet, block 52671: the seed ran out of memory and sent nothing for minutes;
+        a node that had been off overnight mined 5,900 blocks of its own). A liar cannot make our tip old, so a node
+        whose tip is recent still falls back as before.
     """
 
     STALL_SECS = 180
     FORK_SEARCH_SECS = 60
+    FALLBACK_GAP = 6            # more than this many blocks behind a peer: never mine our own branch with an old tip
+    OLD_TIP_BLOCKS = 30         # "old" = more than 30 block times (5 min on testnet, 5 h on mainnet)
 
     def __init__(self, chain_ref: list, p2p, solo: bool):
         self.chain_ref = chain_ref
@@ -85,6 +94,13 @@ class MiningGate:
         self._last_progress = time.time()
         self._searched = False          # a deep fork search was asked for in the current stall
         self._warned = False
+        self._held = False
+
+    def _tip_age(self):
+        try:
+            return time.time() - float(self.chain_ref[0].chain[-1].timestamp)
+        except Exception:
+            return 0.0
 
     def check(self):
         """(ready, reason): reason says why mining waits ("" when ready)."""
@@ -92,7 +108,7 @@ class MiningGate:
         now = time.time()
         if h != self._last_h:
             self._last_h, self._last_progress = h, now
-            self._searched = self._warned = False
+            self._searched = self._warned = self._held = False
         best, n = self.p2p.best_peer_height() if self.p2p is not None else (-1, 0)
         if n == 0:
             return (True, "") if self.solo else (False, "waiting for a peer to sync from")
@@ -103,6 +119,7 @@ class MiningGate:
             # block, its peers' heavier branch never connected and after every stall it mined one more block of its
             # own, so the fork only grew. Before giving up on the peers, ask them for their branch from far below
             # our tip (the deepest fork we can still adopt) and wait FORK_SEARCH_SECS for it.
+            why = ""
             search = getattr(self.p2p, "request_fork_search", None)
             if search is not None and not self._searched:
                 self._searched = True
@@ -112,6 +129,15 @@ class MiningGate:
                       + (f"; last refusal: {why}" if why else ""), flush=True)
                 self._last_progress = now - self.STALL_SECS + self.FORK_SEARCH_SECS
                 return False, f"searching for a fork: block {h} of {best}"
+            gap, age = best - h, self._tip_age()
+            if gap > self.FALLBACK_GAP and age > self.OLD_TIP_BLOCKS * C.BLOCK_TIME:
+                if not self._held:
+                    self._held = True
+                    print(f"  ⚠  peers announce block {best}, we are at {h} ({gap} behind) with a tip {age / 60:.0f} min "
+                          f"old: NOT mining our own branch (it would fork past the finality depth); waiting for "
+                          f"their blocks", flush=True)
+                self._last_progress, self._searched = now, False      # ask for their branch again in STALL_SECS
+                return False, f"waiting for peers: block {h} of {best}"
             if not self._warned:
                 self._warned = True
                 print(f"  ⚠  peers announce block {best} but none of their blocks connect to ours ({h}): mining on "

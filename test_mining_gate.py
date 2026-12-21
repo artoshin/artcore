@@ -83,6 +83,42 @@ def test_gate_ignores_a_peer_that_claims_more_but_sends_nothing():
     assert not g.check()[0]
 
 
+class _Tip:
+    def __init__(self, ts):
+        self.timestamp = ts
+
+
+class OldChain(FakeChain):
+    """A chain whose tip block is `age` seconds old."""
+    def __init__(self, h, age):
+        super().__init__(h)
+        self.chain = [_Tip(time.time() - age)]
+
+
+def test_gate_never_races_ahead_on_an_old_tip_when_a_slow_peer_is_far_ahead():
+    """Testnet, block 52671: the seed ran out of memory and sent nothing for minutes; a node that had been off overnight
+    (tip 16 h old, ASERT eased) fell back to mining its own branch and found 5,900 blocks -- past the finality depth."""
+    from artcoin.core import constants as C
+    c, net = OldChain(52690, age=16 * 3600), FakeNet(best=56834, n=1)
+    g = MiningGate([c], net, solo=False)
+    for _ in range(3):                                # stall after stall: never opens
+        g._last_progress -= MiningGate.STALL_SECS + 1
+        g._searched = True
+        ready, why = g.check()
+        assert not ready and "waiting for peers" in why
+    c.chain = [_Tip(time.time() - (MiningGate.OLD_TIP_BLOCKS - 1) * C.BLOCK_TIME)]    # recent tip: fallback as before
+    g._last_progress -= MiningGate.STALL_SECS + 1
+    assert g.check() == (True, "")
+
+
+def test_gate_falls_back_on_an_old_tip_when_the_peer_is_only_a_few_blocks_ahead():
+    c, net = OldChain(100, age=16 * 3600), FakeNet(best=100 + MiningGate.FALLBACK_GAP, n=1)
+    g = MiningGate([c], net, solo=False)
+    g._last_progress -= MiningGate.STALL_SECS + 1
+    g._searched = True
+    assert g.check() == (True, "")
+
+
 def test_peer_heights_come_from_handshake_inv_and_blocks():
     net = P2PNetwork("127.0.0.1", _free_port(), chain_ref=[FakeChain(0)], testnet=True)
 
