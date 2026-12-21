@@ -85,6 +85,7 @@ class UTXOSet:
         utxo.spent = True
         self._balances[utxo.owner] -= utxo.amount
         self._supply -= utxo.amount
+        del self._utxos[k]              # a spent output is never read again (see _deduct)
         return utxo
 
     def get_balance(self, address: str) -> int:
@@ -176,6 +177,11 @@ class UTXOSet:
                     live.append(k)
                     continue
                 u.spent = True
+                # Spent outputs are DELETED (they used to stay in the set for ever, marked spent: on testnet, block 59,634,
+                # they made 57 MB of a 99 MB chainstate, copied into every snapshot and every reorg anchor). Nothing reads
+                # them: balances, FIFO order, the state hash and the Rust node use unspent outputs only, change keys never
+                # depend on the set's size (every spend passes `ref`), and a reorg rebuilds from an anchor + replay.
+                del self._utxos[k]
                 self._balances[address] -= u.amount
                 self._supply -= u.amount
                 total_spent += u.amount
@@ -211,7 +217,7 @@ class UTXOSet:
 
     def to_dict(self) -> dict:
         return {
-            "utxos":    {k: v.to_dict() for k, v in self._utxos.items()},
+            "utxos":    {k: v.to_dict() for k, v in self._utxos.items() if not v.spent},
             "balances": dict(self._balances),
         }
 
@@ -219,11 +225,12 @@ class UTXOSet:
     def from_dict(cls, d: dict) -> "UTXOSet":
         us = cls()
         for k, v in d.get("utxos", {}).items():
+            if v.get("spent"):
+                continue                    # snapshots written before release63 still list them
             us._utxos[k] = UTXO.from_dict(v)
-            if not v["spent"]:
-                us._by_owner[v["owner"]].append(k)
-                if v.get("mint"):
-                    us._mints[v["owner"]].append(k)
+            us._by_owner[v["owner"]].append(k)
+            if v.get("mint"):
+                us._mints[v["owner"]].append(k)
         us._balances = defaultdict(int, {k: int(v) for k, v in d.get("balances", {}).items()})
         us._supply = sum(u.amount for u in us._utxos.values() if not u.spent)
         return us

@@ -23,6 +23,16 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Chainstate no longer grows with every output ever created.** Spent outputs were only marked spent and kept for
+  good: on testnet (block 59,634) they were 57 MB of a 99 MB chainstate, written into every snapshot and every reorg
+  anchor. They are now deleted when spent and skipped when an older snapshot is loaded. Nothing read them (balances,
+  FIFO order, the state hash and the Rust node use unspent outputs; change keys never depend on the set's size; a reorg
+  rebuilds from an anchor plus replay); the old and the new code reach the same state hash on the same blocks. The
+  explorer's "Claimed" amount of a claim older than release58 is no longer shown once its payout has been spent.
+- **Reorg anchors stay on disk.** A node with a database keeps only each anchor's height and hash in memory and reads
+  its state back when a reorganisation needs it (three 94 MB copies stayed in memory on the 1 GB testnet seed).
+  On a busy regtest chain of 1,500 blocks: snapshot 4.2 MB -> 1.3 MB, UTXO set 6.3 MB -> 1.9 MB, anchors 11.7 MB -> 0.
+  `test_state_size.py`.
 - **A node that is far behind no longer mines its own branch when its peer is slow** (testnet, 21 December, block
   52671). The seed ran out of memory (31 MB free, 1.2 GB swap) and sent nothing for minutes; a node that had been off
   overnight hit the mining gate's stall fallback and, at ASERT's eased difficulty, mined 5,900 blocks of its own -- past

@@ -2145,6 +2145,19 @@ class Blockchain:
                 store.save_anchors(self.__dict__.get("_anchors", []))
             except Exception as e:                      # an anchor is an optimisation: never fail a block over it
                 print(f"  WARNING: could not store the reorg anchors: {e}", flush=True)
+                return
+            # Once on disk an anchor keeps only (height, hash) in memory; its state is read back by _anchor_shadow when a
+            # reorg needs it. Three full state copies used to stay in memory for good (testnet, block 59,634: 3 x 94 MB of
+            # json on a 1 GB seed).
+            if hasattr(store, "load_anchor"):
+                self.__dict__["_anchors"] = [(h, hsh, None) for h, hsh, _d in self.__dict__.get("_anchors", [])]
+
+    def _anchor_state(self, h: int, hsh: str, data):
+        """An anchor's state json: from memory, or from the database when only its height and hash are kept."""
+        if data is not None:
+            return data
+        store = getattr(self, "store", None)
+        return store.load_anchor(h, hsh) if store is not None and hasattr(store, "load_anchor") else None
 
     def _load_anchors(self, store, data: Optional[dict] = None, snap_height: Optional[int] = None) -> None:
         """After a restart: the anchors stored on disk that still belong to our chain. With none (a database written before
@@ -2154,7 +2167,7 @@ class Blockchain:
         try:
             for h, hsh, txt in store.load_anchors():
                 if 0 < h < len(self.chain) and self.chain[h].hash == hsh:
-                    anchors.append((h, hsh, txt))
+                    anchors.append((h, hsh, None if hasattr(store, "load_anchor") else txt))   # state stays on disk
         except Exception:
             anchors = []
         if (not anchors and data is not None and snap_height is not None and 0 < snap_height < len(self.chain)
@@ -2253,6 +2266,9 @@ class Blockchain:
         from collections import deque
         for h, hsh, data in reversed(self.__dict__.get("_anchors", [])):
             if h < fork_at and h < len(self.chain) and self.chain[h].hash == hsh:
+                data = self._anchor_state(h, hsh, data)
+                if data is None:
+                    continue
                 shadow = self._from_snapshot(data, self.chain[:h + 1], self.testnet, index=False)
                 above = {tx.tx_hash() for blk in self.chain[h + 1:] for tx in blk.transactions}
                 shadow.confirmed_tx_hashes = {x for x in self.confirmed_tx_hashes if x not in above}

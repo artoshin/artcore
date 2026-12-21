@@ -284,7 +284,7 @@ class ChainStore:
                 if h not in want or want[h][0] != hsh:
                     self.conn.execute("DELETE FROM anchors WHERE height = ?", (h,))
             for h, (hsh, data) in want.items():
-                if have.get(h) != hsh:
+                if have.get(h) != hsh and data is not None:      # None: the anchor's state lives only on disk already
                     self.conn.execute("INSERT OR REPLACE INTO anchors (height, hash, data, mac) VALUES (?, ?, ?, ?)",
                                       (h, hsh, data, self._mac(h, hsh + "|" + data)))
 
@@ -296,6 +296,15 @@ class ChainStore:
             if hmac.compare_digest(self._mac(int(h), hsh + "|" + data), mac):
                 out.append((int(h), hsh, data))
         return out
+
+    @_locked
+    def load_anchor(self, height: int, block_hash: str):
+        """The state json of one stored anchor, or None (missing, another block, or a MAC that does not check out)."""
+        row = self.conn.execute("SELECT hash, data, mac FROM anchors WHERE height = ?", (int(height),)).fetchone()
+        if not row or row[0] != block_hash:
+            return None
+        hsh, data, mac = row
+        return data if hmac.compare_digest(self._mac(int(height), hsh + "|" + data), mac) else None
 
     @_locked
     def close(self):

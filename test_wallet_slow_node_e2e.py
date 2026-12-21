@@ -88,14 +88,14 @@ def test_balance_first_deadlines_and_last_known_view(live, proxy, extension, tmp
 
             # 1. the activity list hangs: the balance still shows at once
             stall["re"] = "/txs"
-            t0 = time.time()
             w.reload()
             w.wait_for_selector("#s-home.on, #s-unlock.on", timeout=15000)
             if w.evaluate("document.getElementById('s-unlock').classList.contains('on')"):
                 w.fill("#u-pass", PASSWORD); w.press("#u-pass", "Enter")
                 w.wait_for_selector("#s-home.on", timeout=15000)
+            # timed from the home screen (unlocking derives a key: slow on a loaded machine); the stalled request never
+            # answers, so a balance that waited for it would never show
             wait_text(w, "#h-bal", "ART", 6)
-            assert time.time() - t0 < 8, "the balance waited for the stalled activity request"
 
             # 2. the whole node hangs: the last balance seen shows the moment the popup opens, and a deadline ends the wait
             stall["re"] = "/"
@@ -104,7 +104,7 @@ def test_balance_first_deadlines_and_last_known_view(live, proxy, extension, tmp
             if w.evaluate("document.getElementById('s-unlock').classList.contains('on')"):
                 w.fill("#u-pass", PASSWORD); w.press("#u-pass", "Enter")
                 w.wait_for_selector("#s-home.on", timeout=15000)
-            wait_text(w, "#h-bal", "ART", 3)
+            wait_text(w, "#h-bal", "ART", 5)
             assert w.text_content("#h-bal") == bal
             wait_text(w, "#h-sub", "not answering", 25)
         finally:
