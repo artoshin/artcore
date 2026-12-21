@@ -170,7 +170,10 @@ function showTx(tx) {
   if (tx.recipient !== ZERO) warns.push(...addrNotes(tx.recipient, 'The recipient'));
   if (d && d.app_fee && d.app_fee.to) warns.push(...addrNotes(d.app_fee.to, 'The app fee address'));
   if (d && typeof d.to === 'string') warns.push(...addrNotes(d.to, 'The receiving address'));
-  if (tx.fee > 10 * calcMinFee(tx.memo) * BUSY) warns.push('The site set a fee more than 10 times what the network asks now.');
+  // the warning's threshold does not grow with the node's busy figure beyond 20x the minimum (a busy figure of 10 used to
+  // move it to 100x: review of release68)
+  { const min = calcMinFee(tx.memo);
+    if (tx.fee > Math.min(10 * min * BUSY, 20 * min)) warns.push('The site set a fee much higher than what the network asks now.'); }
   if (d && d.app_fee && d.app_fee.amount > tx.amount / 2)
     warns.push('More than half of what you pay is an app fee to the site, not the action itself.');
   if (tx.tx_type === 'validator_exit') warns.push('Exiting starts the unbonding of your validator stake.');

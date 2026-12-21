@@ -105,7 +105,7 @@ ATTEST_WINDOW         = 3
 # with fewer, the chain is plain proof of work (a lone or tiny validator set must not be able to steer the chain).
 # 4, not 3: with the 1/3 cap, three validators must ALL sign (2/3 is not "more than 2/3"), so one of them offline stops
 # every lock (testnet); with four, any three lock. 4, not 7: proof of work is cheapest to attack in the first months, and
-# the project's own validators protect the chain from the start (said openly: whitepaper section 10) until others join.
+# the project's own validators protect the chain from the start (said openly: whitepaper section 11.1) until others join.
 CHAINLOCK_MIN_VALIDATORS = 4
 # The depth lets proof of work settle an ordinary race (two miners finding a block at the same time) before anything is locked.
 CHAINLOCK_DEPTH          = 6

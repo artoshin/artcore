@@ -303,3 +303,31 @@ def test_operator_can_accept_a_deeper_heavier_chain_after_a_long_partition_but_n
     ok, msg = a.try_replace_chain(cand, force_deep=True)
     assert ok, msg
     assert a.last_block.hash == b.last_block.hash
+
+
+def test_the_mainnet_minimum_of_four_any_three_lock_and_three_validators_lock_nothing(monkeypatch):
+    """Mainnet (release68): CHAINLOCK_MIN_VALIDATORS = 4. With four, any three lock (one may be offline); with three in
+    the set there are no locks at all, as before with fewer than seven."""
+    import re as _re
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "artcoin", "core", "constants.py")).read()
+    assert _re.search(r"^CHAINLOCK_MIN_VALIDATORS = 4\b", src, _re.M)
+    monkeypatch.setattr(C, "CHAINLOCK_MIN_VALIDATORS", 4)
+    m = Wallet("m4")
+    for skip in range(4):                                   # each validator offline in turn: the other three lock
+        bc = Blockchain(testnet=True)
+        for _ in range(8):
+            _mine(bc, m.address)
+        ws = _validators(bc, n=4)
+        tip = _attested_block(bc, m.address, [w for i, w in enumerate(ws) if i != skip])
+        for _ in range(C.CHAINLOCK_DEPTH):
+            _mine(bc, m.address)
+        assert bc.locked_height == tip.index, skip
+    bc = Blockchain(testnet=True)
+    for _ in range(8):
+        _mine(bc, m.address)
+    ws = _validators(bc, n=3)
+    assert bc.lock_weights() == {} and not bc.chainlock_status()["enabled"]
+    tip = _attested_block(bc, m.address, ws)
+    for _ in range(C.CHAINLOCK_DEPTH):
+        _mine(bc, m.address)
+    assert bc.locked_height == 0

@@ -23,6 +23,10 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Review of release68.** `docs/32-release-signing.md` was listed but missing (the file was never written): added.
+  The wallet's "fee much higher than the network asks" warning no longer moves past 20x the minimum with the node's busy
+  figure (it could reach 100x); wallet 0.7.7. `test_chainlock.py` covers the mainnet minimum of four: each one offline in
+  turn, the other three lock; three validators lock nothing. constants.py now points at whitepaper section 11.1.
 - **Mainnet ChainLock minimum 7 -> 4 (consensus parameter, before genesis).** With the 1/3 cap, three validators must
   all sign, so one offline stops every lock; with four, any three lock. Proof of work is cheapest to attack in the first
   months: the project's own validators protect the young chain from the start, said openly in the whitepaper (11.1),
