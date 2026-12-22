@@ -6,7 +6,7 @@ protocol: the payment is an ordinary `transfer` whose memo carries the invoice r
 
 ```
 artcoin:ART1…?amount=4.5&label=Coffee%20Shop&message=Latte&invoice=INV-7K2QH9MA&exp=1797400000&net=testnet
-https://artcoinexplorer.vercel.app/pay?to=ART1…&amount=4.5&label=Coffee%20Shop&invoice=INV-7K2QH9MA&exp=1797400000
+https://testnet-explorer.artcoin.network/pay?to=ART1…&amount=4.5&label=Coffee%20Shop&invoice=INV-7K2QH9MA&exp=1797400000
 ```
 
 | Field | Meaning |

@@ -146,6 +146,8 @@ pub struct Net {
     pub known_peers: BTreeSet<String>,
     pub seeds: BTreeSet<String>,
     pub self_addrs: BTreeSet<String>,
+    /// Address we dialed -> the authenticated node that answered there (a seed's name and its IP address are one node).
+    pub addr_node: BTreeMap<String, String>,
     pub banned: BTreeMap<String, f64>,
     /// Peer authentication. ALWAYS true in a node. The conformance vectors (replayed against the Python oracle) turn it off so that they
     /// keep exercising the message handling with scripted peers that have no keys; the authentication itself is tested separately.
@@ -191,6 +193,7 @@ impl Net {
             known_peers: BTreeSet::new(),
             seeds: BTreeSet::new(),
             self_addrs: BTreeSet::new(),
+            addr_node: BTreeMap::new(),
             banned: BTreeMap::new(),
             require_auth: true,
             identity: None,
@@ -587,6 +590,19 @@ impl Net {
         Ok(())
     }
 
+    /// The addresses that need no dial now: those of our links, and the other addresses of the same nodes (Python
+    /// `_connected_listen_addrs`).
+    pub fn linked_addrs(&self) -> BTreeSet<String> {
+        let ids: BTreeSet<&str> = self
+            .peers
+            .iter()
+            .filter(|p| p.listed && p.connected && (p.authenticated || !self.require_auth))
+            .filter_map(|p| p.node_id.as_deref())
+            .collect();
+        let own = self.peers.iter().filter(|p| p.listed && p.connected).filter_map(|p| p.listen_addr.clone());
+        own.chain(self.addr_node.iter().filter(|(_, n)| ids.contains(n.as_str())).map(|(a, _)| a.clone())).collect()
+    }
+
     /// `_identify`: false = the connection was dropped (ourselves, or a second link to the same node).
     fn identify(&mut self, out: &mut Vec<Action>, i: usize, advertised: &Value) -> bool {
         let nid = self.peers[i].node_id.clone().filter(|s| !s.is_empty());
@@ -632,6 +648,13 @@ impl Net {
     /// False = `i` was the loser and has been dropped.
     fn dedupe(&mut self, out: &mut Vec<Action>, i: usize) -> bool {
         let Some(nid) = self.peers[i].node_id.clone().filter(|s| !s.is_empty()) else { return true };
+        if self.peers[i].outbound {
+            if let Some(a) = self.peers[i].listen_addr.clone() {
+                let (known, seeds) = (&self.known_peers, &self.seeds);
+                self.addr_node.retain(|k, _| known.contains(k) || seeds.contains(k)); // bounded by the address table
+                self.addr_node.insert(a, nid.clone());
+            }
+        }
         let twin = (0..self.peers.len()).find(|&j| {
             j != i && self.peers[j].listed && self.peers[j].connected && (self.peers[j].authenticated || !self.require_auth) && self.peers[j].node_id.as_deref() == Some(nid.as_str())
         });

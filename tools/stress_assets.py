@@ -783,7 +783,7 @@ def main(argv=None):
     p.add_argument("--out", default="~/artcoin_stress")
     p.add_argument("--phases", default=",".join(PHASES))
     p.add_argument("--redo", default="", help="comma-separated phases to run again")
-    p.add_argument("--compare", default="", help="second node URL checked in verify (e.g. http://149.28.21.138)")
+    p.add_argument("--compare", default="", help="second node URL checked in verify (e.g. https://seed1.artcoin.network)")
     p.add_argument("--count", type=int, default=2_500)
     p.add_argument("--amount", type=float, default=0.05, help="ART every wallet receives")
     p.add_argument("--transfers", type=int, default=1000)

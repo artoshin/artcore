@@ -9,7 +9,7 @@
 # Sections: net mining validators gates multisend names artnft tokens nft launch allowlist market amm
 #           vesting htlc msig rest consensus          (default: all of them; each waits for its activation height)
 # Needs:    wallets/miner1.json, miner2.json, miner3.json and a synced node on :5001.
-# Env:      ARTCOIN_NODE (http://localhost:5001)  SEED (http://149.28.21.138)  WALLETS (~/artcoin/wallets)
+# Env:      ARTCOIN_NODE (http://localhost:5001)  SEED (https://seed1.artcoin.network)  WALLETS (~/artcoin/wallets)
 # Cost:     moves ART between your three wallets, ~15 ART of name fees, small test pools. Testnet only.
 # Exit:     0 = no FAIL.
 
@@ -17,7 +17,7 @@ ART_DIR="${ART_DIR:-$HOME/artcoin}"
 PY="${PY:-$ART_DIR/venv/bin/python}"
 WALLETS="${WALLETS:-$ART_DIR/wallets}"
 export ARTCOIN_NODE="${ARTCOIN_NODE:-http://localhost:5001}"
-SEED="${SEED:-http://149.28.21.138}"
+SEED="${SEED:-https://seed1.artcoin.network}"
 WORK="${WORK:-/tmp/artcoin_e2e.$$}"
 TAG="$(date +%H%M%S)"
 

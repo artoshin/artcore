@@ -856,7 +856,7 @@ def main():
                                         "attest"])
     p.add_argument("--wallet", help="Wallet JSON file")
     p.add_argument("--extra-node", action="append", default=[], dest="extra_node",
-                   help="attest: another node to ask for InstantLock votes (repeatable), e.g. --extra-node http://149.28.21.138")
+                   help="attest: another node to ask for InstantLock votes (repeatable), e.g. --extra-node https://seed1.artcoin.network")
     p.add_argument("--node",   default="http://localhost:5000",
                    help="node URL; several separated by commas give failover: http://localhost:5001,http://other:5001")
     p.add_argument("--validator", help="Validator address (for stake/unstake)")

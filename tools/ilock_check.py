@@ -2,7 +2,7 @@
 """InstantLock checks against a live node: how fast payments lock, and that a locked payment cannot be double-spent.
 
     python tools/ilock_check.py --wallet wallets/miner1.json --node http://localhost:5001 \
-        --compare http://149.28.21.138 --tests doublespend,latency --count 20
+        --compare https://seed1.artcoin.network --tests doublespend,latency --count 20
 
 The payments are sent from a probe wallet (wallets/ilock_probe.json, created and funded from --wallet when needed), so
 they never compete for nonces with the funder (which may be running a stress test at the same time).

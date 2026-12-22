@@ -6,7 +6,7 @@ MV3 pages may not run inline <script> or inline on*="" handlers, so this:
   4. points the default node at the public testnet node and drops the page's own CSP meta (the manifest sets one)."""
 import re, os, sys, json, shutil
 SRC, OUT = sys.argv[1], sys.argv[2]
-NODE = "https://artcoinexplorer.vercel.app"
+NODE = "https://testnet-explorer.artcoin.network"
 s = open(SRC, encoding="utf-8").read()
 
 s = re.sub(r'<meta http-equiv="Content-Security-Policy"[^>]*>\s*', "", s, count=1)

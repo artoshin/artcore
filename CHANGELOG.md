@@ -23,6 +23,14 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Domain names instead of an IP address.** The testnet node is `https://seed1.artcoin.network` (REST) and
+  `seed1.artcoin.network:5001` (`--peer`), the testnet explorer `https://testnet-explorer.artcoin.network`. The wallet
+  (0.7.10), the SDK, the tools, the explorer and the website use them; the old addresses keep working. The wallet links
+  to the explorer of the selected network (mainnet: `explorer.artcoin.network`, which opens with mainnet).
+- **A seed known by name and by IP address is one node.** A node linked to a seed by its name also learned the seed's IP
+  address from its peers, dialed it, dropped one of the two links as a duplicate, and started again without a pause. It
+  now remembers which node answered at an address and does not dial another address of a node it is linked to (Python
+  and Rust). Update before using a name with `--peer`.
 - **Important notice, security policy, privacy policy.** `DISCLAIMER.md` (no promise of value, no token sale, unaudited
   software, self-custody, early validators run by contributors, sanctions and the law where you are, services run by
   contributors, limitation of liability) and `SECURITY.md` (report privately through GitHub's private vulnerability

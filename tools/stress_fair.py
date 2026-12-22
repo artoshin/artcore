@@ -4,7 +4,7 @@
 Run it on the node machine, with the node's python, once the chain has reached FAIR_MINT_ACTIVATION_HEIGHT (testnet 20,000):
 
     cd ~/artcoin && venv/bin/python tools/stress_fair.py --wallet ~/artcoin/wallets/miner1.json --plan
-    cd ~/artcoin && venv/bin/python tools/stress_fair.py --wallet ~/artcoin/wallets/miner1.json --compare http://149.28.21.138
+    cd ~/artcoin && venv/bin/python tools/stress_fair.py --wallet ~/artcoin/wallets/miner1.json --compare https://seed1.artcoin.network
 
 Phases (default: all, in this order; a finished phase is not run again, --redo PHASE runs it again):
   preflight  node, chain, activation height, funder balance, the ART budget (asks before spending unless --yes)
@@ -765,7 +765,7 @@ class FairStress:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--node", default=os.environ.get("ARTCOIN_NODE", "http://localhost:5001"))
-    p.add_argument("--compare", default="", help="a second node checked in verify (e.g. http://149.28.21.138)")
+    p.add_argument("--compare", default="", help="a second node checked in verify (e.g. https://seed1.artcoin.network)")
     p.add_argument("--wallet", default=os.environ.get("ARTCOIN_WALLET", ""), help="funder wallet file")
     p.add_argument("--out", default="~/artcoin_fairstress")
     p.add_argument("--phases", default=",".join(PHASES))

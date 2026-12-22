@@ -17,7 +17,8 @@ from ..core.constants import DEFAULT_PORT, TESTNET_PORT
 
 MIN_SEEDS = 2          # a single seed is a single point of failure; 3 on different providers is the target
 
-# FILL IN BEFORE THE MAINNET RELEASE with the real host names of the 2-3 always-on seeds (e.g. "seed1.artcoin.network:5000").
+# FILL IN BEFORE THE MAINNET RELEASE with the real host names of the 2-3 always-on seeds (each name needs its own A record;
+# seed1.artcoin.network is the TESTNET seed: do not reuse it).
 MAINNET_SEEDS: List[str] = []
 TESTNET_SEEDS: List[str] = []
 

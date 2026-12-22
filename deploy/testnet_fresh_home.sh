@@ -11,7 +11,7 @@
 set -euo pipefail
 ZIP="${1:?usage: CONFIRM=WIPE bash testnet_fresh_home.sh <artcore zip>}"
 A="$HOME/artcoin"
-SEED="${SEED:-149.28.21.138:5001}"
+SEED="${SEED:-seed1.artcoin.network:5001}"
 [ "${CONFIRM:-}" = WIPE ] || { echo "this DELETES ~/artcoin except the wallets. Run: CONFIRM=WIPE bash $0 $*" >&2; exit 1; }
 [ -f "$ZIP" ] || { echo "zip not found: $ZIP" >&2; exit 1; }
 unzip -l "$ZIP" | grep '/cli.py$' >/dev/null || { echo "$ZIP is not an ArtCoin source zip" >&2; exit 1; }

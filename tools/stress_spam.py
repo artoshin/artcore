@@ -7,7 +7,7 @@ the wallet quotes still get in, and how many blocks does the mempool take to dra
 
     cd ~/artcoin && venv/bin/python tools/stress_spam.py --wallet wallets/miner1.json --plan
     cd ~/artcoin && venv/bin/python tools/stress_spam.py --wallet wallets/miner1.json --count 300 --minutes 10 \\
-        --compare http://149.28.21.138 --spam-nodes http://localhost:5001,http://149.28.21.138
+        --compare https://seed1.artcoin.network --spam-nodes http://localhost:5001,https://seed1.artcoin.network
 
 Phases (default all; a finished phase is not run again, --redo PHASE runs it again):
   preflight  node, chain, funder balance and the ART budget (asks before spending unless --yes)

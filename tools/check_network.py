@@ -6,7 +6,7 @@ all nodes share, counts who mined the recent blocks and notices reorganisations.
 Standard library only.
 
     python3 tools/check_network.py
-    python3 tools/check_network.py --nodes http://localhost:5001,http://localhost:5002,http://149.28.21.138 --every 30
+    python3 tools/check_network.py --nodes http://localhost:5001,http://localhost:5002,https://seed1.artcoin.network --every 30
 """
 import argparse
 import collections
@@ -15,7 +15,7 @@ import sys
 import time
 import urllib.request
 
-DEFAULT_NODES = "http://localhost:5001,http://localhost:5002,http://localhost:5003,http://149.28.21.138"
+DEFAULT_NODES = "http://localhost:5001,http://localhost:5002,http://localhost:5003,https://seed1.artcoin.network"
 
 
 def get(url, timeout=8):

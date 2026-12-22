@@ -35,7 +35,7 @@ earlier run with `--wallets-from <out>/wallets.json` instead of creating new one
 ## 3. Run it
 
 ```bash
-venv/bin/python tools/stress_fair.py --wallet wallets/miner1.json --compare http://149.28.21.138
+venv/bin/python tools/stress_fair.py --wallet wallets/miner1.json --compare https://seed1.artcoin.network
 ```
 
 The funder wallet can be encrypted: the passphrase comes from `ARTCOIN_PASSPHRASE` or is asked for. The run asks
@@ -124,7 +124,7 @@ Many addresses flood the mempool with transfers while the funder keeps making an
 
     venv/bin/python tools/stress_spam.py --wallet wallets/miner1.json --plan
     venv/bin/python tools/stress_spam.py --wallet wallets/miner1.json --count 300 --minutes 10 \
-        --spam-nodes http://localhost:5001,http://149.28.21.138 --yes
+        --spam-nodes http://localhost:5001,https://seed1.artcoin.network --yes
 
 `--attacker pay` (default) pays what the node asks, up to `--max-mult`; `--attacker cheap` always pays the minimum (it
 is refused from 60 % full). The report (`report.md`) checks that the node answered every 2-second probe within 10 s,

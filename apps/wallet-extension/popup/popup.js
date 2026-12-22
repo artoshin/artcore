@@ -1,7 +1,8 @@
 /* ArtCoin Wallet popup. Keys, addresses, signing and the encrypted store come from core.js, which is cut out of the
    web wallet unchanged, so both share one storage format and wallets made in either appear in the other. */
 'use strict';
-const EXPLORER = 'https://artcoinexplorer.vercel.app';
+const EXPLORERS = { mainnet: 'https://explorer.artcoin.network', testnet: 'https://testnet-explorer.artcoin.network' };   // each one also answers as a node (HTTPS)
+const explorer = () => EXPLORERS[currentNetwork()] || EXPLORERS.testnet;
 const lockMs = () => (Number(localStorage.getItem('aw_lock_min')) || 15) * 60 * 1000;   // auto-lock after N minutes without use
 const hasChrome = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.session;
 const IS_WEB = !hasChrome && /^https?:/.test(location.protocol);
@@ -1046,7 +1047,7 @@ async function revealSecret() {
 }
 
 /* ---------- network: mainnet / testnet, each with its own node ---------- */
-const NET_NODES = { mainnet: 'https://artcoinexplorer.vercel.app', testnet: 'https://artcoinexplorer.vercel.app' };   // defaults
+const NET_NODES = EXPLORERS;   // defaults
 function nodeFor(n) { return localStorage.getItem('aw_node_' + n) || NET_NODES[n]; }
 async function switchNetwork(n) {
   const cur = currentNetwork();
@@ -1133,13 +1134,13 @@ $('ad-import').onclick = () => { closeSheets(); show('import'); };
 $('u-cancel').onclick = () => { if (S) { hist.length = 0; show('home', false); } };
 $('nft-more').onclick = () => loadNfts(false);
 $('tx-copy').onclick = () => txPick && copyText(txPick.tx_hash, 'Hash copied');
-$('tx-exp').onclick = () => txPick && openUrl(EXPLORER + '/tx/' + txPick.tx_hash);
-$('d-exp').onclick = () => trackHash && openUrl(EXPLORER + '/tx/' + trackHash);
+$('tx-exp').onclick = () => txPick && openUrl(explorer() + '/tx/' + txPick.tx_hash);
+$('d-exp').onclick = () => trackHash && openUrl(explorer() + '/tx/' + trackHash);
 $('d-again').onclick = sendAgain;
 $('x-to').addEventListener('input', () => $('x-recent').classList.toggle('hidden', !!$('x-to').value.trim()));
 $('h-addr').onclick = copyAddr; $('q-copy').onclick = copyAddr;
 function openUrl(u) { if (hasChrome) chrome.tabs.create({ url: u }); else window.open(u, '_blank', 'noopener'); }
-$('h-exp').onclick = () => openUrl(EXPLORER + '/address/' + (S ? S.address : ''));
+$('h-exp').onclick = () => openUrl(explorer() + '/address/' + (S ? S.address : ''));
 $('c-go').onclick = doCreate; $('i-go').onclick = doImport; $('u-go').onclick = doUnlock;
 $('u-switch').onclick = () => show('accounts');
 $('seedOk').onchange = () => { $('seedDone').disabled = !$('seedOk').checked; };
@@ -1152,7 +1153,7 @@ $('pv-go').onclick = revealSecret; $('pv-copy').onclick = () => { if (pvSecret) 
 $('h-unit').onclick = () => { localStorage.setItem('aw_unit', localStorage.getItem('aw_unit') === 'usd' ? 'art' : 'usd'); renderAssets(); };
 $('rq-go').onclick = createRequest;
 $('iv-uri').onclick = () => ivReq && copyText(ArtPay.build(ivReq), 'artcoin: URI copied');
-$('iv-link').onclick = () => ivReq && copyText(ArtPay.link(EXPLORER, ivReq), 'Payment link copied');
+$('iv-link').onclick = () => ivReq && copyText(ArtPay.link(explorer(), ivReq), 'Payment link copied');
 watchTo('x-to', 'x-toh'); watchTo('tk-to', 'tk-toh'); watchTo('n-to', 'n-toh');
 $('k-claim').onclick = doClaim; $('sa-go').onclick = doStake; $('tk-go').onclick = sendToken;
 $('sa-max').onclick = () => { $('sa-amt').value = artoshiToArtStr(maxStake()); };

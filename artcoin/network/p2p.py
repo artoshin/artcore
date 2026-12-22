@@ -354,14 +354,13 @@ class P2PNetwork:
 
     # DNS seed nodes: ONLY domains the project controls. A name in this list that someone else can register points every
     # new node at the hosts of their choice (an eclipse of fresh nodes): seed.artcoin.org was listed and is not ours.
-    DNS_SEEDS = [
-        "seed1.artcoin.network",
-        "seed2.artcoin.network",
-    ]
+    # Mainnet: filled in when its servers exist. The zone has a wildcard record that leads to the website's host, so a
+    # name without its own A record would resolve to a machine that is not a node.
+    DNS_SEEDS: list = []
 
     # Testnet seed nodes
     TESTNET_SEEDS = [
-        "testnet-seed.artcoin.network",
+        "seed1.artcoin.network",
     ]
 
     # peer misbehavior scoring (same principle as Bitcoin Core's
@@ -392,6 +391,7 @@ class P2PNetwork:
         self.node_id   = self.identity.node_id
         self.peers_file: Optional[str] = None
         self._self_addrs: set = set()
+        self._addr_node: dict = {}       # address we dialed -> the authenticated node that answered there
         self._fails: Dict[str, tuple] = {}   # addr -> (failures, next_try_time)
         self._maintain_thread = None
         self._stop_maintain = threading.Event()
@@ -969,6 +969,11 @@ class P2PNetwork:
         nid = peer.node_id
         if not nid:
             return True
+        if peer.outbound and peer.listen_addr:
+            with self._lock:
+                for a in [a for a in self._addr_node if a not in self.known_peers and a not in self.seeds]:
+                    del self._addr_node[a]                    # (bounded by the address table)
+                self._addr_node[peer.listen_addr] = nid
         with self._lock:
             twin = next((o for o in self.peers.values()
                          if o is not peer and o.connected and (o.authenticated or not self.REQUIRE_AUTH) and o.node_id == nid), None)
@@ -1138,8 +1143,13 @@ class P2PNetwork:
         self._maintain_thread.start()
 
     def _connected_listen_addrs(self) -> set:
+        """The addresses that need no dial now: those of our links, and the other addresses of the same nodes. A seed
+        is dialed by name while the network gossips its IP address; without the second part the node dialed that IP
+        again every few seconds, only to drop one of the two links to the same node each time."""
         with self._lock:
-            return {p.listen_addr for p in self.peers.values() if p.connected and p.listen_addr}
+            live = [p for p in self.peers.values() if p.connected]
+            ids = {p.node_id for p in live if p.node_id and (p.authenticated or not self.REQUIRE_AUTH)}
+            return {p.listen_addr for p in live if p.listen_addr} | {a for a, n in self._addr_node.items() if n in ids}
 
     MAX_DIAL_FAILS = 6          # consecutive failed dials before a gossiped (non-seed) address is dropped
 

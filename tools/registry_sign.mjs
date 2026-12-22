@@ -2,7 +2,7 @@
 // Makes a verified-registry entry for a token or NFT collection you created. Run it on your own computer:
 //
 //   node tools/registry_sign.mjs --kind token --id <token id> --website https://example.org \
-//        [--description "One line about it"] [--node https://artcoinexplorer.vercel.app]
+//        [--description "One line about it"] [--node https://testnet-explorer.artcoin.network]
 //
 // It asks for the creator wallet's recovery phrase or private key (typed, not shown, never saved or sent anywhere),
 // signs a fixed message, and prints the entry to add to registry/<network>.json in a pull request, plus the file to
@@ -19,7 +19,7 @@ if (!KINDS[kind]) die('--kind must be token or collection');
 if (!/^[0-9a-f]{1,64}$/.test(args.id || '')) die('--id must be the token or collection id (hex)');
 const website = websiteOrigin(args.website || '');
 if (!website) die('--website must be an https address with no path, such as https://example.org');
-const node = (args.node || 'https://artcoinexplorer.vercel.app').replace(/\/+$/, '');
+const node = (args.node || 'https://testnet-explorer.artcoin.network').replace(/\/+$/, '');
 
 function askHidden(q) {
   return new Promise((resolve) => {

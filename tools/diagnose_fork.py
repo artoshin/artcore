@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Why does this node not switch to a peer's heavier branch? Replays it offline and prints the reason.
 
-    cd ~/artcoin && venv/bin/python tools/diagnose_fork.py --db run/node1/testnet_data/chain.db --peer http://149.28.21.138
+    cd ~/artcoin && venv/bin/python tools/diagnose_fork.py --db run/node1/testnet_data/chain.db --peer https://seed1.artcoin.network
 
 Read-only: the chain database is copied first (SQLite backup API, safe while the node runs) and every test runs on the
 copy. Steps:

@@ -194,7 +194,7 @@ impl Node {
                 let to_dial: Vec<String> = {
                     let mut c = me.core.lock().unwrap();
                     let out_n = c.net.listed().filter(|p| p.outbound).count();
-                    let linked: BTreeSet<String> = c.net.listed().filter_map(|p| p.listen_addr.clone()).collect();
+                    let linked: BTreeSet<String> = c.net.linked_addrs();
                     let mut cands: Vec<String> = c.net.seeds.iter().chain(c.net.known_peers.iter()).cloned().collect::<BTreeSet<_>>().into_iter().collect();
                     cands.retain(|a| !linked.contains(a) && !c.net.self_addrs.contains(a) && backoff.get(a).map_or(true, |(next, _)| t >= *next));
                     cands.retain(|a| a.rsplit_once(':').map_or(false, |(ip, _)| !c.net.is_banned(ip, t)));

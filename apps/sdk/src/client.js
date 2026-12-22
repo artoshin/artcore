@@ -5,7 +5,7 @@ import { actions } from './actions.js';
 
 /** Genesis hash[:12] + "main"/"test". A client refuses to sign for any other chain unless told otherwise. */
 export const CHAINS = { mainnet: 'e0f2397cb08cmain', testnet: 'f685ca41cb85test' };
-export const NODES = { mainnet: 'https://artcoinexplorer.vercel.app', testnet: 'http://149.28.21.138' };
+export const NODES = { mainnet: 'https://explorer.artcoin.network', testnet: 'https://seed1.artcoin.network' };
 /** Unconfirmed transactions the node queues per address. */
 export const MEMPOOL_PER_ADDRESS = 25;
 

@@ -1,7 +1,7 @@
 /* ArtCoin payment requests: the artcoin: URI (like Bitcoin's BIP21) and the https://…/pay link that carries the same fields.
 
      artcoin:ART1…?amount=100&label=Coffee%20Shop&message=Latte&invoice=INV-1042&exp=1797400000
-     https://artcoinexplorer.vercel.app/pay?to=ART1…&amount=100&invoice=INV-1042&exp=1797400000
+     https://testnet-explorer.artcoin.network/pay?to=ART1…&amount=100&invoice=INV-1042&exp=1797400000
 
    to       the receiving address. Always an address: an ArtName can change owner, so it is never what is paid.
    name     optional ArtName of the receiver, shown next to the address. A wallet checks it still resolves to `to`.
