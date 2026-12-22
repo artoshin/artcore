@@ -184,6 +184,7 @@ def test_phrases_from_old_miner_versions_still_restore_with_legacy_flag():
     old_pub = SigningKey.from_string(old_seed, curve=SECP256k1).get_verifying_key().to_string().hex()
     old_pub += sa.rescue_commitment(bytes(mn.to_entropy(phrase))).hex()          # the spend key: + the phrase's rescue commitment
     assert sa.restore_wallet(phrase, legacy=True)["address"] == sa.pub_to_address(old_pub)
+    assert Wallet.from_seed_phrase("x", phrase, scheme="v2").address == sa.restore_wallet(phrase, scheme="v2")["address"]
     assert sa.restore_wallet(phrase)["address"] != sa.pub_to_address(old_pub)    # the new default is the project's scheme
 
 

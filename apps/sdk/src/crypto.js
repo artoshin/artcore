@@ -2,6 +2,9 @@
 // artcoin/core/rescue.py, artcoin/wallet/wallet.py) and the wallets.
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
+import { sha512 } from '@noble/hashes/sha512';
+import { hmac } from '@noble/hashes/hmac';
+import { pbkdf2 } from '@noble/hashes/pbkdf2';
 import { bytesToHex, hexToBytes, utf8ToBytes, concatBytes, randomBytes } from '@noble/hashes/utils';
 import { WORDS } from './wordlist.js';
 
@@ -94,7 +97,7 @@ export function verifyNodeSignature(publicKeyHex, text, signatureHex) {
   }
 }
 
-// ---- BIP39 seed phrases (same scheme as artcoin/wallet/wallet.py) ----
+// ---- BIP39 seed phrases ----
 /** Seed entropy is 16 bytes (12 words) or 32 bytes (24 words), as in artcoin/core/rescue.py: anything else (an empty
  * string, a typo) would give a key anyone can work out. */
 function needEntropy(v) {
@@ -136,7 +139,39 @@ export function generateMnemonic(words = 12) {
   return entropyToMnemonic(bytesToHex(randomBytes(words === 12 ? 16 : 32)));
 }
 
-/** Account 0: sha256(entropy || "ARTCOIN-V2-SEED"). Account i >= 1: sha256(entropy || "ARTCOIN-V2-ACCT" || u32be(i)). */
+// ---- keys from a phrase: BIP39 -> BIP32 -> BIP44 (same rules as artcoin/wallet/hd.py, docs/33-seed-derivation.md) ----
+export const COIN_TYPE = 4280916;                   // 0x415254, "ART" in ASCII
+const HARDENED = 0x80000000, RESCUE_PURPOSE = 8554, N = secp256k1.CURVE.n;
+
+function hdStep(i, parent) {
+  const il = BigInt('0x' + bytesToHex(i.slice(0, 32))), k = (il + parent) % N;
+  if (il >= N || k === 0n) throw new Error('This seed phrase gives an invalid key at this path: use another one');
+  return [hexToBytes(k.toString(16).padStart(64, '0')), i.slice(32)];
+}
+
+/** The BIP32 private key (hex) at `path`, an array of child numbers (add 0x80000000 for hardened ones). */
+export function deriveKey(seed, path) {
+  let [key, chain] = hdStep(hmac(sha512, utf8ToBytes('Bitcoin seed'), seed), 0n);
+  for (const n of path) {
+    const head = n >= HARDENED ? concatBytes(Uint8Array.of(0), key) : secp256k1.getPublicKey(key, true);
+    [key, chain] = hdStep(hmac(sha512, chain, concatBytes(head, hexToBytes(u32Hex(n)))), BigInt('0x' + bytesToHex(key)));
+  }
+  return bytesToHex(key);
+}
+
+/** { privateKey, rescue } of an account: m/44'/4280916'/account'/0/0 and m/8554'/4280916'/account'. */
+export function keysFromMnemonic(phrase, account = 0) {
+  if (!Number.isInteger(account) || account < 0 || account >= HARDENED) throw new Error('account must be 0..2^31-1');
+  mnemonicToEntropy(phrase);                         // refuses a mistyped phrase
+  const words = String(phrase).trim().toLowerCase().split(/\s+/).join(' ');
+  const seed = pbkdf2(sha512, utf8ToBytes(words), utf8ToBytes('mnemonic'), { c: 2048, dkLen: 64 });
+  return {
+    privateKey: deriveKey(seed, [44 + HARDENED, COIN_TYPE + HARDENED, account + HARDENED, 0, 0]),
+    rescue: rescueCommitment(deriveKey(seed, [RESCUE_PURPOSE + HARDENED, COIN_TYPE + HARDENED, account + HARDENED]), account),
+  };
+}
+
+/** The derivation of phrases made before BIP44 ("v2"). Account 0: sha256(entropy || "ARTCOIN-V2-SEED"). Account i >= 1: sha256(entropy || "ARTCOIN-V2-ACCT" || u32be(i)). */
 export function privateKeyFromEntropy(entropyHex, account = 0) {
   entropyHex = needEntropy(entropyHex);
   if (!Number.isInteger(account) || account < 0 || account > 0xffffffff) throw new Error('account must be 0..2^32-1');

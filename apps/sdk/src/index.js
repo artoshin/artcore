@@ -2,7 +2,7 @@
 export {
   sha256Hex, sha256Utf8, bytesToHex, hexToBytes, NO_RESCUE, rescueCommitment, deriveAddress, isValidAddress,
   publicKeyFromPrivate, signText, verifyText, verifyNodeSignature, entropyToMnemonic, mnemonicToEntropy, generateMnemonic,
-  privateKeyFromEntropy,
+  privateKeyFromEntropy, keysFromMnemonic, deriveKey, COIN_TYPE,
 } from './crypto.js';
 export { ARTOSHI, toArtoshi, fromArtoshi } from './units.js';
 export {

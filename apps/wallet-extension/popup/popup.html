@@ -50,6 +50,8 @@
     <div class="body">
       <label>Recovery phrase or private key</label>
       <textarea id="i-secret" rows="3" placeholder="12 or 24 words, or the 128-character private key" autocomplete="off" spellcheck="false"></textarea>
+      <label for="i-scheme">Phrase made by</label>
+      <select id="i-scheme"><option value="auto">Find out automatically</option><option value="bip44">This version (BIP44)</option><option value="v2">Wallet 0.7 or earlier</option></select>
       <label>Wallet name</label><input id="i-name" placeholder="Account 1" maxlength="40">
       <label id="i-p1l">New password</label><input id="i-p1" type="password" placeholder="At least 8 characters" autocomplete="new-password">
       <div id="i-p2w"><label>Confirm password</label><input id="i-p2" type="password" autocomplete="new-password"></div>
@@ -303,6 +305,7 @@
       <div class="err" id="pv-err"></div>
       <div id="pv-out" class="hidden">
         <ol class="words" id="pv-words"></ol>
+        <p class="muted small hidden" id="pv-old">This phrase was made by wallet 0.7 or earlier. If you ever restore it, choose "Wallet 0.7 or earlier" when the wallet asks who made it.</p>
         <div class="keybox mono" id="pv-key"></div>
         <div class="lbl-row" style="margin-top:8px"><span class="muted small" id="pv-timer"></span><button class="link small" id="pv-copy">Copy</button></div>
       </div>

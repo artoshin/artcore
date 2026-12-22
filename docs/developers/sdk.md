@@ -98,7 +98,8 @@ be submitted as a transaction. Use a fresh nonce per login so a signature cannot
 ## Keys
 
 * `Wallet.fromMnemonic(phrase, account = 0)`: account 0 is the wallet's main address; 1, 2, … are the further accounts
-  of the same phrase (`cli.py rotate`).
+  of the same phrase (`cli.py rotate`). Keys follow BIP39 / BIP32 / BIP44 ([seed derivation](../33-seed-derivation.md)); a
+  phrase made by wallet 0.7 or earlier needs `Wallet.fromMnemonic(phrase, 0, { scheme: 'v2' })`.
 * `Wallet.fromPrivateKey(hex)`: 128 hex characters (the wallets' "Show private key" export: key + rescue commitment)
   restores the same address; a bare 64-hex key has no rescue commitment and so a different address.
 * `wallet.privateKey` is not enumerable and is left out of `JSON.stringify(wallet)`. Keep seeds in environment

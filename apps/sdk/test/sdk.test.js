@@ -17,17 +17,29 @@ const PY = {
   m24: 'ART1ecd9d692693d3a9d36f119d948c0444be029cbfa58b9c987be8c1834c76dc156f69f9ea1',
   raw11: 'ART1f9454ba7655b8adefe1d5ef325664b1a0c48ebdb8fbcfa2c6288bcf4c0c2ba0c0993a6a2',
 };
-const w = Wallet.fromMnemonic(M12);
-const other = Wallet.fromMnemonic(M12, 1);
+const w = Wallet.fromMnemonic(M12, 0, { scheme: 'v2' });          // the earlier derivation: its vectors stay valid
+const other = Wallet.fromMnemonic(M12, 1, { scheme: 'v2' });
 
 test('addresses match the Python wallet', () => {
   assert.equal(w.address, PY.acct0);
   assert.equal(w.privateKey, PY.priv0);
   assert.equal(w.spendKey.slice(128), PY.rescue0);
   assert.equal(other.address, PY.acct1);
-  assert.equal(Wallet.fromMnemonic(Array(23).fill('zoo').concat('vote').join(' ')).address, PY.m24);
+  assert.equal(Wallet.fromMnemonic(Array(23).fill('zoo').concat('vote').join(' '), 0, { scheme: 'v2' }).address, PY.m24);
   assert.equal(Wallet.fromPrivateKey('11'.repeat(32)).address, PY.raw11);
   assert.equal(Wallet.fromPrivateKey(PY.priv0 + PY.rescue0).address, PY.acct0);    // the wallets' 128-hex export
+});
+
+test('phrases follow BIP39/BIP32/BIP44 (vectors from an independent library)', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('../../../docs/seed_derivation_vectors.json', import.meta.url)));
+  for (const c of cases) {
+    const x = Wallet.fromMnemonic(c.phrase, c.account);
+    assert.equal(x.privateKey, c.spend);
+    assert.equal(x.address, c.address);
+  }
+  assert.equal(Wallet.fromMnemonic('  ' + M12.toUpperCase().replace(/ /g, '  ')).address, cases[0].address);
+  assert.throws(() => Wallet.fromMnemonic(M12, 0x80000000), /account/);
+  assert.throws(() => Wallet.fromMnemonic(M12, 0, { scheme: 'x' }), /scheme/);
 });
 
 test('the private key is not enumerable or serialized', () => {

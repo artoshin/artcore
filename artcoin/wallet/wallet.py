@@ -8,13 +8,14 @@ from ..core.constants import MIN_TX_FEE, FEE_PER_BYTE
 from ..core.units import art_to_artoshi, artoshi_to_str
 from ..core.security import derive_address
 from ..core import rescue as _rescue
+from . import hd as _hd
 
 
-def _rescue_for(privkey, given_entropy, entropy, account, given_rescue) -> bytes:
+def _rescue_for(privkey, given_entropy, rescue_secret, account, given_rescue) -> bytes:
     """The rescue commitment of a new Wallet object (see Wallet._set_rescue)."""
     if privkey is not None and given_entropy is None:
         return given_rescue if given_rescue is not None else _rescue.NO_RESCUE
-    return _rescue.commitment(entropy, account)
+    return _rescue.commitment(rescue_secret, account)
 
 
 class Wallet:
@@ -31,17 +32,24 @@ class Wallet:
 
     def __init__(self, label: str = "", _entropy: Optional[bytes] = None,
                  _privkey: Optional[bytes] = None, words: int = 12, account: int = 0,
-                 _rescue: Optional[bytes] = None):
+                 _rescue: Optional[bytes] = None, scheme: Optional[str] = None):
+        """A new wallet derives its keys the standard way (BIP39 / BIP32 / BIP44, wallet/hd.py). `scheme` chooses it
+        explicitly; entropy passed without one keeps the earlier derivation ("v2"), which the golden vectors use."""
         self.label = label
+        if scheme is None:
+            scheme = _hd.SCHEME_V2 if _entropy is not None else _hd.SCHEME_BIP44
+        if scheme not in _hd.SCHEMES:
+            raise ValueError("unknown key derivation: " + str(scheme))
+        self.scheme = scheme
         self._generate(_entropy=_entropy, _privkey=_privkey, words=words, account=account, _rescue=_rescue)
 
     def _generate(self, _entropy: Optional[bytes] = None,
                   _privkey: Optional[bytes] = None, words: int = 12, account: int = 0,
                   _rescue: Optional[bytes] = None):
         """
-        the private key is now deterministically derived from a
-        16-byte entropy value (HKDF-style expansion via SHA-256) instead of
-        being generated independently of the seed phrase. Previously the
+        the private key is deterministically derived from the seed phrase
+        (self.scheme: "bip44", or "v2" for wallets made earlier) instead of
+        being generated independently of it. Before that, the
         12-word mnemonic only ever encoded the *first half* of a randomly
         generated 32-byte private key -- the other 16 bytes were never
         recoverable from the seed phrase at all, so `from_seed_phrase()`
@@ -59,9 +67,13 @@ class Wallet:
                 raise ValueError("an account index needs a seed phrase, not a bare private key")
             entropy   = _entropy or hashlib.sha256(_privkey).digest()[:16]
             priv_bytes = _privkey
+            rescue_secret = entropy
         else:
             entropy    = _entropy or os.urandom(self.WORDS_TO_BYTES[words])
-            if account == 0:
+            rescue_secret = entropy
+            if self.scheme == _hd.SCHEME_BIP44:
+                priv_bytes, rescue_secret = _hd.phrase_keys(self._generate_mnemonic(entropy), account)
+            elif account == 0:
                 priv_bytes = hashlib.sha256(entropy + b"ARTCOIN-V2-SEED").digest()
             else:
                 # account i >= 1 of the same seed: a separate key (and so a separate, never-yet-revealed address) that
@@ -71,9 +83,9 @@ class Wallet:
         self._load_keys(priv_bytes)
 
         self._entropy    = entropy
-        # the rescue commitment (core/rescue.py): derived from the seed's entropy, so a wallet restored from a bare private key
+        # the rescue commitment (core/rescue.py): derived from the seed phrase, so a wallet restored from a bare private key
         # cannot compute it -- it is then given by the caller (taken from the wallet file) or NO_RESCUE
-        self._set_rescue(_rescue_for(_privkey, _entropy, entropy, account, _rescue))
+        self._set_rescue(_rescue_for(_privkey, _entropy, rescue_secret, account, _rescue))
         self.address     = self._derive_address(self.public_key_hex)
         # audit #13: a wallet restored from a bare private key has no seed phrase -- showing one that derives ANOTHER
         # address would mislead the owner into backing up the wrong thing
@@ -141,15 +153,16 @@ class Wallet:
         return Mnemonic("english").to_mnemonic(entropy)
 
     @classmethod
-    def from_seed_phrase(cls, label: str, seed_phrase: str, account: int = 0) -> "Wallet":
+    def from_seed_phrase(cls, label: str, seed_phrase: str, account: int = 0, scheme: str = _hd.SCHEME_BIP44) -> "Wallet":
         """Restore a wallet from its 12- or 24-word seed phrase (fully restores the private key).
-        `account` > 0 restores a further account of the same seed (see derive_account)."""
+        `account` > 0 restores a further account of the same seed (see derive_account). A phrase made before the standard
+        derivation needs scheme="v2": the same words give another address there."""
         from mnemonic import Mnemonic
         mnemo   = Mnemonic("english")
         entropy = bytes(mnemo.to_entropy(seed_phrase))
         if len(entropy) not in cls.WORDS_TO_BYTES.values():
             raise ValueError("a seed phrase has 12 or 24 words")
-        return cls(label=label, _entropy=entropy, account=account)
+        return cls(label=label, _entropy=entropy, account=account, scheme=scheme)
 
     def derive_account(self, index: int) -> "Wallet":
         """Another account of the same seed phrase: a fresh address whose public key has never been on chain.
@@ -158,7 +171,7 @@ class Wallet:
         if not self.seed_phrase:
             raise ValueError("this wallet has no seed phrase (it was restored from a bare private key): "
                              "only seed-derived wallets can derive further accounts")
-        return Wallet.from_seed_phrase(self.label, self.seed_phrase, account=index)
+        return Wallet.from_seed_phrase(self.label, self.seed_phrase, account=index, scheme=self.scheme)
 
     @classmethod
     def from_private_key(cls, label: str, private_key_hex: str, rescue_commitment_hex: str = "") -> "Wallet":
@@ -561,6 +574,8 @@ class Wallet:
             }
             if getattr(self, "account", 0):
                 data["account"] = self.account
+        if self.seed_phrase and self.scheme != _hd.SCHEME_V2:
+            data["derivation"] = self.scheme          # how the phrase gives the keys; files without it are "v2"
         # Atomic write: write to a tmp file, then os.replace()
         # Protects against losing the private key to a half-written file
         import tempfile as _tf
@@ -651,6 +666,9 @@ class Wallet:
         # a file written by an older stand-alone miner names its keys public_key / private_key
         w.public_key_hex = data.get("public_key_hex") or data["public_key"]
         w.account        = int(data.get("account", 0))
+        w.scheme         = data.get("derivation", _hd.SCHEME_V2)
+        if w.scheme not in _hd.SCHEMES:
+            raise ValueError("this wallet file uses a key derivation this version does not know: update ArtCoin")
 
         if data.get("encrypted"):
             if not passphrase:
@@ -666,7 +684,12 @@ class Wallet:
         if w.seed_phrase:
             from mnemonic import Mnemonic
             entropy = bytes(Mnemonic("english").to_entropy(w.seed_phrase))
-            w._set_rescue(_rescue.commitment(entropy, w.account))
+            secret = _hd.phrase_keys(w.seed_phrase, w.account)[1] if w.scheme == _hd.SCHEME_BIP44 else entropy
+            w._set_rescue(_rescue.commitment(secret, w.account))
+            if "derivation" not in data and derive_address(w.public_key_hex) != w.address:
+                # the field was lost (a hand-made or converted file): the address tells which derivation it is
+                w._set_rescue(_rescue.commitment(_hd.phrase_keys(w.seed_phrase, w.account)[1], w.account))
+                w.scheme = _hd.SCHEME_BIP44
         elif len(stored) == 2 * 96:
             w._set_rescue(bytes.fromhex(stored[128:]))
         else:

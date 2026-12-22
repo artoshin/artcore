@@ -2,6 +2,7 @@
 // extension (connect.js) so the dApp never sees a key.
 import {
   NO_RESCUE, rescueCommitment, deriveAddress, publicKeyFromPrivate, mnemonicToEntropy, privateKeyFromEntropy,
+  keysFromMnemonic,
   generateMnemonic, signText, verifyText, sha256Utf8, isValidAddress,
 } from './crypto.js';
 import { signTransaction } from './tx.js';
@@ -23,9 +24,15 @@ export class Wallet {
 
   /**
    * The same address the web wallet, the extension and the Python wallet give for this phrase. `account` > 0 gives
-   * the further accounts of the same seed (Python: Wallet.derive_account / cli.py rotate).
+   * the further accounts of the same seed (Python: Wallet.derive_account / cli.py rotate). A phrase made by wallet
+   * 0.7 / release 73 or earlier needs { scheme: 'v2' }: the same words give a different address there.
    */
-  static fromMnemonic(phrase, account = 0) {
+  static fromMnemonic(phrase, account = 0, { scheme = 'bip44' } = {}) {
+    if (scheme === 'bip44') {
+      const k = keysFromMnemonic(phrase, account);
+      return new Wallet(k.privateKey, k.rescue);
+    }
+    if (scheme !== 'v2') throw new Error("scheme must be 'bip44' or 'v2'");
     const ent = mnemonicToEntropy(phrase);
     return new Wallet(privateKeyFromEntropy(ent, account), rescueCommitment(ent, account));
   }

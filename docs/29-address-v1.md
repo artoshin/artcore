@@ -40,7 +40,7 @@ Parameters are frozen:
 | Item | Value |
 |---|---|
 | LM-OTS type | `LMOTS_SHA256_N32_W4` (typecode 3): n = 32, w = 4, p = 67, ls = 4 |
-| master | SHA-256(entropy ‖ "ARTCOIN-V2-RESCUE" ‖ u32(account)); entropy = the BIP39 entropy of the seed phrase |
+| master | SHA-256(entropy ‖ "ARTCOIN-V2-RESCUE" ‖ u32(account)); entropy = the rescue secret of [33-seed-derivation.md](33-seed-derivation.md), 32 bytes (phrases made before release 74: the BIP39 entropy of the phrase) |
 | I | SHA-256(master ‖ "I")[:16] |
 | SEED | SHA-256(master ‖ "SEED") |
 | q | 0 |

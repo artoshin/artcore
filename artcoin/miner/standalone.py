@@ -11,7 +11,7 @@ Usage:
   python miner_standalone.py --restore              # restore from a seed phrase
 """
 
-import sys, os, hashlib, math, time, json, argparse, threading, itertools
+import sys, os, hashlib, hmac, math, time, json, argparse, threading, itertools
 
 # Run as a script (`python3 artcoin/validator/standalone.py ...`) only this folder is on sys.path: put the project root on it,
 # so that `import artcoin.*` (the banner, the shared constants) works from any working directory.
@@ -140,19 +140,40 @@ def rescue_commitment(entropy, account=0):
         ys.append(t)
     return H((3).to_bytes(4, "big") + I + q + H(I, q, b"\x80\x80", *ys))
 
-SEED_TAG = b"ARTCOIN-V2-SEED"
+SEED_TAG = b"ARTCOIN-V2-SEED"          # phrases made before the standard derivation ("v2")
 
 
-def _wallet_from_seed(name, phrase, seed, entropy):
+def phrase_keys(phrase):
+    """Self-contained copy of artcoin/wallet/hd.py phrase_keys() for account 0: (spend private key, rescue secret) by
+    BIP39 / BIP32 / BIP44, m/44'/4280916'/0'/0/0 and m/8554'/4280916'/0'."""
+    H, N = 0x80000000, SECP256k1.order
+    def child(chain, data, parent):
+        i = hmac.new(chain, data, hashlib.sha512).digest()
+        il = int.from_bytes(i[:32], "big"); k = (il + parent) % N
+        if il >= N or k == 0: raise ValueError("this seed phrase gives an invalid key: use another one")
+        return k, i[32:]
+    seed = hashlib.pbkdf2_hmac("sha512", " ".join(phrase.split()).encode(), b"mnemonic", 2048, 64)
+    out = []
+    for path in ((44 + H, 4280916 + H, H, 0, 0), (8554 + H, 4280916 + H, H)):
+        k, c = child(b"Bitcoin seed", seed, 0)
+        for n in path:
+            raw = k.to_bytes(32, "big")
+            head = b"\x00" + raw if n >= H else SigningKey.from_string(raw, curve=SECP256k1).get_verifying_key().to_string("compressed")
+            k, c = child(c, head + n.to_bytes(4, "big"), k)
+        out.append(k.to_bytes(32, "big"))
+    return tuple(out)
+
+
+def _wallet_from_seed(name, phrase, seed, rescue_secret, derivation=None):
     """Build the wallet dict from a 32-byte private key. Besides the original keys it carries the
     field names cli.py / the web wallet use (label, private_key_hex, public_key_hex), so the SAME
     file can be loaded by `cli.py` or imported into the web wallet."""
     if ECDSA_OK:
         sk=SigningKey.from_string(seed,curve=SECP256k1); vk=sk.get_verifying_key()
-        priv=sk.to_string().hex(); pub=vk.to_string().hex() + rescue_commitment(entropy).hex()
+        priv=sk.to_string().hex(); pub=vk.to_string().hex() + rescue_commitment(rescue_secret).hex()
     else:
         raise SystemExit("The 'ecdsa' package is missing: pip install -r requirements.txt   (no wallet was created)")
-    return {"name":name,"label":name,"seed_phrase":phrase,
+    return {"name":name,"label":name,"seed_phrase":phrase,**({"derivation":derivation} if derivation else {}),
             "private_key":priv,"public_key":pub,
             "private_key_hex":priv,"public_key_hex":pub,
             "address":pub_to_address(pub)}
@@ -160,28 +181,30 @@ def _wallet_from_seed(name, phrase, seed, entropy):
 
 def generate_wallet(name="miner"):
     # Same scheme as artcoin/wallet/wallet.py (cli.py wallet, web wallet v5):
-    # 16 random bytes -> 12-word BIP39 phrase; private key = sha256(entropy + "ARTCOIN-V2-SEED").
-    # (Older miner versions used the BIP39 PBKDF2 seed, so their phrases did NOT restore anywhere else.)
+    # 16 random bytes -> 12-word BIP39 phrase; keys by BIP32 / BIP44 (docs/33-seed-derivation.md).
     # Without the mnemonic package there is no 12-word phrase, and a wallet without one cannot be restored
     # in any other ArtCoin wallet: refuse instead of writing such a file.
     if not MNEMONIC_OK:
         raise SystemExit("The 'mnemonic' package is missing. Activate your virtual environment or run: "
                          "pip install -r requirements.txt   (no wallet was created)")
     entropy=os.urandom(16)
-    phrase=Mnemonic("english").to_mnemonic(entropy)
-    seed=hashlib.sha256(entropy+SEED_TAG).digest()
-    return _wallet_from_seed(name, phrase, seed, entropy)
+    return restore_wallet(Mnemonic("english").to_mnemonic(entropy), name)
 
 
-def restore_wallet(phrase, name="miner", legacy=False):
-    """legacy=True restores a phrase made by an OLD miner version (BIP39 PBKDF2 seed)."""
+def restore_wallet(phrase, name="miner", legacy=False, scheme="bip44"):
+    """scheme="v2" restores a phrase made before the standard derivation (release 73 and earlier); legacy=True one made
+    by a miner older than that (the first 32 bytes of the BIP39 seed as the key)."""
     if not MNEMONIC_OK: raise RuntimeError("pip install mnemonic")
+    if not ECDSA_OK:
+        raise SystemExit("The 'ecdsa' package is missing: pip install -r requirements.txt   (no wallet was created)")
     mn=Mnemonic("english")
+    entropy=bytes(mn.to_entropy(phrase))                      # raises on a mistyped phrase
     if legacy:
-        seed=mn.to_seed(phrase)[:32]
-    else:
-        seed=hashlib.sha256(bytes(mn.to_entropy(phrase))+SEED_TAG).digest()
-    return _wallet_from_seed(name, phrase, seed, bytes(mn.to_entropy(phrase)))
+        return _wallet_from_seed(name, phrase, mn.to_seed(phrase)[:32], entropy)
+    if scheme == "v2":
+        return _wallet_from_seed(name, phrase, hashlib.sha256(entropy+SEED_TAG).digest(), entropy)
+    key, rescue_secret = phrase_keys(phrase)
+    return _wallet_from_seed(name, phrase, key, rescue_secret, "bip44")
 
 def save_wallet(w, path):
     """Write a wallet file readable by its owner only (0600): it holds the seed phrase in clear. A miner's wallet only
@@ -657,6 +680,8 @@ def main():
                         help="mining processes (CPU cores to use; default 1 -- e.g. --workers 4)")
     parser.add_argument("--legacy-seed", action="store_true",
                         help="With --restore: the phrase came from an OLD miner version ()")
+    parser.add_argument("--seed-type", choices=["bip44", "v2"], default="bip44",
+                        help="With --restore: v2 = the phrase was made by release 73 or earlier (default bip44)")
     parser.add_argument("--new",     action="store_true", help="Create a new wallet")
     args = parser.parse_args()
 
@@ -679,9 +704,12 @@ def main():
             print(f"{RD}{path} already exists -- not overwriting. Use --wallet <new file>.{RS}"); sys.exit(1)
         print("Enter your seed phrase (12 words, space-separated):")
         phrase = input("> ").strip()
-        wallet = restore_wallet(phrase, legacy=args.legacy_seed)
+        wallet = restore_wallet(phrase, legacy=args.legacy_seed, scheme=args.seed_type)
         save_wallet(wallet, path)
         print(f"{GR}✅ Wallet restored: {wallet['address']}  (saved to {path}){RS}")
+        if args.seed_type == "bip44" and not args.legacy_seed:
+            print(f"   Not your address? A phrase made by release 73 or earlier gives "
+                  f"{restore_wallet(phrase, scheme='v2')['address']}: restore it with --seed-type v2.")
 
     elif os.path.exists(path) and not args.new:
         wallet = load_wallet(path)

@@ -121,7 +121,7 @@ async function doUnlock() {
       busy(b, false); return err('u-err', 'This wallet uses an earlier ArtCoin address format: import it again from its seed phrase');
     }
     const sec = parseSecret(await decryptSecret(pw, rec));
-    if ((rec.iter || KDF_ITER_LEGACY) < KDF_ITER) { try { saveWalletRec({ ...rec, ...(await encryptSecret(pw, packSecret(sec.priv, sec.seed))) }); } catch (_) {} }
+    if ((rec.iter || KDF_ITER_LEGACY) < KDF_ITER) { try { saveWalletRec({ ...rec, ...(await encryptSecret(pw, packSecret(sec.priv, sec.seed, sec.scheme))) }); } catch (_) {} }
     const keys = (S && S.keys) || {}; keys[unlockAddr] = sec.priv;
     S = { ...(S || {}), keys };
     await useWallet(unlockAddr);
@@ -154,9 +154,9 @@ async function doCreate() {
   const p1 = $('c-p1').value, p2 = $('c-p2').value; err('c-err');
   const b = $('c-go'); busy(b, true, 'Creating…');
   if (!(await checkPw(p1, p2, 'c-err'))) return busy(b, false);
-  const ent = randomHex(16), seed = entropyToMnemonic(ent), priv = privFromEntropy(ent), pub = pubKeyFromPriv(priv) + rescueCommitment(ent, 0), address = deriveAddress(pub);
+  const { priv, pub, address, seed } = await phraseWallet(entropyToMnemonic(randomHex(16)), 'bip44');
   const label = $('c-name').value.trim() || 'Account ' + (getIndex().length + 1);
-  saveWalletRec({ address, label, publicKeyHex: pub, backedUp: false, ...(await encryptSecret(p1, packSecret(priv, seed))) });
+  saveWalletRec({ address, label, publicKeyHex: pub, backedUp: false, ...(await encryptSecret(p1, packSecret(priv, seed, 'bip44'))) });
   newWallet = { address, priv };
   $('seedWords').innerHTML = seed.split(' ').map(w => `<li>${esc(w)}</li>`).join('');
   $('seedOk').checked = false; $('seedDone').disabled = true;
@@ -171,7 +171,7 @@ async function seedDone() {
 }
 async function doImport() {
   const raw = $('i-secret').value.trim().toLowerCase().replace(/\s+/g, ' '), p1 = $('i-p1').value, p2 = $('i-p2').value; err('i-err');
-  let priv, seed = '', rescue = NO_RESCUE_HEX;
+  let priv, seed = '', rescue = NO_RESCUE_HEX, found = null;
   try {
     // the 128-character key from the web wallet's "Show private key" = private key + rescue commitment and restores the same address;
     // 64 characters alone give the no-rescue address, a different one for any wallet made from a seed phrase (docs/29-address-v1.md)
@@ -180,16 +180,26 @@ async function doImport() {
       priv = pk[1]; if (pk[2]) rescue = pk[2];
       else if (window.__pkNoRescueOk !== raw) { window.__pkNoRescueOk = raw; return err('i-err', 'A 64-character key restores a different address than a seed wallet, and that address has no rescue key: if a quantum computer ever forces ECDSA off, its coins cannot be recovered. Use the 12/24 words or the 128-character key. Press Import again only if this key never had a seed phrase.'); }
     }
-    else { seed = raw; const ent = mnemonicToEntropy(seed); priv = privFromEntropy(ent); rescue = rescueCommitment(ent, 0); }
+    else { seed = raw; mnemonicToEntropy(seed); }           // a mistyped phrase is refused here
   } catch (e) { return err('i-err', e.message); }
   const b = $('i-go'); busy(b, true, 'Importing…');
   if (!(await checkPw(p1, p2, 'i-err'))) return busy(b, false);
-  const pub = pubKeyFromPriv(priv) + rescue, address = deriveAddress(pub);
+  if (seed) {
+    try { found = await walletsOfPhrase(seed, $('i-scheme').value); }
+    catch (e) { busy(b, false); return err('i-err', e.message); }
+  } else {
+    const pub = pubKeyFromPriv(priv) + rescue; found = [{ priv, pub, address: deriveAddress(pub), seed: '', scheme: '' }];
+  }
+  const address = found[0].address; priv = found[0].priv;
   const label = $('i-name').value.trim() || (getWalletRec(address) || {}).label || 'Account ' + (getIndex().length + 1);
-  saveWalletRec({ address, label, publicKeyHex: pub, backedUp: true, ...(await encryptSecret(p1, packSecret(priv, seed))) });
+  for (const w of found) {
+    saveWalletRec({ address: w.address, label: w === found[0] ? label : label + ' (earlier)', publicKeyHex: w.pub, backedUp: true,
+                    ...(await encryptSecret(p1, packSecret(w.priv, w.seed, w.scheme))) });
+  }
   ['i-secret', 'i-name', 'i-p1', 'i-p2'].forEach(i => $(i).value = '');
-  const keys = (S && S.keys) || {}; keys[address] = priv; S = { ...(S || {}), keys };
-  busy(b, false); await useWallet(address); hist.length = 0; show('home', false);
+  const keys = (S && S.keys) || {}; for (const w of found) keys[w.address] = w.priv; S = { ...(S || {}), keys };
+  busy(b, false);
+  if (found[1]) toastMsg('This phrase was used in both versions: both accounts were added'); await useWallet(address); hist.length = 0; show('home', false);
 }
 
 /* ---------- home ---------- */
@@ -1033,7 +1043,7 @@ function openPrivacy() {
 }
 function hideSecret() {
   clearInterval(pvTimer); pvTimer = null; pvSecret = '';
-  if ($('pv-out')) { $('pv-out').classList.add('hidden'); $('pv-words').innerHTML = ''; $('pv-key').textContent = ''; $('pv-go').classList.remove('hidden'); }
+  if ($('pv-out')) { $('pv-out').classList.add('hidden'); $('pv-old').classList.add('hidden'); $('pv-words').innerHTML = ''; $('pv-key').textContent = ''; $('pv-go').classList.remove('hidden'); }
 }
 async function revealSecret() {
   err('pv-err');
@@ -1045,7 +1055,7 @@ async function revealSecret() {
   busy(b, false); $('pv-pass').value = '';
   if (pvKind === 'seed') {
     if (!sec.seed) return err('pv-err', 'This wallet was imported from a private key, so it has no seed phrase. Show the private key instead.');
-    pvSecret = sec.seed;
+    pvSecret = sec.seed; $('pv-old').classList.toggle('hidden', sec.scheme !== 'v2');
     $('pv-words').innerHTML = sec.seed.split(' ').map(w => `<li>${esc(w)}</li>`).join(''); $('pv-words').classList.remove('hidden'); $('pv-key').classList.add('hidden');
   } else {
     const rescue = (rec.publicKeyHex || '').slice(128);

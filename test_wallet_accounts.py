@@ -19,7 +19,7 @@ def test_account_zero_is_the_original_key_and_old_phrases_still_restore():
     old_priv = hashlib.sha256(ent + b"ARTCOIN-V2-SEED").digest()       # the formula every wallet before this release used
     w = Wallet("a", _entropy=ent)
     assert w.private_key_hex == old_priv.hex() and w.account == 0
-    assert Wallet.from_seed_phrase("a", w.seed_phrase).address == w.address
+    assert Wallet.from_seed_phrase("a", w.seed_phrase, scheme="v2").address == w.address
     assert len(w.seed_phrase.split()) == 12
 
 

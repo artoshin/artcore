@@ -12,7 +12,8 @@ fork, the wallets and the tests share one reference.
 
 Parameters (frozen):
     LM-OTS type   LMOTS_SHA256_N32_W4 (typecode 3): n = 32, w = 4, p = 67, ls = 4, signature 4 + 32 + 67*32 = 2180 bytes
-    master        = SHA-256(entropy || "ARTCOIN-V2-RESCUE" || u32(account))         entropy = the BIP39 entropy of the seed
+    master        = SHA-256(entropy || "ARTCOIN-V2-RESCUE" || u32(account))         entropy = the rescue secret of wallet/hd.py
+                                                                                    ("v2" phrases: the BIP39 entropy)
     I             = SHA-256(master || "I")[:16]
     SEED          = SHA-256(master || "SEED")
     q             = 0

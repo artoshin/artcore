@@ -12,7 +12,7 @@ def extract(html_path: str, out_path: str) -> None:
     exports = ("hexToBytes,bytesToHex,sha256Hex,deriveAddress,txHash,signMessage,pubKeyFromPriv,calcMinFee,"
                "isValidAddress,entropyToMnemonic,mnemonicToEntropy,privFromEntropy,packSecret,parseSecret,"
                "encryptSecret,decryptSecret,deriveAesKey,KDF_ITER,KDF_ITER_LEGACY,EC,artToArtoshi,hashToGrid,sha256Utf8,"
-               "rescueCommitment,NO_RESCUE_HEX")
+               "rescueCommitment,NO_RESCUE_HEX,phraseWallet,hdDerive")
     open(out_path, "w").write("const EC = new elliptic.ec('secp256k1');\n"
                               "const FEE_PER_BYTE = 10, MIN_TX_FEE = 1000;\n" + core +
                               "\nmodule.exports={" + exports + "};\n")

@@ -23,6 +23,11 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Standard keys from the seed phrase (BIP39 / BIP32 / BIP44).** New wallets derive their key at
+  `m/44'/4280916'/0'/0/0` and the rescue key on a hardened branch of its own, so that hardware wallets and other wallets can
+  support ART with their existing code (docs/33-seed-derivation.md, with vectors from an independent library). Python wallet,
+  miner, web wallet, extension (0.8.0) and SDK. Existing wallets and wallet files keep working. A phrase made earlier still
+  opens its address: the wallet asks the node which one was used; elsewhere pass the scheme "v2". No consensus change.
 - **Wallet 0.7.11: a stored old default node is replaced.** Wallets installed earlier had saved the explorer's first
   address (or the seed's IP address) as their node, for mainnet too, and an update did not change it. The wallet now
   replaces those two addresses with each network's own (testnet-explorer / explorer.artcoin.network). A node you entered

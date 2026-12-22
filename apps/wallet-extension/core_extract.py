@@ -15,7 +15,7 @@ parts = [
 ]
 out = "\n".join(parts)
 for name in ["deriveAddress", "txHash", "signTx", "signMessage", "encryptSecret", "decryptSecret", "isValidAddress", "mnemonicToEntropy",
-             "privFromEntropy", "parseSecret", "getWalletRec", "saveWalletRec", "assertPinnedChain", "drawGrid", "hashToGrid", "fmtArt", "rescueCommitment", "utf8Hex"]:
+             "privFromEntropy", "parseSecret", "getWalletRec", "saveWalletRec", "assertPinnedChain", "drawGrid", "hashToGrid", "fmtArt", "rescueCommitment", "utf8Hex", "phraseWallet", "walletsOfPhrase", "hdDerive"]:
     assert f"function {name}(" in out, name
 open(sys.argv[2], "w", encoding="utf-8").write(out)
 print("core.js", len(out), "bytes")

@@ -47,6 +47,11 @@ export function verifyNodeSignature(publicKeyHex: string, text: string, signatur
 export function entropyToMnemonic(entropyHex: string): string;
 export function mnemonicToEntropy(phrase: string): string;
 export function generateMnemonic(words?: 12 | 24): string;
+/** m/44'/4280916'/account'/0/0 and the rescue commitment of m/8554'/4280916'/account' */
+export function keysFromMnemonic(phrase: string, account?: number): { privateKey: string; rescue: string };
+export function deriveKey(seed: Uint8Array, path: number[]): string;
+export const COIN_TYPE: number;
+/** The earlier ("v2") derivation. */
 export function privateKeyFromEntropy(entropyHex: string, account?: number): string;
 
 // ---- units ----
@@ -76,7 +81,7 @@ export class Wallet {
   readonly publicKey: string;
   readonly spendKey: string;
   readonly address: string;
-  static fromMnemonic(phrase: string, account?: number): Wallet;
+  static fromMnemonic(phrase: string, account?: number, options?: { scheme?: 'bip44' | 'v2' }): Wallet;
   static fromPrivateKey(hex: string): Wallet;
   static generate(words?: 12 | 24): { mnemonic: string; wallet: Wallet };
   signTransaction(tx: Action & { chain_id: string; nonce: Int; fee?: Int; timestamp?: Int }): SignedTransaction;
