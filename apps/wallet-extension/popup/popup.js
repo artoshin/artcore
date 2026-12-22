@@ -18,6 +18,17 @@ const Sess = hasChrome ? {
   del: async (k) => { try { sessionStorage.removeItem('aw_sess_' + k); } catch (e) {} },
 };
 if (!localStorage.getItem('aw_network')) localStorage.setItem('aw_network', 'testnet');   // testnet phase
+/* Earlier versions stored their default node, the testnet explorer's first address (or the seed's IP), for both networks. Replace
+   it with the network's own address; a node the user entered stays. */
+(() => {
+  const old = u => ['https://artcoinexplorer.vercel.app', 'http://149.28.21.138'].includes(String(u || '').replace(/\/+$/, ''));
+  for (const n of ['mainnet', 'testnet']) {
+    const k = 'aw_node_' + n;
+    if (old(localStorage.getItem(k)) && location.origin !== localStorage.getItem(k)) localStorage.removeItem(k);
+  }
+  const u = localStorage.getItem('aw_node_url'), n = currentNetwork();
+  if (EXPLORERS[n] && old(u) && location.origin !== u) localStorage.setItem('aw_node_url', localStorage.getItem('aw_node_' + n) || EXPLORERS[n]);
+})();
 
 let S = null;            // unlocked session {address, label, privHex, pubHex, keys: {address: privHex of every unlocked wallet}}
 let info = null;         // last /address reply

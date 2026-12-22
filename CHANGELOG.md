@@ -23,6 +23,10 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Wallet 0.7.11: a stored old default node is replaced.** Wallets installed earlier had saved the explorer's first
+  address (or the seed's IP address) as their node, for mainnet too, and an update did not change it. The wallet now
+  replaces those two addresses with each network's own (testnet-explorer / explorer.artcoin.network). A node you entered
+  yourself stays.
 - **Domain names instead of an IP address.** The testnet node is `https://seed1.artcoin.network` (REST) and
   `seed1.artcoin.network:5001` (`--peer`), the testnet explorer `https://testnet-explorer.artcoin.network`. The wallet
   (0.7.10), the SDK, the tools, the explorer and the website use them; the old addresses keep working. The wallet links
