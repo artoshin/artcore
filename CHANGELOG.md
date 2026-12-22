@@ -4,6 +4,21 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+ArtCoin Wallet for Android, and payment links that work wherever they are pasted (no consensus change):
+
+- **`apps/android`: the wallet as an Android app** with the mainnet and the testnet: QR scanner (addresses, ArtNames, payment
+  requests), `artcoin:` links from other apps, back button, no screenshots of secrets, keys encrypted in the app's private
+  storage. Built with `build.sh`, signed with a key made by `new_key.sh`.
+- **Payment links are understood with text around them**: a sentence, quotes or a full stop after the link, `&amp;`, a missing
+  `https://`, an explorer address page, an address broken over two lines. The full web wallet did not know payment links at
+  all and answered "Invalid address"; it now fills in the address, the amount and the invoice. The token and ArtNFT forms
+  take a request without an amount and explain why they refuse one with it. The explorer's search opens a payment link.
+- Two different addresses or requests in one text are refused, never guessed.
+- An open web wallet or app locks after the chosen time without use, not only when it is opened again.
+- `Max` no longer changes the amount fixed by a payment request.
+- A new wallet starts on the mainnet; the network button at the top switches to the testnet. Before the launch it says that the
+  mainnet has not started. A wallet page opened on the testnet explorer or on a local node still starts on the testnet.
+
 InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,000; mainnet from genesis):
 
 - **A double spend no longer stops the ChainLock for 144 blocks.** Testnet 3, 19 December, during the spam test: two
@@ -23,6 +38,8 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Android app (testnet preview).** `apps/android`: the browser wallet packed as an APK, with its own storage, no
+  screenshots of a recovery phrase and no code from the network.
 - **Mainnet parameters.** Launch time 2027-01-05 14:38:00 UTC, initial difficulty 30 bits (was 26: the first day would have
   had about 490 blocks instead of 144 with one CPU core), Community Grants address, seed `seed1.artcoin.network:5000`.
   The genesis message is provisional: it gets the latest figure, and so a new chain id, before the launch

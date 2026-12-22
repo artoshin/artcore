@@ -17,7 +17,15 @@ const Sess = hasChrome ? {
   set: async (k, v) => { try { sessionStorage.setItem('aw_sess_' + k, JSON.stringify(v)); } catch (e) {} },
   del: async (k) => { try { sessionStorage.removeItem('aw_sess_' + k); } catch (e) {} },
 };
-if (!localStorage.getItem('aw_network')) localStorage.setItem('aw_network', 'testnet');   // testnet phase
+const MAINNET_LAUNCH = 1799159880;   // C.LAUNCH_TIMESTAMP: until then an unreachable mainnet is reported as not started
+/* A new wallet starts on the mainnet; the testnet is chosen with the network button. Only a page served by another site than the
+   mainnet's own (the testnet explorer, a local node) starts on the testnet, because that site is its node. */
+if (!localStorage.getItem('aw_network')) {
+  const site = /^https?:/.test(location.protocol) && !window.ART_APP, main = !site || [EXPLORERS.mainnet, 'https://wallet.artcoin.network'].includes(location.origin);
+  localStorage.setItem('aw_network', main ? 'mainnet' : 'testnet');
+  if (!site && !localStorage.getItem('aw_node_url')) localStorage.setItem('aw_node_url', (window.ART_APP ? window.ART_APP.nodes : EXPLORERS).mainnet);
+}
+const notStarted = () => currentNetwork() === 'mainnet' && Date.now() / 1000 < MAINNET_LAUNCH;
 /* Earlier versions stored their default node, the testnet explorer's first address (or the seed's IP), for both networks. Replace
    it with the network's own address; a node the user entered stays. */
 (() => {
@@ -75,6 +83,12 @@ async function loadSession() {
   keys[r.address] = r.privHex;
   return { ...r, keys };
 }
+/* A page that stays open (the web wallet, the Android app in the background) locks by itself too: the popup closes, they do not. */
+let lastUse = Date.now();
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { lastUse = Date.now(); }, true));
+function lockIfIdle() { if (S && Date.now() - lastUse > lockMs()) { lock(); return true; } return false; }
+setInterval(lockIfIdle, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) lockIfIdle(); });
 async function lock() { S = null; info = null; extra = null; stopPoll(); closeSheets(); await Sess.del('s'); start(); }
 const usable = (rec) => rec && /^[0-9a-f]{192}$/.test(rec.publicKeyHex || '');
 // make `addr` the open wallet; its key must already be in the session
@@ -271,7 +285,8 @@ async function refresh(full) {
     if (full || !extra || extra.address !== addr || Date.now() - (extra.at || 0) > 120000) loadExtra(addr);
   } catch (e) {
     $('h-net').className = 'net bad';
-    if (!info) { $('h-bal').innerHTML = '—'; $('t-ast').innerHTML = $('t-act').innerHTML = `<div class="empty">${esc(e.message || 'Cannot reach the node')}<br><span class="small">${esc(getNodeUrl())}</span></div>`; }
+    if (!info && notStarted()) { $('h-bal').innerHTML = '—'; $('t-ast').innerHTML = $('t-act').innerHTML = '<div class="empty">The mainnet has not started yet.<br>Your address is ready for it.<br><button class="btn ghost" data-net="testnet">Try the testnet</button></div>'; }
+    else if (!info) { $('h-bal').innerHTML = '—'; $('t-ast').innerHTML = $('t-act').innerHTML = `<div class="empty">${esc(e.message || 'Cannot reach the node')}<br><span class="small">${esc(getNodeUrl())}</span></div>`; }
     else if (stale) $('h-sub').textContent = 'Last known balance · the node is not answering';
   } finally { busyRefresh = false; }
 }
@@ -615,10 +630,17 @@ async function sendToken() {
 /* ---------- recipients: an address, or an ArtName (name.art) resolved on the wallet's own node ---------- */
 const bareName = (s) => { const n = String(s || '').trim().toLowerCase(); return ArtPay.NAME.test(n) ? n.slice(0, -4) : null; };
 async function resolveTo(input) {
-  const s = String(input || '').trim();
+  const got = ArtPay.read(input), s = got ? got.value : String(input || '').trim();
+  if (got && got.kind === 'request') {                    // in a token or NFT form: a request without an amount is just an address
+    const r = ArtPay.parse(s);
+    if (r.amount !== null || !r.to) throw new Error('This is a payment request for ART. Go back, press Send and paste it there.');
+    if (!isValidAddress(r.to)) throw new Error('The address in this request is not valid');
+    return { address: r.to, name: '' };
+  }
   if (isValidAddress(s)) return { address: s, name: '' };
   const n = bareName(s);
-  if (!n) throw new Error('Enter an ART1 address or a name ending in .art');
+  if (!n && /^art1/i.test(s)) throw new Error('This address is not complete or has a typo (76 characters, starting with ART1). Copy it again.');
+  if (!n) throw new Error('Enter an ART1 address, a name ending in .art or a payment link');
   let d = null;
   try { d = await getJson('/name/resolve/' + encodeURIComponent(n)); } catch (e) { throw new Error(n + '.art is not registered'); }
   if (!d || !d.address || !isValidAddress(d.address)) throw new Error(n + '.art does not point to an address');
@@ -630,6 +652,8 @@ function watchTo(inp, hint) {
   let t = null;
   $(inp).addEventListener('input', () => {
     clearTimeout(t); toHint[inp] = null;
+    const got = ArtPay.read($(inp).value);                   // text around a pasted link or address goes away
+    if (got && got.kind !== 'name' && $(inp).value !== got.value) $(inp).value = got.value;
     const v = $(inp).value.trim(), h = $(hint); h.className = 'toh muted small'; h.textContent = '';
     if (inp === 'x-to') applyRequest(v);
     if (!v || isValidAddress(v) || ArtPay.isRequest(v)) return;
@@ -710,7 +734,7 @@ async function reviewSend() {
       if (!isValidAddress(to)) return err('x-err', 'The address in this request is not valid');
     } else { const r = await finalTo('x-to'); to = r.address; name = r.name; }
   } catch (e) { return err('x-err', e.message); }
-  if (to === S.address) return err('x-err', 'This is your own address');
+  if (to === S.address) return err('x-err', req ? 'You made this payment request with this same account. Pay it from another account or send the link to the payer.' : 'This is your own address');
   if (!/^\d+(\.\d{1,8})?$/.test(amtS) || artToArtoshi(amtS) <= 0n) return err('x-err', 'Enter an amount');
   const amt = artToArtoshi(amtS), memo = req ? ArtPay.memo(req) : '';
   const fee = feeArtoshi() + BigInt(calcMinFee(memo) - calcMinFee(''));     // the memo adds bytes, so the same fee rate costs a little more
@@ -1068,7 +1092,7 @@ async function revealSecret() {
 }
 
 /* ---------- network: mainnet / testnet, each with its own node ---------- */
-const NET_NODES = EXPLORERS;   // defaults
+const NET_NODES = window.ART_APP ? window.ART_APP.nodes : EXPLORERS;   // defaults (the Android app talks to the nodes directly)
 function nodeFor(n) { return localStorage.getItem('aw_node_' + n) || NET_NODES[n]; }
 async function switchNetwork(n) {
   const cur = currentNetwork();
@@ -1180,11 +1204,13 @@ $('k-claim').onclick = doClaim; $('sa-go').onclick = doStake; $('tk-go').onclick
 $('sa-max').onclick = () => { $('sa-amt').value = artoshiToArtStr(maxStake()); };
 $('tk-max').onclick = () => { if (tokenPick) $('tk-amt').value = fmtUnits(tokenPick.balance, tokenPick.decimals); };
 $('v-q').oninput = () => renderPick(false);
-$('x-max').onclick = () => { if (!info) return; const m = BigInt(info.balance) - feeArtoshi(); $('x-amt').value = m > 0n ? artoshiToArtStr(m) : '0'; };
+$('x-max').onclick = () => { if (!info || $('x-amt').disabled) return; const m = BigInt(info.balance) - feeArtoshi(); $('x-amt').value = m > 0n ? artoshiToArtStr(m) : '0'; };
 const ENTER = { 'rq-msg': createRequest, 'pv-pass': revealSecret, 'wm-pass': removeWallet, 'u-pass': doUnlock, 'c-p2': doCreate, 'i-p2': doImport, 'x-amt': reviewSend, 'n-to': sendNftNow, 'sa-amt': doStake, 'tk-amt': sendToken };
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && ENTER[e.target.id]) { e.preventDefault(); ENTER[e.target.id](); } });
 if (new URLSearchParams(location.search).has('tab')) document.body.classList.add('tab');
-if (IS_WEB) {          // the same app as the explorer's /wallet page: a slim bar above it
+if (window.ART_APP) {   // the Android app (apps/android): the whole screen, no bar
+  document.documentElement.classList.add('web'); document.body.classList.add('web', 'app');
+} else if (IS_WEB) {   // the same app as the explorer's /wallet page: a slim bar above it
   document.documentElement.classList.add('web'); document.body.classList.add('web');
   const top = document.createElement('div'); top.className = 'webtop';
   top.innerHTML = '<a href="/"><img src="/logo.svg" alt="">ArtCoin Explorer</a><a class="lnk" href="/wallet-full" title="Backups, validator tools, private notes, marketplace">Full wallet</a>';

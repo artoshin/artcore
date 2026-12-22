@@ -36,6 +36,13 @@ out.pays = [
 ];
 const ids = new Set(); for (let i = 0; i < 200; i++) ids.add(P.newInvoice());
 out.inv = { n: ids.size, ok: [...ids].every((x) => /^INV-[2-9A-HJ-NP-Z]{8}$/.test(x) && !P.check({ to: A, invoice: x }).error) };
+const link = 'https://site.example/pay?to=' + A + '&amount=1&invoice=INV-7&exp=1797400000', uri = 'artcoin:' + A + '?amount=1&invoice=INV-7', ex = 'https://site.example/address/' + A;
+out.reqs = [link, 'Please pay: ' + link + '. Thanks!', '"' + link + '"', '<' + link + '>', '(' + link + ')', link.replace(/&/g, '&amp;'), link.replace('https://', ''),
+  link.replace('https', 'Https'), link.replace('/pay?', '/pay/?'), '\n ' + link + '\u200b\n', 'Pay ' + uri, uri + ',', uri.replace('artcoin', 'ArtCoin'), link + ' or ' + link]
+  .map((s) => { const g = P.read(s), r = tryp(s); return [g && g.kind, P.isRequest(s), r.to, r.amount, r.invoice]; });
+out.addrs = [A, ' ' + A + '\n', A.slice(0, 30) + '\n' + A.slice(30), A.toUpperCase(), 'my address: ' + A + '.', ex, ex + '?tab=art'].map((s) => P.read(s));
+out.none = ['', 'hello', A + 'ab', A.slice(0, -1), A + ' ' + B, link + ' ' + link.replace('amount=1', 'amount=2'), 'https://site.example/payment?to=' + A.slice(0, 20), null].map((s) => P.read(s));
+out.namek = P.read(' Coffee.ART ');
 console.log(JSON.stringify(out));
 """
 
@@ -87,3 +94,14 @@ def test_explorer_copy_is_identical():
     if not os.path.exists(ex):
         pytest.skip("explorer checkout not next to this repo")
     assert open(ex).read() == open(LIB).read()
+
+
+def test_what_people_paste_is_understood(out):
+    assert all(r == ["request", True, A, "100000000", "INV-7"] for r in out["reqs"]), out["reqs"]
+    assert all(a == {"kind": "address", "value": A} for a in out["addrs"]), out["addrs"]
+    assert out["none"] == [None] * 8 and out["namek"] == {"kind": "name", "value": "coffee.art"}
+
+
+def test_the_web_wallet_carries_the_same_parser():
+    html = open(os.path.join(HERE, "wallet", "artcoin-wallet.html"), encoding="utf-8").read()
+    assert html.split("<script data-payuri>")[1].split("</script>")[0] == open(LIB, encoding="utf-8").read()

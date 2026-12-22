@@ -24,7 +24,7 @@ def test_old_default_nodes_are_replaced(extension, tmp_path):  # noqa: F811
                 w.reload()
                 return w.evaluate("[getNodeUrl(), nodeFor('mainnet'), nodeFor('testnet')]")
 
-            assert after() == [TEST, MAIN, TEST]                                              # a fresh install
+            assert after() == [MAIN, MAIN, TEST]                                              # a fresh install starts on the mainnet
             assert after(aw_network="testnet", aw_node_url=OLD, aw_node_mainnet=OLD, aw_node_testnet=OLD) == [TEST, MAIN, TEST]
             assert after(aw_network="testnet", aw_node_url=SEED + "/", aw_node_testnet=SEED) == [TEST, MAIN, TEST]
             assert after(aw_network="mainnet", aw_node_url=OLD) == [MAIN, MAIN, TEST]

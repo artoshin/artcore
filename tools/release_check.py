@@ -30,6 +30,9 @@ def main() -> int:
     m = re.search(r"launch_timestamp:\s*([0-9_]+)", rs)
     if not m or int(m.group(1).replace("_", "")) != C.LAUNCH_TIMESTAMP:
         problems.append("artcoin-rs params.rs launch_timestamp differs from constants.py")
+    pop = open(os.path.join(ROOT, "apps", "wallet-extension", "popup", "popup.js"), encoding="utf-8").read()
+    if f"MAINNET_LAUNCH = {C.LAUNCH_TIMESTAMP};" not in pop:
+        problems.append("popup.js MAINNET_LAUNCH differs from constants.py LAUNCH_TIMESTAMP")
     real = [s for s in seeds.MAINNET_SEEDS if "example" not in s]
     if len(real) < seeds.MIN_SEEDS:
         (warnings if real else problems).append(f"MAINNET_SEEDS has {len(real)} real seed(s), at least {seeds.MIN_SEEDS} are needed (network/seeds.py)")

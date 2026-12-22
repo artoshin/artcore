@@ -105,7 +105,9 @@ def test_balance_first_deadlines_and_last_known_view(live, proxy, extension, tmp
                 w.fill("#u-pass", PASSWORD); w.press("#u-pass", "Enter")
                 w.wait_for_selector("#s-home.on", timeout=15000)
             wait_text(w, "#h-bal", "ART", 5)
-            assert w.text_content("#h-bal") == bal
+            # (the fixture mines a block to this wallet every second: the last balance seen may be a few rewards above `bal`)
+            art = lambda t: float(t.replace("₳", "").replace("ART", "").replace(",", ""))
+            assert art(w.text_content("#h-bal")) >= art(bal)
             wait_text(w, "#h-sub", "not answering", 25)
         finally:
             stall["re"] = None

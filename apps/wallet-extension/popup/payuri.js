@@ -74,9 +74,31 @@
     return check(f);
   }
 
+  /* What a person pastes or scans -> { kind: 'request' | 'address' | 'name', value } or null. People copy from chats and mails: the
+     link comes with words around it, a full stop or quotes after it, without https://, as HTML (&amp;), or as the explorer's
+     address page. Nothing is guessed: two different requests or addresses in one text give null. */
+  function read(input) {
+    let s = String(input || '').replace(/[\u200b-\u200f\u2028-\u202e\u2060\ufeff]/g, '').replace(/&amp;/gi, '&').trim();
+    if (!s || s.length > 5000) return null;
+    const addr = (a) => 'ART1' + a.slice(4).toLowerCase();
+    const bare = s.replace(/\s+/g, '');
+    if (/^art1[0-9a-f]{72}$/i.test(bare)) return { kind: 'address', value: addr(bare) };      // also one broken over two lines
+    if (NAME.test(s.toLowerCase())) return { kind: 'name', value: s.toLowerCase() };
+    const one = (a) => { const u = [...new Set(a)]; return u.length === 1 ? u[0] : null; };
+    const trim = (t) => t.replace(/[.,;:!?)\]}>'"“”‘’»]+$/, '');
+    const reqs = [...(s.match(/\bartcoin:[^\s<>"“”«»]+/gi) || []).map((t) => 'artcoin:' + trim(t).slice(8)),
+      ...(s.match(/(?:https?:\/\/)?[a-z0-9.-]+(?::\d+)?\/pay\/?\?[^\s<>"“”«»]+/gi) || []).map((t) => {
+        t = trim(t).replace(/^https?:/i, (x) => x.toLowerCase()).replace(/\/pay\/\?/, '/pay?');
+        return /^https?:/.test(t) ? t : 'https://' + t;
+      })];
+    if (reqs.length) { const value = one(reqs); return value ? { kind: 'request', value } : null; }
+    const found = one((s.match(/\bart1[0-9a-f]{72}(?![0-9a-z])/gi) || []).map(addr));
+    return found ? { kind: 'address', value: found } : null;
+  }
+
   // an artcoin: URI or an http(s)://…/pay link -> the checked request
   function parse(input) {
-    const s = String(input || '').trim();
+    const got = read(input), s = got && got.kind === 'request' ? got.value : String(input || '').trim();
     let m = s.match(/^artcoin:(?:\/\/)?([^?#]*)(?:\?([^#]*))?/i);
     if (m) {
       const target = decodeURIComponent(m[1]);
@@ -92,7 +114,7 @@
     if (!/^https?:$/.test(u.protocol) || !/\/pay\/?$/.test(u.pathname)) throw new PayError('Not a payment request');
     return fromParams(u.searchParams, u.searchParams.get('to') || '');
   }
-  const isRequest = (s) => /^artcoin:/i.test(String(s || '').trim()) || /^https?:\/\/[^\s]+\/pay\?/.test(String(s || '').trim());
+  const isRequest = (s) => (read(s) || {}).kind === 'request';
 
   function query(r, withTo) {
     const q = new URLSearchParams();
@@ -122,5 +144,5 @@
     if (r.invoice && t.memo !== r.invoice) return false;
     return r.amount === null || r.amount === undefined || BigInt(t.amount) >= BigInt(r.amount);
   }
-  return { parse, build, link, check, isRequest, expired, memo, newInvoice, pays, artoshi, artString, PayError, NAME };
+  return { read, parse, build, link, check, isRequest, expired, memo, newInvoice, pays, artoshi, artString, PayError, NAME };
 }));
