@@ -15,18 +15,18 @@ HALVING_INTERVAL  = 210_000          # same as Bitcoin
 MAX_SUPPLY        = 21_000_000 * ARTOSHI   # 21M ART hard cap (int artoshi)
 
 # -- Difficulty (ASERT -- see core/difficulty.py and docs/11-difficulty-mainnet.md)
-INITIAL_DIFFICULTY  = 26          # bits of work for the first mined block (0 = PoW disabled, regtest)
+INITIAL_DIFFICULTY  = 30          # bits of work for the first mined block (0 = PoW disabled, regtest)
 MIN_DIFFICULTY_BITS = 1           # easiest allowed target (hard floor; stall rule stops here)
 BLOCK_TIME          = 600         # target seconds per block (10 min = 144 blocks/day)
 ASERT_HALFLIFE      = 43_200      # 12 h: target changes 2x per 12 h of schedule drift
 STALL_THRESHOLD     = 7_200       # 2 h without a block => stall rule starts easing
 STALL_STEP          = 1_800       # ...by 1 bit (2x) per 30 min after that
 # No block may carry a timestamp earlier than this (consensus). ASERT is anchored on block 1's timestamp: without a floor a
-# miner could stamp block 1 with ts=1 and the difficulty would fall from 26 bits to 1 bit for millions of blocks (audit #1).
+# miner could stamp block 1 with ts=1 and the difficulty would fall from its initial value to 1 bit for millions of blocks (audit #1).
 # MUST be set to the real launch time (UTC seconds) BEFORE mainnet starts; 0 disables the rule (regtest / testnet profiles).
-# Mainnet launch: 2027-01-03 18:15:05 UTC, the same calendar day and time of day as Bitcoin's genesis block (2009-01-03 18:15:05 UTC).
+# Mainnet launch: 2027-01-05 14:38:00 UTC.
 # Block 1 can be found from that second on. Keep artcoin-rs params.rs in step (tools/release_check.py checks it).
-LAUNCH_TIMESTAMP    = 1_799_000_105   # 2027-01-03 18:15:05 UTC; block 1 may not be stamped earlier
+LAUNCH_TIMESTAMP    = 1_799_159_880   # 2027-01-05 14:38:00 UTC; block 1 may not be stamped earlier
 # The local mining pool is bookkeeping only and cannot verify share proof-of-work (audit #12): off unless an operator
 # explicitly turns it on (ARTCOIN_UNSAFE_POOL=1).
 MINING_POOL_ENABLED = __import__("os").environ.get("ARTCOIN_UNSAFE_POOL") == "1"
@@ -152,10 +152,10 @@ GOVERNANCE_ENABLED    = True     # feature-switch governance (docs/28-governance
 # Testnet genesis tag. The genesis block is otherwise identical on every network, so a restarted testnet would share
 # the old testnet's chain id (genesis hash prefix + "test") and old transactions could replay. Bump this on every
 # testnet reset (docs/19-testnet-restart.md); mainnet keeps the empty memo.
-TESTNET_GENESIS_MEMO  = "ArtCoin testnet 3"
+TESTNET_GENESIS_MEMO  = "ArtCoin testnet 4"
 # The mainnet genesis coinbase carries this message (like the Times headline in Bitcoin's genesis). It is part of the genesis block, so it
 # decides the genesis hash, the chain_id and every transaction hash: it can never change after launch. ASCII only (Python/Rust JSON parity).
-MAINNET_GENESIS_MEMO  = 'ART is money. NFT is art. Tokens are economies. DEX is the market. Shield is privacy. Work becomes art, art becomes value. Hold is not enough: mine, collect, create, trade. The early ones shape the new system. 02/Jan/2027'
+MAINNET_GENESIS_MEMO  = 'US debt to the penny, 17/Dec/2026: $40,859,375,553,777.73. That is $119,547 for every person in America. World debt: $372 trillion. A dollar of 1913 buys 3 cents. Their money has no limit. ART has one: 21,000,000. The doors stay narrow. So we build differently: open to everyone, where value returns to those who create it. Work becomes art, art becomes value. Make a Difference. Happy Birthday, Artoshi.'
 
 
 # -- Feature-switch governance (v5, docs/28-governance.md) --------------------------------------------------------------
@@ -255,7 +255,7 @@ ARTNAME_PRICE_6             = 3 * ARTOSHI         # per year, 6 characters or mo
 NAME_FEE_MINERS_BPS         = 5_000
 NAME_FEE_GRANTS_BPS         = 1_200
 NAME_FEE_WINDOW             = 100
-GRANTS_ADDRESS              = ""                  # Community Grants address (mainnet: set before launch; "" = to validators)
+GRANTS_ADDRESS              = "ART1f3639e10bcbce059a12c46f6f56f1033d161319d56993af09805092215f4d50c1275d012"   # Community Grants address (consensus: a change needs a new release on every node)
 MAX_ALLOWLIST_PROOF         = 24                  # sibling hashes in a public_mint allowlist proof (2^24 addresses)
 # Vaults (rules v9, vaults.py)
 MSIG_MAX_OWNERS             = 20

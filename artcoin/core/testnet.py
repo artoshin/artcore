@@ -28,16 +28,16 @@ class TestnetConfig:
     @staticmethod
     def apply():
         # Scaled-down copy of the mainnet difficulty rules (A6): every time
-        # constant is mainnet / 60, so the real mainnet dynamics (ASERT drift
+        # constant is mainnet / 20, so the real mainnet dynamics (ASERT drift
         # correction, stall rule after a 99% hashrate loss, ...) can be
         # exercised in minutes instead of days.
         #                            mainnet   testnet
-        _c.BLOCK_TIME            = 10        #   600 s     10 s
-        _c.ASERT_HALFLIFE        = 720       # 43200 s     12 min
-        _c.STALL_THRESHOLD       = 120       #  7200 s      2 min
-        _c.STALL_STEP            = 30        #  1800 s     30 s
-        _c.MAX_FUTURE_DRIFT      = 5         #   300 s      5 s
-        _c.INITIAL_DIFFICULTY    = 20        #  26 bits    20 bits (~1 core: ~10 s/block)
+        _c.BLOCK_TIME            = 30        #   600 s     30 s   (10 s until testnet 3: 8,640 blocks a day outgrew a 1 GB server)
+        _c.ASERT_HALFLIFE        = 2_160     # 43200 s     36 min
+        _c.STALL_THRESHOLD       = 360       #  7200 s      6 min
+        _c.STALL_STEP            = 90        #  1800 s     90 s
+        _c.MAX_FUTURE_DRIFT      = 15        #   300 s     15 s
+        _c.INITIAL_DIFFICULTY    = 25        #  30 bits    25 bits (~1 core: 10-30 s/block)
         # (tokenomics parity) BLOCK_REWARD / HALVING_INTERVAL /
         # VALIDATOR_PHASE_START are NO LONGER overridden here — testnet now
         # uses the exact same values as constants.py (mainnet):
@@ -55,7 +55,7 @@ class TestnetConfig:
         _c.VALIDATOR_STAKE_MIN   = 10 * ARTOSHI        # Low stake, int artoshi
         # VALIDATOR_UNBONDING is NOT overridden: testnet uses the mainnet value (10 blocks); UNSHIELD_DELAY likewise (10 blocks)
         _c.MAX_MEMPOOL_SIZE      = 500
-        _c.COINBASE_MATURITY     = 5       # testnet: blocks come every 10 s, so 5 blocks = under a minute
+        _c.COINBASE_MATURITY     = 5       # testnet: blocks come every 30 s, so 5 blocks = 2.5 minutes
         _c.SPOOL_ACTIVATION_HEIGHT = 1000
         # set ARTCOIN_LAUNCH_TIMESTAMP (UTC seconds, the moment this testnet starts) on every node: block 1 may not be older
         import os as _os
@@ -64,10 +64,8 @@ class TestnetConfig:
         _c.ASSETS_ACTIVATION_HEIGHT = 1_100      # (mainnet 52,500)
         _c.ARTNAMES_ACTIVATION_HEIGHT = 330      # (mainnet 3,282)
         _c.ARTNFT_TRANSFER_HEIGHT = 660          # (mainnet 6,562)
-        _c.ILOCK_ACTIVATION_HEIGHT = 25_000      # InstantLock (mainnet: from its genesis)
-        _c.ILOCK_PROOF_HEIGHT = 45_000           # rules v13 slashing (mainnet: from its genesis); every node must run it before
-        _c.ART_SEED_HEIGHT = 47_000              # rules v14 art seed (mainnet: from its genesis); every node must run it before
-        _c.FAIR_MINT_ACTIVATION_HEIGHT = 20_000  # fair mint + app_fee (mainnet 52,500 with the assets)
+        # InstantLock, its slashing proof and the art seed: from the genesis, like mainnet (testnet 3 switched them on later)
+        _c.FAIR_MINT_ACTIVATION_HEIGHT = 1_100   # fair mint + app_fee, with the assets (mainnet 52,500)
         # testnet Community Grants address (the testnet operator's third wallet)
         _c.GRANTS_ADDRESS = "ART121fe1a36241f6308331ac8d621c924adad74343e503b3842411871d2f5a3b8fb300245c2"
         _c.SHIELD_ACTIVATION_HEIGHT = 1000    # earliest height (mainnet: 210,000); the pool is switched on by a governance vote

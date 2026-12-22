@@ -1,7 +1,7 @@
 # 31 — InstantLock: payments final in seconds
 
 Status: **implemented** (rules v12, Python reference and Rust core; golden vectors `docs/golden_chain_ilock.json`).
-Testnet activation at block 25,000. It replaces the InstantLock sketch in `27-chainlocks.md` section 8, which made a block
+Active from the genesis on mainnet and on testnet 4 (testnet 3: block 25,000). It replaces the InstantLock sketch in `27-chainlocks.md` section 8, which made a block
 that contradicts a lock invalid by consensus; this design does not (D5).
 
 ## 1. Goal
@@ -38,7 +38,7 @@ If too few validators are online, nothing is locked and T confirms by blocks, as
 | D8 | Lifetime | an ilock signed at height `h` is valid until its transaction is mined or the tip passes `h + MAX_REORG_DEPTH` (144) | Bounded memory; a lock older than the finality depth means nothing |
 | D9 | Fee | no extra fee | Locking must be free to be the default |
 | D10 | Validator reward | none in v1 (part of the duty); signing record unchanged | Keeps consensus small; can be added by governance later |
-| D11 | Activation | rules v12; testnet block 25,000; mainnet from genesis of the v12 rules (locks start with the ChainLock set at block 1,000 with 7+ validators) | After the fair-mint stress test on testnet |
+| D11 | Activation | rules v12; mainnet and testnet 4 from genesis of the v12 rules (locks start with the ChainLock set at block 1,000 with 4+ validators, testnet 3+) | After the fair-mint stress test on testnet |
 | D12 | Clean-up | remove the unused `pre_confirm_tx` / `is_pre_confirmed` code | It was never wired to anything |
 | D13 | Naming | users see "Instant"; the protocol name is InstantLock, the message `ilock` | |
 
@@ -96,7 +96,7 @@ Both are checked only from the evidence and the chain, so every node reaches the
 
 ### 6.1 Rules v13: only a lock that formed binds (`ILOCK_PROOF_HEIGHT`)
 
-From `ILOCK_PROOF_HEIGHT` (mainnet: genesis; testnet 3: block 45,000) `kind: "ilock_attest"` evidence also carries
+From `ILOCK_PROOF_HEIGHT` (mainnet and testnet 4: genesis; testnet 3: block 45,000) `kind: "ilock_attest"` evidence also carries
 `lock`: a list (1 to `ILOCK_PROOF_MAX_SIGS` = 256 entries) of the other validators' ilocks for the same `(S, N, T)`,
 each `{validator, pk, height, sig}`. It is valid only if the accused and the validators listed held **more than 2/3 of
 the lock weight at the height of the accused's ilock**, each listed once and each signature valid. The weights come from

@@ -27,7 +27,7 @@ def test_testnet_and_mainnet_heights():
     from artcoin.core import consensus_params
     assert "ART_SEED_HEIGHT" in consensus_params.export_dict()
     src = open(os.path.join(os.path.dirname(__file__), "artcoin", "core", "testnet.py")).read()
-    assert "_c.ART_SEED_HEIGHT = 47_000" in src
+    assert "ART_SEED_HEIGHT" not in src                       # testnet 4: from the genesis, the mainnet value
 
 
 def _rarity(z, n):

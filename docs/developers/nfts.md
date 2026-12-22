@@ -79,7 +79,7 @@ done > mint.txt
 art-assets --wait mint-batch 53c096f3466622b2 mint.txt        # 3 transactions of 100
 ```
 
-An address can queue up to 25 transactions, so this whole file can go into one block: 300 items in ~10 seconds on testnet, in
+An address can queue up to 25 transactions, so this whole file can go into one block: 300 items in ~30 seconds on testnet, in
 one block (~10 minutes) on mainnet. To let buyers mint for themselves, open a public mint instead ([launch.md](launch.md)).
 
 ## 4. Look them up

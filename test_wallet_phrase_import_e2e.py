@@ -21,7 +21,7 @@ def popup(extension, tmp_path):  # noqa: F811
         if path.startswith("/address/") and path.count("/") == 2:
             a = path.split("/")[2]
             return route.fulfill(json={"address": a, "balance": 0, "tx_count": int(a in used), "nonce": 0, "next_nonce": 1,
-                                       "nft_count": 0, "nfts": [], "txs": [], "breakdown": {"utxo": 0}, "chain_id": "f685ca41cb85test"})
+                                       "nft_count": 0, "nfts": [], "txs": [], "breakdown": {"utxo": 0}, "chain_id": "547dae78dc7dtest"})
         return route.fulfill(status=404, json={"error": "not found"})
 
     with pw.sync_playwright() as p:

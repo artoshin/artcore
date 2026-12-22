@@ -17,7 +17,8 @@ def test_normalize():
 def test_load_seeds_merges_env_file_and_extra_without_duplicates(tmp_path):
     (tmp_path / "seeds.txt").write_text("# my seeds\nfile.example.org:5000  # inline\nenv.example.org\n")
     got = S.load_seeds(False, str(tmp_path), {"ARTCOIN_SEEDS": "env.example.org:5000, other.example.org:5002"}, extra=["cli.example.org"])
-    assert got == ["cli.example.org:5000", "env.example.org:5000", "other.example.org:5002", "file.example.org:5000"]
+    assert got == ["cli.example.org:5000", "env.example.org:5000", "other.example.org:5002", "file.example.org:5000",
+                   "seed1.artcoin.network:5000"]                        # ... and the built-in one last
     assert S.load_seeds(True, None, {"ARTCOIN_SEEDS": "t.example.org"}) == ["t.example.org:5001"]     # testnet default REST port
 
 

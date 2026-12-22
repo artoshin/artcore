@@ -115,7 +115,7 @@ POST /tx/receive            body: the transaction JSON (all eleven fields)
 ```
 
 "Accepted" means "in the mempool". The transaction takes effect when a block includes it (one block on testnet is about
-10 seconds, on mainnet 10 minutes). Follow it with `GET /tx/<txid>`: a pending transaction has `"status": "pending"`, a
+30 seconds, on mainnet 10 minutes). Follow it with `GET /tx/<txid>`: a pending transaction has `"status": "pending"`, a
 confirmed one has `block_idx` and `confirmations`.
 
 ## 8. Example (Python, no ArtCoin package needed)

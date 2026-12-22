@@ -46,6 +46,9 @@ def configure():            # the constants gen_golden_chain.main() runs under
 
 
 configure()
+# The higher fee a busy mempool asks for is a policy of the Python node only (not consensus): the vectors compare the rules
+# both implementations have.
+Blockchain.MEMPOOL_FEE_MAX_MULT = 1
 WALLETS = [Wallet(f"g{i}", _entropy=hashlib.sha256(b"golden%d-%d" % (SEED, i)).digest()[:16]) for i in range(5)]
 assert [w.address for w in WALLETS] == GOLD["wallets"][:5], "wallets are not the golden ones"
 OTHER = Wallet("stranger", _entropy=hashlib.sha256(b"pool-stranger").digest()[:16])     # never funded, never a validator

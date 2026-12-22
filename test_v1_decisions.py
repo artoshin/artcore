@@ -11,7 +11,7 @@ from artcoin.core import constants as C
 OLD_TESTNET_GENESIS = "1ca3d6ff2f350e091221ff1d8b684fff64279fdbf0f2528d7fbe0da39f3b5b77"   # the old (empty-memo) genesis
 # The mainnet genesis now carries C.MAINNET_GENESIS_MEMO (the launch message). PINNED: changing a single character changes the genesis
 # hash, the chain id and every transaction hash, so this test must fail loudly if the text is touched after it was agreed.
-MAINNET_GENESIS = "e0f2397cb08c89c0dbe15027da5989fb34babdd7fa780b44fc1c4e0410130f86"
+MAINNET_GENESIS = "3cf075d0f6cac1042d3a3cf0437588ea49fe44a16efc919ecb437b407b44f5e3"
 
 
 def _shipped_constants():
@@ -68,9 +68,9 @@ def test_no_dynamic_checkpoints():
 def test_testnet_genesis_is_new_and_mainnet_genesis_carries_the_launch_message():
     test, main = Blockchain(testnet=True), Blockchain(testnet=False)
     assert main.chain[0].hash == MAINNET_GENESIS                 # mainnet genesis: the pinned launch message
-    assert main.chain[0].transactions[0].memo == C.MAINNET_GENESIS_MEMO and main.chain[0].transactions[0].memo.endswith("02/Jan/2027")
+    assert main.chain[0].transactions[0].memo == C.MAINNET_GENESIS_MEMO and main.chain[0].transactions[0].memo.startswith("US debt to the penny, ")
     assert main.chain[0].hash != OLD_TESTNET_GENESIS
-    assert main.chain_id == "e0f2397cb08cmain"
+    assert main.chain_id == "3cf075d0f6camain"
     assert test.chain[0].hash != OLD_TESTNET_GENESIS             # a restarted testnet is a different chain ...
     assert test.chain_id != "1ca3d6ff2f35test"                   # ... with a different chain id: old transactions cannot replay
     assert test.chain_id.endswith("test") and main.chain_id.endswith("main")
@@ -86,7 +86,7 @@ def test_a_database_of_another_chain_is_refused(tmp_path, monkeypatch):
     old = Blockchain(testnet=True, db_path=db)
     assert old.chain[0].hash == OLD_TESTNET_GENESIS
     old.store.close()
-    monkeypatch.setattr(C, "TESTNET_GENESIS_MEMO", "ArtCoin testnet 3")
+    monkeypatch.setattr(C, "TESTNET_GENESIS_MEMO", "ArtCoin testnet 4")
     with pytest.raises(ValueError, match="another chain"):
         Blockchain.open_db(db, testnet=True)
     with pytest.raises(ValueError, match="another chain"):
@@ -122,7 +122,7 @@ def _handshake_net(monkeypatch):
 def test_handshake_refuses_a_peer_on_another_chain(monkeypatch):
     P, net, bc, sent, Sock = _handshake_net(monkeypatch)
     for payload in ({"version": 3, "chain_id": "1ca3d6ff2f35test"},      # the OLD testnet
-                    {"version": 3, "chain_id": "1ca3d6ff2f35main"},      # mainnet
+                    {"version": 3, "chain_id": "3cf075d0f6camain"},      # mainnet
                     {"version": 3, "chain_id": bc.chain_id, "params_hash": "0" * 16},    # same chain, other consensus parameters
                     {"version": 3, "chain_id": bc.chain_id},             # software that sends no parameter hash
                     {"version": 3}):                                     # software that sends no chain id

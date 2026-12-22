@@ -23,6 +23,14 @@ InstantLock (consensus: rules v13 from `ILOCK_PROOF_HEIGHT`, testnet block 45,00
 - `tools/ilock_check.py` pays what a busy node asks; `tools/stress_spam.py --doublespend N` sends two transactions with
   one nonce to two nodes every N seconds and checks that the ChainLock keeps up; it no longer makes double spends by
   accident (a request that timed out is sent again unchanged, to the same node).
+- **Mainnet parameters.** Launch time 2027-01-05 14:38:00 UTC, initial difficulty 30 bits (was 26: the first day would have
+  had about 490 blocks instead of 144 with one CPU core), Community Grants address, seed `seed1.artcoin.network:5000`.
+  The genesis message is provisional: it gets the latest figure, and so a new chain id, before the launch
+  (`tools/set_genesis_memo.py`, `tools/release_check.py`). The Rust defaults follow (ChainLock minimum 4 included).
+- **Testnet 4.** One block every 30 s (testnet 3: 10 s), a third of the blocks to store; InstantLock and the art seed from
+  the genesis, like mainnet. New chain id `547dae78dc7dtest`: testnet 3's chain, coins and names do not carry over, its
+  database is refused, the token registry starts empty. Wallets need 0.8.1.
+- `tools/regen_vectors.sh` regenerates every golden vector in the right order.
 - **Standard keys from the seed phrase (BIP39 / BIP32 / BIP44).** New wallets derive their key at
   `m/44'/4280916'/0'/0/0` and the rescue key on a hardened branch of its own, so that hardware wallets and other wallets can
   support ART with their existing code (docs/33-seed-derivation.md, with vectors from an independent library). Python wallet,

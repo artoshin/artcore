@@ -35,8 +35,6 @@ elif GOLDEN:                                # the constants gen_golden_chain.mai
     C.SHIELD_ACTIVATION_HEIGHT = 60; C.SPOOL_ACTIVATION_HEIGHT = 60
 else:
     RegtestConfig.apply()
-if GOLDEN:                                 # the committed golden chains predate rules v14 (their art is the block hash)
-    C.ART_SEED_HEIGHT = 10 ** 18
 from artcoin.core.blockchain import Blockchain
 from artcoin.core.state_hash import state_hash
 from artcoin.network.p2p import P2PNetwork

@@ -32,7 +32,7 @@ There is no contract to write or audit and no indexer to run.
   token, a collection or an item costs nothing more.
 * **Up to 25 waiting transactions per address.** An address may queue up to 25 unconfirmed transactions, actions included;
   the node checks each one on the state the earlier ones will leave, and a block can take them all. On testnet a block comes
-  every ~10 seconds, on mainnet every ~10 minutes. For bulk work there are batch actions (100 items minted, 100 items moved
+  every ~30 seconds, on mainnet every ~10 minutes. For bulk work there are batch actions (100 items minted, 100 items moved
   or 100 token payments in one transaction) and a native public mint where buyers mint for themselves. An action that a
   block made impossible (someone else bought the item first, the listing was cancelled) is dropped from the mempool after
   that block and costs nothing.

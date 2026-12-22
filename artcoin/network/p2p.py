@@ -354,9 +354,7 @@ class P2PNetwork:
 
     # DNS seed nodes: ONLY domains the project controls. A name in this list that someone else can register points every
     # new node at the hosts of their choice (an eclipse of fresh nodes): seed.artcoin.org was listed and is not ours.
-    # Mainnet: filled in when its servers exist. The zone has a wildcard record that leads to the website's host, so a
-    # name without its own A record would resolve to a machine that is not a node.
-    DNS_SEEDS: list = []
+    DNS_SEEDS: list = ["seed1.artcoin.network"]
 
     # Testnet seed nodes
     TESTNET_SEEDS = [

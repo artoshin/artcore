@@ -8,7 +8,7 @@
 #  - run it on its OWN server; never reuse a testnet chain.db or testnet wallets
 #  - a domain + HTTPS is mandatory (deploy/Caddyfile.testnet, block A, port 5000)
 #  - offsite backups configured AND a restore tested (docs/01-vps-deploy.md)
-#  - launch parameters decided (INITIAL_DIFFICULTY = 26 bits (constants.py): decide the launch value before genesis)
+#  - launch parameters decided (INITIAL_DIFFICULTY, LAUNCH_TIMESTAMP, genesis memo: tools/release_check.py)
 #
 # Install:   sudo cp deploy/artcoin-mainnet.service /etc/systemd/system/artcoin-mainnet.service
 #            sudo systemctl daemon-reload && sudo systemctl enable --now artcoin-mainnet

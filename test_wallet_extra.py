@@ -119,11 +119,11 @@ def test_testnet_config_overrides_propagate_live():
     from artcoin.core.testnet import TestnetConfig
     original_difficulty = C.INITIAL_DIFFICULTY
     TestnetConfig.apply()
-    # Scaled-down copy of the mainnet difficulty rules (mainnet / 60):
-    assert C.INITIAL_DIFFICULTY == 20
-    assert C.BLOCK_TIME == 10
-    assert C.ASERT_HALFLIFE == 720
-    assert (C.STALL_THRESHOLD, C.STALL_STEP, C.MAX_FUTURE_DRIFT) == (120, 30, 5)
+    # Scaled-down copy of the mainnet difficulty rules (mainnet / 20):
+    assert C.INITIAL_DIFFICULTY == 25
+    assert C.BLOCK_TIME == 30
+    assert C.ASERT_HALFLIFE == 2160
+    assert (C.STALL_THRESHOLD, C.STALL_STEP, C.MAX_FUTURE_DRIFT) == (360, 90, 15)
     # (tokenomics parity) testnet no longer overrides BLOCK_REWARD --
     # it now uses the same mainnet value (50 ART) so testnet and mainnet
     # tokenomics are identical (see core/testnet.py's TestnetConfig.apply()

@@ -271,20 +271,20 @@ def test_mainnet_defaults_match_the_agreed_profile():
     import importlib
     import artcoin.core.constants as consts
     fresh = importlib.reload(consts) if False else consts
-    # (conftest lowers INITIAL_DIFFICULTY for unit tests; the shipped default is 26)
+    # (conftest lowers INITIAL_DIFFICULTY for unit tests; the shipped default is 30)
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "artcoin", "core", "constants.py")).read()
-    assert "INITIAL_DIFFICULTY  = 26" in src
+    assert "INITIAL_DIFFICULTY  = 30" in src
     assert (C.BLOCK_TIME, C.ASERT_HALFLIFE, C.STALL_THRESHOLD, C.STALL_STEP,
             C.MAX_FUTURE_DRIFT) == (600, 43_200, 7_200, 1_800, 300)
 
 
-def test_testnet_profile_is_mainnet_scaled_by_60():
+def test_testnet_profile_is_mainnet_scaled_by_20():
     mainnet = (C.BLOCK_TIME, C.ASERT_HALFLIFE, C.STALL_THRESHOLD, C.STALL_STEP)
     TestnetConfig.apply()
     scaled = (C.BLOCK_TIME, C.ASERT_HALFLIFE, C.STALL_THRESHOLD, C.STALL_STEP)
-    assert tuple(a // 60 for a in mainnet) == scaled
-    assert C.MAX_FUTURE_DRIFT == 5
+    assert tuple(a // 20 for a in mainnet) == scaled
+    assert C.MAX_FUTURE_DRIFT == 15
 
 
 # -- persistence / reorg keep the difficulty state ------------------------------

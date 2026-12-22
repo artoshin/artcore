@@ -66,7 +66,7 @@ def test_primitives_match_python(tmp_path):
     assert out[0] == ringsig.key_image(secrets[0], pk).hex()
     assert out[1] == pk.hex()
     assert out[2] == ringsig.hash_to_point(pk).format().hex()
-    cid = "e0f2397cb08cmain"
+    cid = "3cf075d0f6camain"
     out = json.loads(run_js(core, f"console.log(JSON.stringify([RING.shieldMessage('{cid}', 100000000, 'ART1abc', 5, 'ART1rel'),"
                                   f"RING.spoolMessage('{cid}', 'withdraw', 'ART1val', 10, 'ART1abc', 0, 'ART1rel')]))"))
     assert out[0] == shield.withdraw_message(cid, 100000000, "ART1abc", 5, "ART1rel").hex()
@@ -162,14 +162,14 @@ def test_note_files_are_validated(tmp_path):
 @needs_node
 def test_chain_pin_refuses_another_chain(tmp_path):
     core = build_js(tmp_path)
-    main = "e0f2397cb08cmain"
+    main = "3cf075d0f6camain"
     from artcoin import Blockchain
     assert Blockchain(testnet=False).chain_id == main                        # the pin in the wallet IS the real mainnet chain id
-    assert Blockchain(testnet=True).chain_id == "f685ca41cb85test"           # ... and the real testnet one
+    assert Blockchain(testnet=True).chain_id == "547dae78dc7dtest"           # ... and the real testnet one
     body = f"""
       const t = (id) => {{ try {{ assertPinnedChain(id); return 'ok'; }} catch (e) {{ return e.message.slice(0, 18); }} }};
-      const out = [t('{main}'), t('f685ca41cb85test'), t('')];                        // default network = mainnet
-      localStorage.setItem(LS_NETWORK, 'testnet'); out.push(t('f685ca41cb85test'), t('{main}'));
+      const out = [t('{main}'), t('547dae78dc7dtest'), t('')];                        // default network = mainnet
+      localStorage.setItem(LS_NETWORK, 'testnet'); out.push(t('547dae78dc7dtest'), t('{main}'));
       localStorage.setItem(LS_NETWORK, 'custom'); out.push(t('anything'));            // custom without a chain id: refuses
       localStorage.setItem(LS_CUSTOM_CHAIN, 'regtest123'); out.push(t('regtest123'), t('regtest124'));
       console.log(JSON.stringify(out));"""

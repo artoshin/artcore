@@ -37,6 +37,8 @@ Please read this notice before you run the software, hold ART or use any service
 
 * Mining, staking and validator rewards are not guaranteed. They depend on the network, other participants and the
   rules in force. Hardware, electricity and hosting cost money; a validator can lose rewards and reputation.
+* In the first weeks most blocks are expected to be mined by the project's own server and computers: few others may be
+  mining yet. Anyone can mine from the first block, with the same software and rules; no coins exist before it.
 * In the first months, the network's first validators are run by the project's contributors (the ChainLock minimum is
   four validators; white paper section 11.1). Their share falls as independent validators join. The public nodes listed
   by the project are a convenience, not the network: anyone can run a node.

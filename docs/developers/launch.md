@@ -136,12 +136,12 @@ There is no on-chain allowlist. Common patterns:
 
 ## Planning numbers
 
-| Work | Transactions | Testnet (~10 s blocks) | Mainnet (~10 min blocks) |
+| Work | Transactions | Testnet (~30 s blocks) | Mainnet (~10 min blocks) |
 |---|---|---|---|
 | mint 1,000 items (creator) | 10 batches | 1 block | 1 block |
 | public mint of 1,000 items, 2 per buyer | 500 buyers | as fast as buyers send | as fast as buyers send |
 | airdrop to 2,500 addresses | 25 multisends | 1 block | 1 block |
-| list 1,000 items from one address | 1,000 | ~40 blocks (~7 min) | ~40 blocks (~7 h) |
+| list 1,000 items from one address | 1,000 | ~40 blocks (~20 min) | ~40 blocks (~7 h) |
 
 A block holds about 1 MB, so very large batches from many people at once may spill into the next blocks; fees decide the order.
 

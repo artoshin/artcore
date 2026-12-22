@@ -110,7 +110,7 @@ impl Params {
             block_reward: 50 * ARTOSHI,
             halving_interval: 210_000,
             max_supply: 21_000_000 * ARTOSHI,
-            initial_difficulty_bits: 26,
+            initial_difficulty_bits: 30,
             min_difficulty_bits: 1,
             block_time: 600,
             asert_halflife: 43_200,
@@ -157,14 +157,14 @@ impl Params {
             ilock_proof_height: 0,               // rules v13 evidence: from the mainnet's genesis
             art_seed_height: 0,                  // rules v14 art seed: from the mainnet's genesis
             ilock_proof_max_sigs: 256,
-            grants_address: String::new(),
+            grants_address: "ART1f3639e10bcbce059a12c46f6f56f1033d161319d56993af09805092215f4d50c1275d012".to_string(),
             shield_activation_height: 210_000, // EARLIEST height; the pool also needs governance (feature_governance)
             shield_cap_bps: 500,
             spool_cap_bps: 500,
-            chainlock_min_validators: 7,
+            chainlock_min_validators: 4,
             chainlock_depth: 6,
             slash_bps: 1_000,
-            launch_timestamp: 1_799_000_105, // 2027-01-03 18:15:05 UTC (`C.LAUNCH_TIMESTAMP`)
+            launch_timestamp: 1_799_159_880, // 2027-01-05 14:38:00 UTC (`C.LAUNCH_TIMESTAMP`)
             launch_window: 21_600,
             coinbase_maturity: 100,
             unshield_delay: 10,
@@ -307,9 +307,9 @@ impl Params {
 }
 
 /// Testnet genesis tag (`C.TESTNET_GENESIS_MEMO`): the memo of the testnet genesis coinbase. Mainnet: empty.
-pub const TESTNET_GENESIS_MEMO: &str = "ArtCoin testnet 3";
+pub const TESTNET_GENESIS_MEMO: &str = "ArtCoin testnet 4";
 /// Mainnet genesis message (`C.MAINNET_GENESIS_MEMO`): part of the genesis coinbase, so of the genesis hash and the chain id.
-pub const MAINNET_GENESIS_MEMO: &str = "ART is money. NFT is art. Tokens are economies. DEX is the market. Shield is privacy. Work becomes art, art becomes value. Hold is not enough: mine, collect, create, trade. The early ones shape the new system. 02/Jan/2027";
+pub const MAINNET_GENESIS_MEMO: &str = "US debt to the penny, 17/Dec/2026: $40,859,375,553,777.73. That is $119,547 for every person in America. World debt: $372 trillion. A dollar of 1913 buys 3 cents. Their money has no limit. ART has one: 21,000,000. The doors stay narrow. So we build differently: open to everyone, where value returns to those who create it. Work becomes art, art becomes value. Make a Difference. Happy Birthday, Artoshi.";
 
 /// The Community Grants address from its six parameter integers (`consensus_params.grants_address_ints`): 12 hex digits
 /// each after "ART1"; all zero = none.

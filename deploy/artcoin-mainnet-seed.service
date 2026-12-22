@@ -4,10 +4,10 @@
 #
 # A seed does not mine and keeps its P2P port (REST port + 1000) open to the internet:   ufw allow 6000/tcp
 # Its REST side stays on 127.0.0.1 behind Caddy (deploy/Caddyfile) like every mainnet node.
-# Monitor all seeds from outside:  python3 tools/seed_check.py seed1.example.org:5000 seed2.example.org:5000 seed3.example.org:5000
+# Monitor all seeds from outside:  python3 tools/seed_check.py seed1.artcoin.network:5000
 #
 # Install:   sudo cp deploy/artcoin-mainnet-seed.service /etc/systemd/system/
-#            edit ARTCOIN_SEEDS below (the OTHER seeds; this node's own address is recognised and skipped)
+#            (the seeds come from artcoin/network/seeds.py; add others with Environment=ARTCOIN_SEEDS=host:5000,host:5000)
 #            sudo systemctl daemon-reload && sudo systemctl enable --now artcoin-mainnet-seed
 [Unit]
 Description=ArtCoin MAINNET seed node (no mining, P2P open)
@@ -27,7 +27,6 @@ Environment=PYTHONUNBUFFERED=1
 Environment=ARTCOIN_PORT=5000
 Environment=ARTCOIN_NO_MINE=1
 Environment=ARTCOIN_TRUST_PROXY=1
-Environment=ARTCOIN_SEEDS=seed1.example.org:5000,seed2.example.org:5000,seed3.example.org:5000
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict

@@ -4,7 +4,7 @@ import { signTransaction, createdId } from './tx.js';
 import { actions } from './actions.js';
 
 /** Genesis hash[:12] + "main"/"test". A client refuses to sign for any other chain unless told otherwise. */
-export const CHAINS = { mainnet: 'e0f2397cb08cmain', testnet: 'f685ca41cb85test' };
+export const CHAINS = { mainnet: '3cf075d0f6camain', testnet: '547dae78dc7dtest' };
 export const NODES = { mainnet: 'https://explorer.artcoin.network', testnet: 'https://seed1.artcoin.network' };
 /** Unconfirmed transactions the node queues per address. */
 export const MEMPOOL_PER_ADDRESS = 25;
