@@ -9,6 +9,9 @@ pictures are read inside the page (`vendor/jsqr.js`, jsQR 1.4.0, Apache-2.0) and
   it:** write the recovery phrase down first.
 * No screenshots or recent-apps preview while a recovery phrase or private key is on the screen.
 * `artcoin:` payment requests tapped in another app open the wallet with the Send form filled; nothing is sent without the review.
+* **Fingerprint unlock** (Android 9 or newer, off until it is turned on in Settings): the wallet password is kept encrypted with a
+  Keystore key that works only after an accepted fingerprint. A newly added fingerprint cancels it; the password always works.
+* A new recovery phrase is checked: the app asks for two of its words.
 * Links open in the phone's browser; the app itself shows nothing but the wallet.
 * Android 8.0 or newer.
 

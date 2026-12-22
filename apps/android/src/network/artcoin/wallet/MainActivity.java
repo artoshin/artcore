@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONObject;
 
 /**
  * The ArtCoin wallet as an Android app: one WebView that shows the wallet's own files, packed in the APK, and nothing else.
@@ -43,6 +44,7 @@ public class MainActivity extends Activity {
     private static final int ASK_CAMERA = 1;
     private WebView web;
     private final AtomicReference<String> link = new AtomicReference<>();   // read once by the page
+    private Fingerprint finger;
     private PermissionRequest camera;                 // the page's request while Android asks the user
 
     @Override
@@ -51,6 +53,7 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.WHITE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);         // until the page says what it shows
+        finger = new Fingerprint(this);
         web = new WebView(this);
         web.setBackgroundColor(Color.WHITE);
         web.setFilterTouchesWhenObscured(true);                              // no taps through another app's overlay
@@ -196,6 +199,45 @@ public class MainActivity extends Activity {
 
     /** Called by app.js, the only page this WebView shows. */
     private final class Bridge {
+        /** Fingerprint unlock: "none" (not possible on this phone), "off" or "on". */
+        @JavascriptInterface
+        public String bioState() {
+            return finger.state();
+        }
+
+        /** Asks for the fingerprint, then answers with artBio(password or null, error): saves the password given, or reads the saved one. */
+        @JavascriptInterface
+        public void bio(final String password) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Fingerprint.Done to = new Fingerprint.Done() {
+                        @Override
+                        public void done(String pw, String error) {
+                            web.evaluateJavascript("artBio(" + (pw == null ? "null" : JSONObject.quote(pw)) + "," + JSONObject.quote(error) + ")", null);
+                        }
+                    };
+                    if (password != null && password.length() > 0) finger.save(password, to);
+                    else finger.load(to);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void bioOff() {
+            finger.forget();
+        }
+
+        @JavascriptInterface
+        public void share(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null));
+                }
+            });
+        }
+
         @JavascriptInterface
         public String link() {
             String u = link.getAndSet(null);

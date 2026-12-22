@@ -7,7 +7,8 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 ArtCoin Wallet for Android, and payment links that work wherever they are pasted (no consensus change):
 
 - **`apps/android`: the wallet as an Android app** with the mainnet and the testnet: QR scanner (addresses, ArtNames, payment
-  requests), `artcoin:` links from other apps, back button, no screenshots of secrets, keys encrypted in the app's private
+  requests), fingerprint unlock, sharing of addresses and payment links, a check that the recovery phrase was written down,
+  `artcoin:` links from other apps, back button, no screenshots of secrets, keys encrypted in the app's private
   storage. Built with `build.sh`, signed with a key made by `new_key.sh`.
 - **Payment links are understood with text around them**: a sentence, quotes or a full stop after the link, `&amp;`, a missing
   `https://`, an explorer address page, an address broken over two lines. The full web wallet did not know payment links at

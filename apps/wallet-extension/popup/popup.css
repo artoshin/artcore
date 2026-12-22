@@ -109,7 +109,7 @@ label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin:14p
 .menu{position:absolute;top:50px;right:10px;background:#fff;border:1px solid var(--line);box-shadow:0 14px 30px -18px rgba(0,0,0,.35);z-index:10;min-width:220px;padding:4px}
 .menu button{display:block;width:100%;text-align:left;padding:10px 12px;font-size:13px}
 .menu button:hover{background:var(--soft)}
-.toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:8px 14px;font-size:12px;opacity:0;transition:.2s;pointer-events:none;z-index:20}
+.toast{position:absolute;left:50%;bottom:88px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:8px 14px;font-size:12px;opacity:0;transition:.2s;pointer-events:none;z-index:20}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .site-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
 .site-row span{word-break:break-all}
@@ -227,3 +227,6 @@ body.web.app #app{max-width:none;height:100%;border:0;box-shadow:none}
 #scan p,#scan .btn{position:relative;margin:0;text-align:center}
 #scan .btn{background:#fff;color:#111;max-width:360px;width:100%}
 .empty .btn{width:auto;margin:16px auto 0;padding:10px 18px}
+.tnet{background:#FFF3D6;color:#6b4a00;text-align:center;font-size:12px;padding:6px}
+#u-bio{margin-top:0}
+#quiz{background:#fff}

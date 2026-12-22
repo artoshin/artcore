@@ -1,4 +1,6 @@
 """The web wallet's page for the app: app.js first, and a policy without plain-http nodes.  pack_web.py wallet.html app.js PROFILE OUTDIR"""
+import json
+import os
 import re
 import sys
 
@@ -14,4 +16,7 @@ js = open(app, encoding="utf-8").read()
 assert js.count("testnetOnly: true") == 1
 if profile == "release":
     js = js.replace("testnetOnly: true", "testnetOnly: false")
+version = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "wallet-extension", "static", "manifest.json")))["version"]
+assert js.count("'VERSION'") == 1
+js = js.replace("'VERSION'", f"'{version}'")
 open(f"{out}/w/app.js", "w", encoding="utf-8").write(js)

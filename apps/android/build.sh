@@ -43,8 +43,10 @@ cat > $B/res/mipmap-anydpi-v26/ic_launcher.xml <<'XML'
 XML
 aapt package -f -M AndroidManifest.xml -S $B/res -A $B/assets -I "$JAR" -F $B/unsigned.apk -0 arsc --rename-manifest-package "$PKG" \
   --min-sdk-version 26 --target-sdk-version 34 --version-code "$CODE" --version-name "$NAMEV"
-javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$JAR" -d $B/classes $(find src -name '*.java') 2>&1 | grep -v "^Note\|^Picked up" || true
-[ -f $B/classes/network/artcoin/wallet/MainActivity.class ] || { echo "javac failed" >&2; exit 1; }
+mkdir -p $B/stubs
+javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$JAR" -d $B/stubs $(find stubs -name '*.java') 2>&1 | grep -v "^Note\|^Picked up" || true
+javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$JAR" -classpath $B/stubs -d $B/classes $(find src -name '*.java') 2>&1 | grep -v "^Note\|^Picked up" || true
+[ -f $B/classes/network/artcoin/wallet/MainActivity.class ] && [ -f $B/classes/network/artcoin/wallet/Fingerprint.class ] || { echo "javac failed" >&2; exit 1; }
 if command -v d8 >/dev/null; then d8 --min-api 26 --lib "$JAR" --output $B $(find $B/classes -name '*.class')
 else dalvik-exchange --dex --min-sdk-version=26 --output=$B/classes.dex $B/classes; fi
 (cd $B && aapt add unsigned.apk classes.dex >/dev/null)

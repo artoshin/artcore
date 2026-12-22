@@ -17,7 +17,9 @@ pw = pytest.importorskip("playwright.sync_api")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ORIGIN, SEED = "https://appassets.androidplatform.net", "https://seed1.artcoin.network"
 PASSWORD = "correct horse battery"
-BRIDGE = "window.calls = []; window.ArtApp = { copy: (t, s) => calls.push(['copy', t, s]), open: (u) => calls.push(['open', u]), secure: (o) => calls.push(['secure', o]) };"
+BRIDGE = """window.calls = []; window.ArtApp = { copy: (t, s) => calls.push(['copy', t, s]), open: (u) => calls.push(['open', u]), secure: (o) => calls.push(['secure', o]),
+  share: (t) => calls.push(['share', t]), bioState: () => sessionStorage.fp ? 'on' : 'off', bioOff: () => sessionStorage.removeItem('fp'),
+  bio: (pw) => { calls.push(['bio', !!pw]); if (pw) sessionStorage.fp = pw; setTimeout(() => window.fpError ? artBio(null, window.fpError) : artBio(sessionStorage.fp, ''), 30); } };"""
 
 
 CAMERA = """(text) => { const q = qrcode(0, 'M'); q.addData(text); q.make(); const n = q.getModuleCount(), k = 6, c = document.createElement('canvas');
@@ -105,13 +107,20 @@ def test_the_app_creates_imports_sends_and_goes_back(live, files, tmp_path):  # 
         assert w.evaluate("calls.filter(c => c[0] === 'secure').pop()") == ["secure", True]        # no screenshots of the phrase
         assert back() is True and w.is_visible("#s-seed.on")
         words = " ".join(w.eval_on_selector_all("#seedWords li", "l => l.map(x => x.textContent)"))
-        w.check("#seedOk"); w.click("#seedDone"); w.wait_for_selector("#s-home.on", timeout=20000)
+        w.check("#seedOk"); w.click("#seedDone"); w.wait_for_selector("#quiz")
+        for bad in (True, False):                                          # two of the words are asked
+            for lab, box in zip(w.query_selector_all("#quiz label"), w.query_selector_all("#quiz input")):
+                box.fill("zebra" if bad else " " + words.split()[int(lab.text_content().split()[1]) - 1].upper())
+            shot("2-quiz"); w.click("#quiz .btn.primary")
+            assert w.is_visible("#quiz") is bad
+        w.wait_for_selector("#s-home.on", timeout=20000)
         assert w.evaluate("S.address") == Wallet.from_seed_phrase("x", words).address
         w.wait_for_timeout(100)
         assert w.evaluate("calls.filter(c => c[0] === 'secure').pop()") == ["secure", False]
         assert "Mainnet" in w.text_content("#h-net")                       # a new wallet starts on the mainnet
         w.wait_for_function("() => document.getElementById('t-ast').textContent.includes('not started yet') || Date.now() / 1000 > MAINNET_LAUNCH", timeout=30000); shot("3-mainnet")
         w.evaluate("switchNetwork('testnet')"); w.wait_for_function("() => document.getElementById('h-net').textContent.includes('Testnet')")
+        w.wait_for_selector(".tnet:not(.hidden)")
 
         w.evaluate("show('import'); prepPw('i')")                          # a wallet with coins
         w.fill("#i-secret", e.miner.private_key_hex + e.miner.rescue_commitment_hex); w.fill("#i-p1", PASSWORD); w.click("#i-go")
@@ -174,6 +183,17 @@ def test_the_app_creates_imports_sends_and_goes_back(live, files, tmp_path):  # 
         assert w.evaluate("Object.keys(NET_NODES)") == ["testnet", "mainnet"]
         w.evaluate("openUrl('https://testnet-explorer.artcoin.network/')")
         assert ["open", "https://testnet-explorer.artcoin.network/"] in w.evaluate("calls")
+        w.evaluate("show('receive')"); w.click("#q-copy + .btn"); assert w.evaluate("calls.filter(c => c[0] === 'share').pop()") == ["share", e.miner.address]
+        # the fingerprint: turned on with the password, then it opens the wallet by itself; an error leaves the password
+        w.evaluate("show('settings')"); shot("9-settings")
+        assert w.query_selector("#st-sites:not(.hidden)") is None and "ArtCoin Wallet 1." in w.text_content("#s-settings")
+        w.fill("#bio-pw", "wrong password"); w.click("#bio-go"); w.wait_for_function("() => document.getElementById('bio-err').textContent === 'Wrong password'")
+        w.fill("#bio-pw", PASSWORD); w.click("#bio-go"); w.wait_for_function("() => document.getElementById('bio-go').textContent === 'Turn off'")
+        w.locator("#bio-go").scroll_into_view_if_needed(); shot("9-settings2")
+        w.evaluate("lock()"); w.wait_for_selector("#s-home.on", timeout=20000)
+        w.evaluate("() => { window.fpError = 'Too many attempts'; lock(); }"); w.wait_for_function("() => document.getElementById('u-err').textContent === 'Too many attempts'"); shot("9-unlock")
+        w.evaluate("() => { window.fpError = ''; }"); w.click("#u-bio"); w.wait_for_selector("#s-home.on", timeout=20000)
+        w.evaluate("show('settings')"); w.click("#bio-go"); assert w.evaluate("ArtApp.bioState()") == "off"
         w.reload(); w.wait_for_selector("#s-home.on, #s-unlock.on", timeout=15000)
         assert w.evaluate("getIndex().length") == 2                        # both wallets are still there, encrypted
         assert e.miner.private_key_hex not in json.dumps(w.evaluate("Object.assign({}, localStorage)"))
