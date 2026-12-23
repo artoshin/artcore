@@ -74,7 +74,7 @@ def _attested_block(bc, miner, ws):
     return tip
 
 
-def test_no_locks_below_the_minimum_validator_count_and_weights_are_boosted_and_capped():
+def test_no_locks_below_the_minimum_validator_count_and_weights_are_boosted_and_capped(monkeypatch):
     bc = Blockchain(testnet=True)
     m = Wallet("m")
     for _ in range(8):
@@ -86,9 +86,58 @@ def test_no_locks_below_the_minimum_validator_count_and_weights_are_boosted_and_
         _mine(bc2, m.address)
     ws = _validators(bc2, n=4, boosts=[0, 50, 100, 0], stakes=[100, 100, 100, 100])
     w = bc2.lock_weights()
-    # raw (100 + boost) x stake = 100 : 150 : 200 : 100; the 200 holds more than 1/3 of 550 and is capped at 175
-    assert [w[x.address] for x in ws] == [100 * 100 * ART, 150 * 100 * ART, 175 * 100 * ART, 100 * 100 * ART]
-    assert 3 * max(w.values()) <= sum(w.values())
+    # raw (100 + boost) x stake = 100 : 150 : 200 : 100; the 200 holds more than 30 % of 550 and is capped at 150 (rules v17)
+    assert [w[x.address] for x in ws] == [100 * 100 * ART, 150 * 100 * ART, 150 * 100 * ART, 100 * 100 * ART]
+    assert "30 %" in bc2.chainlock_status()["quorum"]
+    monkeypatch.setattr(C, "RULES_V17_HEIGHT", bc2.height + 1)              # before its height: 1/3, that is 175
+    assert bc2.lock_weights()[ws[2].address] == 175 * 100 * ART and "1/3" in bc2.chainlock_status()["quorum"]
+
+
+def test_v17_whichever_validator_is_offline_the_others_can_lock():
+    import random
+    cap, rnd = Blockchain.cap_lock_weights, random.Random(17)
+    m = lambda *v: {f"v{i}": x for i, x in enumerate(v)}
+    assert cap(m(100, 150, 200, 100), 3, 10) == m(100, 150, 150, 100)          # the same numbers as forks.rs
+    assert cap(m(1_000_000, 100, 100, 100), 3, 10) == m(128, 100, 100, 100)
+    assert cap(m(5000, 5000, 5000, 7), 3, 10) == m(21, 21, 21, 7)
+    for i in range(20_000):
+        num, den = ((3, 10), (1, 3))[i % 2]
+        ws = m(*(int(10 ** rnd.uniform(0, 4 if i % 4 < 2 else 20)) for _ in range(rnd.randint(4, 12))))
+        w = cap(ws, num, den)
+        c, t = max(w.values()), sum(w.values())
+        assert den * c <= num * t and all(w[a] == min(ws[a], c) for a in ws)
+        if c < max(ws.values()):                                                # capped: c is the largest that fits
+            assert den * (c + 1) > num * sum(min(x, c + 1) for x in ws.values())
+        if den == 10:
+            assert all(3 * (t - x) > 2 * t for x in w.values()), "one offline: the others can lock"
+        assert 3 * sum(sorted(w.values())[-2:]) <= 2 * t, "two never can"
+
+
+@pytest.mark.parametrize("v17", [True, False])
+def test_v17_locks_go_on_while_the_largest_validator_is_offline(monkeypatch, v17):
+    """Testnet 4, 23 December: one validator held 1/3, so while it was offline the other three had exactly 2/3: no lock."""
+    monkeypatch.setattr(C, "RULES_V17_HEIGHT", 1 if v17 else 10 ** 9)
+    bc = Blockchain(testnet=True)
+    m = Wallet("m")
+    for _ in range(8):
+        _mine(bc, m.address)
+    ws = _validators(bc, n=4, stakes=[50_000, 1000, 1000, 1000])
+    tip = _attested_block(bc, m.address, ws[1:])
+    for _ in range(C.CHAINLOCK_DEPTH):
+        _mine(bc, m.address)
+    assert bc.locked_height == (tip.index if v17 else 0)
+
+
+def test_chainlock_status_counts_validators_below_the_minimum():
+    """GitHub issue 4: with fewer validators than a lock needs, /chainlock said 0 as if none were registered."""
+    bc = Blockchain(testnet=True)
+    m = Wallet("m")
+    for _ in range(8):
+        _mine(bc, m.address)
+    assert bc.chainlock_status()["eligible_validators"] == 0
+    _validators(bc, n=1)
+    s = bc.chainlock_status()
+    assert (s["enabled"], s["validators"], s["eligible_validators"], s["total_weight"]) == (False, 0, 1, 0)
 
 
 def test_cap_lock_weights_keeps_every_validator_at_or_below_a_third():

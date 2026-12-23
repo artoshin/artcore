@@ -279,12 +279,32 @@ fn lock_weights_are_capped_at_a_third() {
     use artcoin_consensus::fork::cap_lock_weights;
     let m = |v: &[(&str, u128)]| v.iter().map(|(a, w)| (a.to_string(), *w)).collect::<std::collections::BTreeMap<String, u128>>();
     // the testnet of 6 Dec 2026: one validator held 99.3 % of the weight (same numbers as test_chainlock.py)
-    assert_eq!(cap_lock_weights(&m(&[("v1", 495 * 5030), ("v2", 305 * 40), ("v3", 290 * 20)])), m(&[("v1", 5800), ("v2", 5800), ("v3", 5800)]));
-    assert_eq!(cap_lock_weights(&m(&[("a", 5), ("b", 5), ("c", 5)])), m(&[("a", 5), ("b", 5), ("c", 5)]));
-    assert_eq!(cap_lock_weights(&m(&[("a", 100), ("b", 150), ("c", 200), ("d", 100)])), m(&[("a", 100), ("b", 150), ("c", 175), ("d", 100)]));
+    assert_eq!(cap_lock_weights(&m(&[("v1", 495 * 5030), ("v2", 305 * 40), ("v3", 290 * 20)]), 1, 3), m(&[("v1", 5800), ("v2", 5800), ("v3", 5800)]));
+    assert_eq!(cap_lock_weights(&m(&[("a", 5), ("b", 5), ("c", 5)]), 1, 3), m(&[("a", 5), ("b", 5), ("c", 5)]));
+    assert_eq!(cap_lock_weights(&m(&[("a", 100), ("b", 150), ("c", 200), ("d", 100)]), 1, 3), m(&[("a", 100), ("b", 150), ("c", 175), ("d", 100)]));
     for v in [m(&[("a", 7)]), m(&[("a", 7), ("b", 1)]), m(&[("a", 9), ("b", 3), ("c", 2), ("d", 1), ("e", 1)])] {
-        let w = cap_lock_weights(&v);
+        let w = cap_lock_weights(&v, 1, 3);
         let t: u128 = w.values().sum();
         assert!(w.values().all(|x| 3 * x <= t));
+    }
+}
+
+#[test]
+fn rules_v17_cap_every_validator_at_30_percent() {
+    use artcoin_consensus::fork::cap_lock_weights;
+    let m = |v: &[u128]| v.iter().enumerate().map(|(i, w)| (format!("v{i}"), *w)).collect::<std::collections::BTreeMap<String, u128>>();
+    // the same numbers as test_chainlock.py
+    assert_eq!(cap_lock_weights(&m(&[100, 150, 200, 100]), 3, 10), m(&[100, 150, 150, 100]));
+    assert_eq!(cap_lock_weights(&m(&[1_000_000, 100, 100, 100]), 3, 10), m(&[128, 100, 100, 100]));
+    assert_eq!(cap_lock_weights(&m(&[5000, 5000, 5000, 7]), 3, 10), m(&[21, 21, 21, 7]));
+    // whichever one is offline, the others hold more than 2/3
+    let mut x: u64 = 7;
+    for n in 4..40usize {
+        for _ in 0..50 {
+            let v: Vec<u128> = (0..n).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); 1 + ((x >> 20) as u128 >> ((x >> 58) as u32 % 40)) }).collect();
+            let w = cap_lock_weights(&m(&v), 3, 10);
+            let t: u128 = w.values().sum();
+            assert!(w.values().all(|c| *c > 0 && 3 * (t - c) > 2 * t), "{v:?}");
+        }
     }
 }

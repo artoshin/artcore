@@ -508,20 +508,24 @@ function renderStake() {
   const stakes = (st && st.stakes) || [];
   let staked = 0n, ownExtra = 0n;
   // a validator's stake on itself is its own stake, not a delegation: the registration stake is
-  // registered_validator_stake and every later `stake` to itself is listed among its stakes
-  stakes.filter(x => x.validator === S.address).forEach(x => { ownExtra += artToArtoshi(String(x.amount)); });
-  const list = stakes.filter(x => x.validator !== S.address)
-    .map(x => { const a = artToArtoshi(String(x.amount)); staked += a; return { v: x.validator, a }; });
-  const own = big(b.registered_validator_stake) + ownExtra;
+  // registered_validator_stake (back only when the validator exits) and every later `stake` to itself is listed among
+  // its stakes and can be unstaked like any other
+  const list = stakes.map(x => {
+    const a = artToArtoshi(String(x.amount)), own = x.validator === S.address;
+    if (own) ownExtra += a; else staked += a;
+    return { v: x.validator, a, own };
+  }).sort((x, y) => y.own - x.own);
+  const reg = big(b.registered_validator_stake), own = reg + ownExtra;
   const unb = b.unbonding !== undefined ? big(b.unbonding) : big(b.locked) - staked - own;
   const rew = big(b.unclaimed_staker_rewards) + big(b.unclaimed_validator_earnings);
   $('k-staked').textContent = '₳' + fmtArt(staked) + (own > 0n ? ' (+₳' + fmtArt(own) + ' own validator stake)' : '');
   $('k-unb').textContent = '₳' + fmtArt(unb > 0n ? unb : 0n);
   $('k-rew').textContent = '₳' + fmtArt(rew);
   $('k-claim').classList.toggle('hidden', rew <= 0n);
-  $('k-list').innerHTML = list.length ? list.map((x, i) => `<div class="mystk"><span class="dot-id" style="background:${avatar(x.v)}"></span><div class="mid"><div>${esc(vname(x.v))}</div><div class="mono">${esc(short(x.v))}</div></div>
+  $('k-list').innerHTML = list.length ? list.map((x, i) => `<div class="mystk"><span class="dot-id" style="background:${avatar(x.v)}"></span><div class="mid"><div>${esc(vname(x.v))}${x.own ? ' <span class="muted">(yours)</span>' : ''}</div><div class="mono">${esc(short(x.v))}</div></div>
       <b>₳${esc(fmtArt(x.a))}</b> <button class="link small" data-unstake="${i}">Unstake</button> <button class="link small" data-addto="${i}">Add</button></div>`).join('')
-    : '<p class="muted small">You are not staking yet.</p>';
+    : own > 0n ? '' : '<p class="muted small">You are not staking yet.</p>';
+  if (reg > 0n) $('k-list').innerHTML += `<p class="muted small" style="margin-top:8px">₳${esc(fmtArt(reg))} is your validator's registration stake. It returns when the validator exits.</p>`;
   renderStake.list = list;
 }
 function openPick() { $('v-q').value = ''; renderPick(true); }

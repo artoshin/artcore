@@ -316,5 +316,108 @@ def build_proof():
           ", ".join(f"{r['name']} ({r['py_error'][:50]})" for r in out["rejects"]))
 
 
+V_H, V_END = 107, 112                # rules v17 from block V_H on
+
+
+def build_v17():
+    """Rules v17: four validators, one of them holding most of the stake. The same three signatures without the large one are
+    exactly 2/3 of the weight before RULES_V17_HEIGHT (no lock) and 70 % from it on (a lock): evidence for a promise made
+    before that height is refused, the same evidence for a promise made at it is accepted."""
+    C.INITIAL_DIFFICULTY = 4
+    C.LAUNCH_TIMESTAMP = 1_699_999_000
+    C.COINBASE_MATURITY = 1
+    C.MAX_FUTURE_DRIFT = 10 ** 9
+    C.VALIDATOR_PHASE_START = 5
+    C.VALIDATOR_STAKE_MIN = 100 * ART
+    C.EPOCH_BLOCKS = 12
+    C.ARTNAMES_ACTIVATION_HEIGHT = 1
+    C.ARTNFT_TRANSFER_HEIGHT = 1
+    C.ILOCK_ACTIVATION_HEIGHT = C.ILOCK_PROOF_HEIGHT = 100
+    C.CHAINLOCK_MIN_VALIDATORS = 4
+    C.RULES_V17_HEIGHT = V_H
+    registry_mod.MIN_ACTIVE_BLOCKS = 5
+    bc = Blockchain(testnet=True)
+    vs = [wallet(f"v{k}") for k in (1, 2, 3, 4)]
+    v1, v2, v3, v4 = vs
+    payer, reporter, shop, thief = (wallet(n) for n in ("payer", "reporter", "shop", "thief"))
+    cid = bc.chain_id
+    out = {"stage": "ilock_v17", "params": base_params() | {"ILOCK_ACTIVATION_HEIGHT": 100, "ILOCK_PROOF_HEIGHT": 100,
+                                                            "CHAINLOCK_MIN_VALIDATORS": 4, "RULES_V17_HEIGHT": V_H},
+           "testnet": True, "chain_id": cid, "genesis_hash": bc.chain[0].hash, "blocks": [], "rejects": []}
+    nonce = {w.address: 0 for w in vs + [reporter]}
+
+    def tx(w, to, amount, ts, memo="", ttype="transfer", n=None):
+        if n is None:
+            nonce[w.address] += 1
+            n = nonce[w.address]
+        return transfer(w, to, amount, ACTION_FEE, n, ts - 5, cid, memo, ttype)
+
+    def j(o):
+        return json.dumps(o, separators=(",", ":"), sort_keys=True)
+
+    def evidence(validator, il, child, lock):
+        att = validator.create_attestation(cid, child.index, child.hash)
+        return j({"kind": "ilock_attest", "validator": validator.address, "pk": validator.public_key_hex,
+                  "ilock": {k: il[k] for k in ("height", "from", "nonce", "tx", "sig")},
+                  "attest": {"height": child.index, "hash": child.hash, "sig": att.signature},
+                  "lock": [{k: m[k] for k in ("validator", "pk", "height", "sig")} for m in lock]})
+
+    ts, locks = 1_700_000_000, {}
+    for i in range(1, V_END + 1):
+        ts += 30
+        bc.pending_tx = []
+        miner = vs[min((i - 1) // 24, 3)]
+        for k, v in enumerate(vs):
+            if i == 25 + 24 * k:
+                ids = sorted(q for q, n in bc.nfts.items() if n.owner == v.address)[:20]
+                bc.pending_tx.append(tx(v, ZERO, C.VALIDATOR_BURN, ts, j({"burn": ids[:10], "lock": ids[10:]}), "validator_register"))
+        if i == 26:
+            bc.pending_tx += [tx(v1, payer.address, 50 * ART, ts), tx(v1, reporter.address, 5 * ART, ts)]
+            bc.pending_tx += [tx(v1, v.address, 100 * ART, ts) for v in (v2, v3, v4)]
+        if i == 40:
+            bc.pending_tx.append(tx(v1, ZERO, 0, ts, j({"validator": v1.address, "amount": 600 * ART}), "stake"))
+        if i in (V_H - 1, V_H + 1):                       # the promises are signed at the tip: V_H - 2 and V_H
+            n = 1 if i < V_H else 2
+            pay = transfer(payer, shop.address, ART, ACTION_FEE, n, ts - 5, cid)
+            locks[n] = {v.address: sign_ilock(v, cid, i - 1, payer.address, n, pay.tx_hash()) for v in vs}
+            ws = bc.lock_weights()
+            small, total = sum(ws[v.address] for v in (v2, v3, v4)), sum(ws.values())
+            assert len(ws) == 4 and (3 * small > 2 * total) == (n == 2), (i, ws)
+            bc.pending_tx.append(transfer(payer, thief.address, ART, ACTION_FEE, n, ts - 5, cid))
+        cand = bc.create_candidate(miner.address)
+        cand.timestamp = cand.transactions[0].timestamp = ts
+        cand.difficulty = bc.required_difficulty(ts)
+        if i == V_H + 4:
+            old, new = bc.chain[V_H], bc.chain[V_H + 2]
+            a, b = locks[1], locks[2]
+            for name, memo in {
+                "v17_evidence_for_a_promise_before_the_height": evidence(v2, a[v2.address], old, [a[v3.address], a[v4.address]]),
+                "v17_evidence_two_of_four": evidence(v2, b[v2.address], new, [b[v1.address]]),
+                "v17_evidence_without_the_large_one_too_light": evidence(v2, b[v2.address], new, [b[v3.address]]),
+            }.items():
+                x = copy.deepcopy(cand)
+                x.transactions.append(tx(reporter, ZERO, 0, ts, memo, "validator_slash", n=nonce[reporter.address] + 1))
+                x.merkle_root = merkle_root([t.tx_hash() for t in x.transactions])
+                mine(x)
+                before = state_hash(bc)
+                ok, msg = bc.submit_block(copy.deepcopy(x))
+                assert not ok and state_hash(bc) == before, f"python accepted {name}"
+                out["rejects"].append({"before_block": i, "name": name, "now": x.timestamp, "block": x.to_dict(), "py_error": msg})
+            cand.transactions.append(tx(reporter, ZERO, 0, ts, evidence(v2, b[v2.address], new, [b[v3.address], b[v4.address]]),
+                                        "validator_slash"))
+        cand = mine(cand)
+        rec = copy.deepcopy(cand.to_dict())
+        ok, msg = bc.submit_block(cand)
+        assert ok, (i, msg)
+        out["blocks"].append({"block": rec, "now": rec["timestamp"], "state_hash": state_hash(bc)})
+    assert [bc.registry.validators[v.address].slash_count for v in vs] == [0, 1, 0, 0]
+    out["final_state_hash"], out["final_state_view"] = state_hash(bc), state_view(bc)
+    path = os.path.join(ROOT, "docs", "golden_chain_ilock_v17.json")
+    with open(path, "w") as f:
+        json.dump(out, f, separators=(",", ":"))
+    shutil.copy(path, os.path.join(ROOT, "artcoin-rs", "vectors"))
+    print("wrote", path, len(out["blocks"]), "blocks,", [(r["name"], r["py_error"][:60]) for r in out["rejects"]])
+
+
 if __name__ == "__main__":
-    build_proof() if "--proof" in sys.argv else build()
+    build_v17() if "--v17" in sys.argv else build_proof() if "--proof" in sys.argv else build()

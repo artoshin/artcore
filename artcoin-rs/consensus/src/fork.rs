@@ -294,22 +294,10 @@ impl ForkChain {
     }
 
     /// v4 `Blockchain.lock_weights`: {validator: (100 + nft_boost) x bonded stake} of the validators active at the tip, capped by
-    /// `cap_lock_weights` (no validator above 1/3); empty (no locks) before the validator phase or with fewer than
+    /// `cap_lock_weights` (no validator above 30 %; before rules v17, and with three validators, 1/3); empty (no locks) before the validator phase or with fewer than
     /// `chainlock_min_validators`.
     pub fn lock_weights(&self) -> BTreeMap<String, u128> {
-        let h = self.chain.height() as i128;
-        if h < self.p.validator_phase_start as i128 {
-            return BTreeMap::new();
-        }
-        let w: BTreeMap<String, u128> = self
-            .chain
-            .state
-            .registry
-            .get_active(&self.p, h)
-            .filter(|v| v.slash_count == 0 && v.stake > 0)
-            .map(|v| (v.address.clone(), (100 + v.nft_boost as u128) * v.stake as u128))
-            .collect();
-        if w.len() >= self.p.chainlock_min_validators { cap_lock_weights(&w) } else { BTreeMap::new() }
+        self.chain.lock_weights_now(self.chain.height() as i128)
     }
 
     /// `Blockchain._update_locks`: move `locked_height` up to the highest block of the main chain that `locked_in` finds locked.
@@ -406,19 +394,19 @@ impl ForkChain {
     }
 }
 
-/// `Blockchain.cap_lock_weights`: cap every weight at c, the largest integer with 3c <= sum(min(w, c)), so no validator holds
-/// more than 1/3 of the total and a lock (> 2/3) needs at least three validators.
-pub fn cap_lock_weights(ws: &BTreeMap<String, u128>) -> BTreeMap<String, u128> {
+/// `Blockchain.cap_lock_weights`: cap every weight at c, the largest integer with den*c <= num*sum(min(w, c)), so no validator
+/// holds more than num/den of the total (1/3 or 3/10) and a lock (> 2/3) needs at least three validators.
+pub fn cap_lock_weights(ws: &BTreeMap<String, u128>, num: u128, den: u128) -> BTreeMap<String, u128> {
     let mut vals: Vec<u128> = ws.values().copied().collect();
     vals.sort_unstable_by(|a, b| b.cmp(a));
     let total: u128 = vals.iter().sum();
-    if vals.is_empty() || 3 * vals[0] <= total {
+    if vals.is_empty() || den * vals[0] <= num * total {
         return ws.clone();
     }
     let mut cap: u128 = 0;
-    for k in 1..=2usize {
+    for k in 1..=((den - 1) / num) as usize {
         let rest: u128 = vals.iter().skip(k).sum();
-        let c = rest / (3 - k as u128);
+        let c = num * rest / (den - num * k as u128);
         if vals[k - 1] > c && (k >= vals.len() || vals[k] <= c) {
             cap = c;
             break;

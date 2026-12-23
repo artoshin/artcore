@@ -11,5 +11,6 @@ for s in asset_golden asset_fuzz_golden fair_golden fork_scenarios gov_golden il
 g gen_asset_fuzz_golden 11
 g gen_asset_fuzz_golden 21 500 wide
 g gen_ilock_golden --proof
+g gen_ilock_golden --v17
 for s in pool_vectors wire_vectors proto_vectors consensus_vectors poaw_vectors; do g "gen_$s"; done
 echo "vectors regenerated"

@@ -29,7 +29,7 @@ If too few validators are online, nothing is locked and T confirms by blocks, as
 | # | Decision | Rule | Why |
 |---|---|---|---|
 | D1 | Threshold | more than 2/3 of the capped lock weight | Same as ChainLocks, so any lock and any ChainLock share honest weight |
-| D2 | Who signs | the ChainLock set: active, unslashed, bonded validators; weight `(100 + nft_boost) x bonded stake`, capped at 1/3; no locks below `CHAINLOCK_MIN_VALIDATORS` (mainnet 7, testnet 3) or before `VALIDATOR_PHASE_START` | Reuses tested code and its limits |
+| D2 | Who signs | the ChainLock set: active, unslashed, bonded validators; weight `(100 + nft_boost) x bonded stake`, capped at 30 % (27-chainlocks.md section 2); no locks below `CHAINLOCK_MIN_VALIDATORS` (mainnet 4, testnet 3) or before `VALIDATOR_PHASE_START` | Reuses tested code and its limits |
 | D3 | What can be locked | `transfer`, `art_multisend`, `token_transfer`, `token_multisend` | Their validity depends only on the sender's own balance and nonce |
 | D4 | Preconditions | valid on the node's current state; every earlier nonce of the sender is mined or locked; fee at least the minimum fee | A lock can only fail if the sender's own queue fails |
 | D5 | Enforcement | no new block-validity rule; node fork-choice policy + validators' refusal to attest + slashing (section 5) | Block validity must not depend on what a node happened to see (lesson of the 6 December split) |
@@ -149,7 +149,7 @@ of the lock weights covers every promise the rule can weigh.
 | Risk | Effect | Mitigation |
 |---|---|---|
 | Validators with more than 2/3 of the weight collude | They can lock T and later ChainLock a branch with a conflicting transaction | Every one of them is slashable (D6). Early mainnet, with few validators, is the weakest time; shops should wait for a ChainLock on large amounts |
-| One owner runs several validators | The 1/3 cap does not stop it (27-chainlocks.md section 8) | Same as ChainLocks; documented |
+| One owner runs several validators | The weight cap does not stop it (27-chainlocks.md section 8) | Same as ChainLocks; documented |
 | The last blocks are PoW-only | Between lock and ChainLock a conflicting block may briefly be some nodes' tip | Fork choice and attest refusal; ChainLock settles it within `CHAINLOCK_DEPTH` blocks |
 | Bandwidth | about 200 bytes per validator per lockable transaction (50 validators x 30 tx/s = 300 KB/s per node) | Fine at launch volumes; a random signing subset per transaction (like Dash's quorums) when needed, by governance |
 | Validators must be fast and online | No locks while 1/3 or more of the weight is offline | Funds are never at risk; payments fall back to blocks |

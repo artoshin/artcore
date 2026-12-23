@@ -1179,7 +1179,7 @@ impl Chain {
     }
 
     /// `Blockchain.lock_weights` at height `h` (the tip): capped weights of the active, unslashed validators with stake.
-    fn lock_weights_now(&self, h: i128) -> BTreeMap<String, u128> {
+    pub(crate) fn lock_weights_now(&self, h: i128) -> BTreeMap<String, u128> {
         if h < self.p.validator_phase_start as i128 {
             return BTreeMap::new();
         }
@@ -1190,7 +1190,13 @@ impl Chain {
             .filter(|v| v.slash_count == 0 && v.stake > 0)
             .map(|v| (v.address.clone(), (100 + v.nft_boost as u128) * v.stake as u128))
             .collect();
-        if w.len() >= self.p.chainlock_min_validators { crate::fork::cap_lock_weights(&w) } else { BTreeMap::new() }
+        if w.len() < self.p.chainlock_min_validators {
+            return BTreeMap::new();
+        }
+        // `Blockchain._lock_cap`: 30 % (rules v17), or 1/3 before it and with three validators
+        let v17 = h >= self.p.rules_v17_height.min(i64::MAX as u64) as i128 && w.len() >= 4;
+        let (num, den) = if v17 { (3, 10) } else { (1, 3) };
+        crate::fork::cap_lock_weights(&w, num, den)
     }
 
     /// `Blockchain._record_lock_weights`

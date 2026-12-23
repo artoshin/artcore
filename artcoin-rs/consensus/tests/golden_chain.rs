@@ -171,3 +171,10 @@ fn instantlock_slashing_golden_chain() {
 fn instantlock_lock_proof_golden_chain() {
     replay("golden_chain_ilock_proof.json");
 }
+
+/// Rules v17: four validators, one with most of the stake. The other three are exactly 2/3 of the weight before the height (their
+/// evidence is refused) and 70 % from it on (accepted): the 30 % cap decides a block's validity here, not only the fork choice.
+#[test]
+fn rules_v17_lock_proof_golden_chain() {
+    replay("golden_chain_ilock_v17.json");
+}

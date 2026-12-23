@@ -19,9 +19,13 @@ needs the validators too.
   not exited, past `MIN_ACTIVE_BLOCKS`), not slashed, with a bonded stake > 0.
 * Lock weight of a validator = `(100 + nft_boost) × bonded stake in artoshi` (own + delegated; `nft_boost` is the sum of the
   boosts of its 10 locked NFTs). Integers only; Python `Blockchain.lock_weights()`, Rust `ForkChain::lock_weights()`.
-* **Cap:** no validator counts for more than 1/3 of the total. Every weight is capped at `c`, the largest integer with
-  `3c ≤ Σ min(w, c)` (Python `Blockchain.cap_lock_weights`, Rust `fork::cap_lock_weights`). Since a lock needs more than 2/3,
-  it always takes at least three validators; one validator with a large stake cannot lock a block on its own.
+* **Cap (rules v17):** with four or more validators no one counts for more than 30 % of the total. Every weight is capped at
+  `c`, the largest integer with `10c ≤ 3 Σ min(w, c)` (Python `Blockchain.cap_lock_weights`, Rust `fork::cap_lock_weights`).
+  Since a lock needs more than 2/3, it always takes at least three validators; one validator with a large stake cannot lock a
+  block on its own. Nor can it stop the locks by being offline: the others then hold at least 70 %.
+  Before `RULES_V17_HEIGHT` (mainnet: from the genesis; testnet 4: block 8,000), and with exactly three validators, the cap is
+  1/3 (`3c ≤ Σ min(w, c)`). At exactly 1/3 the others hold exactly 2/3, which is not more than 2/3, so locks waited for the
+  large validator.
 * **Minimum size:** with fewer than `CHAINLOCK_MIN_VALIDATORS` validators in the set (mainnet 4, testnet 3) there are no
   locks at all and the chain is plain proof of work. A tiny or single-owner validator set must not be able to steer the chain.
   Locks also do not exist before `VALIDATOR_PHASE_START`.
@@ -43,7 +47,9 @@ read the attestations from the blocks themselves, so the rule works the same for
 The node keeps `locked_height` = the highest locked block of its main chain. It only ever moves up. It is node-local
 fork-choice state, not part of the consensus state hash (like the set of side blocks), and it is saved in the node's snapshot
 so a restart keeps it. Locks are re-evaluated whenever a block is appended and after a reorganisation. Endpoint:
-`GET /chainlock` → `{enabled, locked_height, locked_hash, validators, min_validators, total_weight, depth}`.
+`GET /chainlock` → `{enabled, locked_height, locked_hash, validators, eligible_validators, min_validators, total_weight, depth}`.
+`eligible_validators` counts the active, unslashed validators with stake, however few there are. `validators` and
+`total_weight` describe the lock set in force: both are 0 while `eligible_validators` is below `min_validators`.
 
 ## 4. Fork choice with locks
 
@@ -112,7 +118,15 @@ exactly as before.
   several seeds (M1 hardening) and compare with a trusted explorer.
 * Validators holding more than 2/3 of the (capped) weight can lock a branch of their choice; holding 1/3 or more they can
   prevent locks (the chain then falls back to proof of work). This is why locks start only at `CHAINLOCK_MIN_VALIDATORS`.
-  The 1/3 cap stops one large validator, not one owner who splits a large stake over several validator addresses.
+  The 30 % cap stops one large validator, not one owner who splits a large stake over several validator addresses.
+* The cap has a price: when one validator holds far more stake than all the others together, the others can lock without it,
+  although their stake is small. The remedy is several validators of similar weight, not one large one.
+  In numbers (equal boosts, the attacker split over eight validators): the attacker needs about 20 times the stake of the
+  honest validators below the cap. Against 100,000 + 3 x 1,024 ART that is about 61,400 ART (206,200 ART under the 1/3 cap);
+  against 4 x 1,024 ART it is 8,200 ART with either cap, because the cap does not bind there.
+* Offline is not the same as gone. A validator that exits or is slashed leaves the lock set: with exactly
+  `CHAINLOCK_MIN_VALIDATORS` validators that stops every lock until another one is active (100 blocks after registering).
+  Five validators survive it.
 * The last `CHAINLOCK_DEPTH` blocks are protected by proof of work only, as in Bitcoin.
 * InstantLock (locking single transactions before they are mined) is implemented in rules v12 without a new block-validity
   rule: see `31-instant-lock.md`.
@@ -123,7 +137,7 @@ Two miners found block 10,047 at the same time. One validator held 99.3 % of the
 NFT boost against 40 and 20 ART). It attested the block its own node had, the attestation in the pool brought that block over
 2/3, and the node locked it within seconds. The rest of the network built on the other block; the locked node refused that
 heavier chain for good and stayed on its own branch, while the rest of the network formed no lock at all (that validator's
-attestations matched no block there). Three changes, each enough to prevent this, are now in place: the 1/3 weight cap, locks
+attestations matched no block there). Three changes, each enough to prevent this, are now in place: the weight cap (1/3 then, 30 % since rules v17), locks
 only from included attestations at `CHAINLOCK_DEPTH`, and following a locked branch. Regression tests:
 `test_chainlock.py::test_a_dominant_validator_cannot_lock_alone_so_an_ordinary_race_settles_by_work`,
 `test_a_node_follows_a_lighter_branch_that_carries_a_lock`, Rust `forks.rs::a_lighter_branch_that_carries_a_lock_is_followed`.

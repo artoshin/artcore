@@ -4,11 +4,27 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+**ChainLock goes on whichever validator is offline: rules v17** (consensus; mainnet from the genesis, testnet 4 from block 8,000, together
+with v16). The parameter hash changes, so update all testnet nodes together: a node with the old rules refuses the new ones.
+
+- The lock weight of one validator is capped at 30 % of the total, not 1/3. A validator that reached 1/3 stopped every ChainLock and
+  InstantLock while it was offline, because the others then had exactly 2/3 and a lock needs more. With four or more validators
+  any single one can now be offline. Two or more that hold 1/3 together still stop the locks; blocks and payments go on.
+- `golden_chain_ilock_v17.json`: the cap also decides whether a block with InstantLock slashing evidence is valid; Python and Rust
+  replay the same evidence below and above the height (`gen_ilock_golden.py --v17`).
+- `GET /chainlock` has `eligible_validators`: the active validators, also while there are too few of them for locks. `validators`
+  keeps its meaning (the lock set in force) and is 0 then, which looked like a failed registration (issue 4).
+
 **Python and Rust agree on integers beyond 128 bits** (consensus; no new height and no new parameter hash, but update every node, Python
 and Rust): a fair mint with `"end": 10^40` was valid for the Python node and invalid for the Rust node, so one ordinary transaction split
 the network. A memo with an integer outside -2^127 .. 2^127-1, at any depth, is now invalid on both. The wide fuzz
 (`gen_asset_fuzz_golden.py ... wide`) goes to the limits of every number and also offers staking, governance and pool actions with
 random memos. `test_big_ints.py`.
+
+Wallet extension, small web wallet and Android app (no consensus change, extension 1.0.4):
+
+- **A validator can unstake its own later stake in the wallet.** It was only part of a total, without a button, under the line "You are not
+  staking yet". The registration stake is named separately: it returns when the validator exits. `test_wallet_own_stake_e2e.py`.
 
 Mining pool server and wallet extension (no consensus change, extension 1.0.3):
 

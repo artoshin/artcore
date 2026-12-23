@@ -101,9 +101,10 @@ ATTEST_WINDOW         = 3
 # least CHAINLOCK_DEPTH blocks deep; a node never reorganises below its highest locked block, so a miner with more hash power than
 # everyone else cannot rewrite a locked block, and a node that sees a valid branch carrying a lock follows it even if that branch
 # has less work. Lock weight of a validator = (100 + nft_boost) x bonded stake (own + delegated, artoshi), capped so that no single
-# validator counts for more than 1/3 of the total. Locks only exist while at least CHAINLOCK_MIN_VALIDATORS validators are active:
+# validator counts for more than 30 % of the total (RULES_V17_HEIGHT; 1/3 before it, and with three validators): whichever one is
+# offline, the others still hold more than 2/3. Locks only exist while at least CHAINLOCK_MIN_VALIDATORS validators are active:
 # with fewer, the chain is plain proof of work (a lone or tiny validator set must not be able to steer the chain).
-# 4, not 3: with the 1/3 cap, three validators must ALL sign (2/3 is not "more than 2/3"), so one of them offline stops
+# 4, not 3: three validators must ALL sign (2/3 is not "more than 2/3"), so one of them offline stops
 # every lock (testnet); with four, any three lock. 4, not 7: proof of work is cheapest to attack in the first months, and
 # the project's own validators protect the chain from the start (said openly: whitepaper section 11.1) until others join.
 CHAINLOCK_MIN_VALIDATORS = 4
@@ -233,6 +234,8 @@ EPOCH_LOW_HEIGHT            = 0           # rules v15: an epoch pays a delegatio
 RULES_V16_HEIGHT            = 0           # rules v16: a private staking deposit becomes active at the next epoch settlement, at a price that
                                           # includes every reward the pool still has to stream; the ring leaves out the notes of a pool that was
                                           # emptied (shield and staking); a name left in an unsold listing past its grace period can be registered
+RULES_V17_HEIGHT            = 0           # rules v17: with four or more validators no one counts for more than 30 % of the lock weight (1/3 before): at
+                                          # exactly 1/3 the others hold exactly 2/3, not more, so one large validator offline stopped every lock
 SPOOL_BUDGET_MAX            = 10          # rules v16: a staking deposit may carry up to 10x the price of its shares now (the rest comes back)
 FAIR_MINT_ACTIVATION_HEIGHT = 52_500      # token_fair_* and app_fee: with the assets on mainnet (testnet / regtest lower)
 FAIR_MAX_MINTS              = 10_000_000  # most lots one fair token may offer

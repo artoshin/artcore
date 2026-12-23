@@ -74,6 +74,8 @@ pub struct Params {
     /// rules v16: queued private staking deposits, rings without the notes of an emptied pool, names in dead listings
     /// (`C.RULES_V16_HEIGHT`; missing in a file = never)
     pub rules_v16_height: u64,
+    /// rules v17: with four or more validators the lock weight is capped at 30 %, not 1/3 (`C.RULES_V17_HEIGHT`; missing = never)
+    pub rules_v17_height: u64,
     /// rules v14: first block whose art is drawn from sha256(block hash) (`C.ART_SEED_HEIGHT`; a params file without the
     /// key = never, the block hash itself)
     pub art_seed_height: u64,
@@ -161,6 +163,7 @@ impl Params {
             ilock_activation_height: 0,          // InstantLock: from the mainnet's genesis
             epoch_low_height: 0,
             rules_v16_height: 0,
+            rules_v17_height: 0,
             ilock_proof_height: 0,               // rules v13 evidence: from the mainnet's genesis
             art_seed_height: 0,                  // rules v14 art seed: from the mainnet's genesis
             ilock_proof_max_sigs: 256,
@@ -195,6 +198,7 @@ impl Params {
             ilock_activation_height: 1,
             epoch_low_height: 1,
             rules_v16_height: 1,
+            rules_v17_height: 1,
             ilock_proof_height: 1,
             art_seed_height: 1,
             launch_timestamp: 0,
@@ -293,6 +297,7 @@ impl Params {
             // optional: parameter files written before rules v12 do not have it (= never)
             ilock_activation_height: get("ILOCK_ACTIVATION_HEIGHT").map_or(u64::MAX, |v| v as u64),
             rules_v16_height: get("RULES_V16_HEIGHT").map_or(u64::MAX, |v| v as u64),
+            rules_v17_height: get("RULES_V17_HEIGHT").map_or(u64::MAX, |v| v as u64),
             epoch_low_height: get("EPOCH_LOW_HEIGHT").map_or(u64::MAX, |v| v as u64),
             ilock_proof_height: get("ILOCK_PROOF_HEIGHT").map_or(u64::MAX, |v| v as u64),
             art_seed_height: get("ART_SEED_HEIGHT").map_or(u64::MAX, |v| v as u64),

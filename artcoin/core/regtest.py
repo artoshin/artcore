@@ -49,6 +49,7 @@ class RegtestConfig:
         _c.ART_SEED_HEIGHT = 1
         _c.EPOCH_LOW_HEIGHT = 1
         _c.RULES_V16_HEIGHT = 1
+        _c.RULES_V17_HEIGHT = 1
         _c.FAIR_MINT_ACTIVATION_HEIGHT = 1
         _c.SHIELD_ACTIVATION_HEIGHT = 1
         _c.SHIELD_CAP_BPS        = 0       # no custody caps (tests that exercise them set them themselves)

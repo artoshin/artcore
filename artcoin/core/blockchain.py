@@ -277,25 +277,38 @@ class Blockchain:
 
     def lock_weights(self) -> Dict[str, int]:
         """{validator: lock weight} of the validators active at our tip, weight = (100 + nft_boost) x bonded stake (own +
-        delegated, artoshi), capped by `cap_lock_weights` so no validator counts for more than 1/3. Empty (= no locks, plain
-        proof of work) before the validator phase or with fewer than C.CHAINLOCK_MIN_VALIDATORS active validators."""
+        delegated, artoshi), capped by `cap_lock_weights` so no validator counts for more than 30 % (rules v17; before it, and
+        with three validators, 1/3). Empty (= no locks, plain proof of work) before the validator phase or with fewer than
+        C.CHAINLOCK_MIN_VALIDATORS active validators."""
+        w = self._raw_lock_weights()
+        if len(w) < C.CHAINLOCK_MIN_VALIDATORS:
+            return {}
+        return self.cap_lock_weights(w, *self._lock_cap(len(w)))
+
+    def _lock_cap(self, n: int) -> Tuple[int, int]:
+        """The cap on one validator's share of the lock weight as (numerator, denominator). 30 %: whichever validator is
+        offline, the others hold at least 70 %, more than the 2/3 a lock needs. Three validators cannot all stay below 30 %."""
+        return (3, 10) if self.height >= C.RULES_V17_HEIGHT and n >= 4 else (1, 3)
+
+    def _raw_lock_weights(self) -> Dict[str, int]:
+        """The uncapped weights of the active, unslashed validators with stake, however few there are."""
         if not self.validator_active():
             return {}
         from .fixed import to_sat
-        w = {v.address: (100 + int(v.nft_boost)) * to_sat(v.stake)
+        return {v.address: (100 + int(v.nft_boost)) * to_sat(v.stake)
              for v in self.registry.get_active(self.height) if v.slash_count == 0 and to_sat(v.stake) > 0}
-        return self.cap_lock_weights(w) if len(w) >= C.CHAINLOCK_MIN_VALIDATORS else {}
 
     @staticmethod
-    def cap_lock_weights(ws: Dict[str, int]) -> Dict[str, int]:
-        """Cap every weight at c, the largest integer with 3c <= sum(min(w, c)): afterwards no validator holds more than 1/3
-        of the total, so a lock (> 2/3) always needs at least three validators. Integers only (Rust `cap_lock_weights`)."""
+    def cap_lock_weights(ws: Dict[str, int], num: int = 1, den: int = 3) -> Dict[str, int]:
+        """Cap every weight at c, the largest integer with den*c <= num*sum(min(w, c)): afterwards no validator holds more than
+        num/den of the total (1/3 or 3/10), so a lock (> 2/3) always needs at least three validators. Integers only (Rust
+        `cap_lock_weights`)."""
         vals = sorted(ws.values(), reverse=True)
-        if not vals or 3 * vals[0] <= sum(vals):
+        if not vals or den * vals[0] <= num * sum(vals):
             return dict(ws)
         cap = 0
-        for k in (1, 2):                        # k = how many of the largest weights get capped
-            c = sum(vals[k:]) // (3 - k)
+        for k in range(1, (den - 1) // num + 1):        # k = how many of the largest weights get capped
+            c = num * sum(vals[k:]) // (den - num * k)
             if vals[k - 1] > c and (k >= len(vals) or vals[k] <= c):
                 cap = c
                 break
@@ -369,10 +382,12 @@ class Blockchain:
     def chainlock_status(self) -> dict:
         ws = self.lock_weights()
         lh = self.locked_height
+        raw = self._raw_lock_weights()
+        num, den = self._lock_cap(len(raw))
         return {"enabled": bool(ws), "locked_height": lh,
                 "locked_hash": self.__dict__.get("_locked_hash") if lh else None,
-                "validators": len(ws), "min_validators": C.CHAINLOCK_MIN_VALIDATORS,
-                "total_weight": sum(ws.values()), "quorum": "more than 2/3 of the lock weight, no validator above 1/3",
+                "validators": len(ws), "eligible_validators": len(raw), "min_validators": C.CHAINLOCK_MIN_VALIDATORS,
+                "total_weight": sum(ws.values()), "quorum": f"more than 2/3 of the lock weight, no validator above {'30 %' if den == 10 else '1/3'}",
                 "depth": C.CHAINLOCK_DEPTH,
                 "tip": self.height}
 

@@ -564,7 +564,7 @@ def test_random_chains_replay_identically_in_rust(seed):
 def test_committed_golden_chains_replay_in_rust():
     for name in ("golden_chain_a.json", "golden_chain_cap.json", "golden_chain_attest.json",
                  "golden_chain_claim_cap_reject.json", "golden_chain_claim_cap_accept.json", "golden_chain_ilock.json",
-                 "golden_chain_ilock_proof.json"):
+                 "golden_chain_ilock_proof.json", "golden_chain_ilock_v17.json"):
         _rust_replay(json.load(open(os.path.join(ROOT, "docs", name))))
 
 
