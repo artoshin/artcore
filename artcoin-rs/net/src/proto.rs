@@ -83,6 +83,13 @@ pub enum Action {
 }
 
 /// The chain as the P2P layer sees it (`Blockchain` in Python).  `None` from a fallible call = the call crashed.
+/// `p2p._forged_attestation` (`low` = the message in lower case): a bad signature or key, which no honest node relays. "Attestation
+/// does not match the block at that height" only means the peer is on another branch: penalising it made a node ban its honest
+/// peers for a day during an ordinary short fork (Python was corrected on 6 December, this engine only after release77).
+fn forged(low: &str) -> bool {
+    low.contains("signature") || low.starts_with("invalid public key") || low.starts_with("public key does not match")
+}
+
 pub trait ChainPort {
     /// the network we are on (genesis hash prefix + main/test): both ends of a link must agree
     fn chain_id(&self) -> String;
@@ -837,7 +844,7 @@ impl Net {
         let low = msg.to_lowercase();
         if ok {
             self.broadcast_except(out, i, "tx", data);
-        } else if low.contains("signature") || low.contains("does not match") || low.contains("public key format") {
+        } else if forged(&low) {
             self.penalize(out, i, 15, now);
         }
         Ok(())
@@ -856,7 +863,7 @@ impl Net {
         let low = msg.to_lowercase();
         if ok && msg == ATTEST_NEW {
             self.broadcast_except(out, i, "attest", data);
-        } else if !ok && (low.contains("signature") || low.contains("does not match")) {
+        } else if !ok && forged(&low) {
             self.penalize(out, i, 15, now);
         }
         Ok(())

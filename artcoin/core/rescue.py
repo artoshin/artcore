@@ -23,7 +23,6 @@ A key restored from a bare private key has no seed and uses NO_RESCUE (32 zero b
 """
 import hashlib
 import hmac
-import os
 from typing import List, Tuple
 
 LMOTS_SHA256_N32_W4 = 3
@@ -98,9 +97,14 @@ def commitment(entropy: bytes, account: int = 0) -> bytes:
 
 
 def sign(master: bytes, message: bytes, randomizer: bytes = None) -> bytes:
-    """An LM-OTS signature (2180 bytes). The key is ONE-TIME: signing two different messages reveals enough to forge."""
+    """An LM-OTS signature (2180 bytes). The key is ONE-TIME: signing two different messages reveals enough to forge.
+
+    The randomizer C is derived from the key and the message (RFC 8554 allows any unpredictable value). A random one made two
+    signatures of the SAME message reveal two different sets of chain values, exactly like signing two messages: a wallet that
+    was restored from its phrase, or that sent its rescue again after a timeout, would have weakened the only key left. Now
+    the same message always gives the same signature. `randomizer` is for test vectors only."""
     I, q, seed = _params(master)
-    c = os.urandom(N) if randomizer is None else randomizer
+    c = _h(master, b"C", message) if randomizer is None else randomizer
     if len(c) != N:
         raise ValueError("the randomizer has 32 bytes")
     v = _with_checksum(_h(I, q, D_MESG, c, message))

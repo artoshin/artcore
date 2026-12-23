@@ -17,6 +17,7 @@ explicit message instead of the old, misleading "public key does not match".
 verify_sender() is the ONE function every transaction check goes through (blockchain.py, node.py request signatures); the
 Rust twin is artcoin-crypto::scheme::verify_sender and must stay behaviourally identical (test_rust_parity.py).
 """
+import re
 from typing import Callable, Dict, Optional, Tuple
 
 from .security import derive_address, verify_signature
@@ -28,6 +29,9 @@ RESERVED_PREFIXES = ("ART2",)          # post-quantum; becomes a real entry of A
 
 # failure kinds returned by verify_sender (callers map them to their own, long-standing message texts)
 OK, FORMAT, MISMATCH, SCHEME, SIG = "ok", "format", "mismatch", "scheme", "sig"
+
+MAX_SIGNATURE_HEX = 144                          # DER: at most 72 bytes; raw r||s: 64
+_PLAIN_HEX = re.compile(r"[0-9a-f]*\Z").match
 
 SCHEME_INACTIVE_MSG = "Signature scheme of this address type is not active on this network"
 
@@ -54,7 +58,13 @@ def _ecdsa_secp256k1(sender: str, public_key: str, signature: str, message: str)
         ok, msg = verify_signature(public_key, signature, message)
     except Exception:
         return False, FORMAT, ""
-    return (True, OK, "") if ok else (False, SIG, msg)
+    if not ok:
+        return False, SIG, msg
+    # Valid, but written differently (bytes.fromhex skips spaces and takes capitals): no hash covers these two fields, so a relay
+    # could blow up the honest text with 1 MB of spaces. One spelling only; every wallet writes it like this.
+    if len(signature) > MAX_SIGNATURE_HEX or not _PLAIN_HEX(signature) or not _PLAIN_HEX(public_key):
+        return False, SIG, "Invalid format (not hex)"
+    return True, OK, ""
 
 
 _SCHEMES: Dict[int, Callable[[str, str, str, str], Tuple[bool, str, str]]] = {

@@ -94,6 +94,12 @@ pub fn block_to_json(b: &Block) -> String {
     )
 }
 
+/// The bytes `MAX_BLOCK_BYTES` limits (`Block.consensus_size` in Python): the text above, so the same number on every node,
+/// whatever spacing, escapes, extra keys or display data the sender's copy had.
+pub fn consensus_size(b: &Block) -> usize {
+    block_to_json(b).len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

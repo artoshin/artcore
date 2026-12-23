@@ -61,6 +61,26 @@ def _int_timestamp() -> int:
     return int(time.time())
 
 
+# -- Integer fields ----------------------------------------------------------------
+# Consensus integers are JSON integers that fit a signed 128-bit number, nothing else (the Rust core reads them as i128). Python
+# accepted 4.0, "5", true, null or a 400-digit number where the Rust node refused the block, and a block with index 4.0 even
+# stopped half-way through being applied (review of release77).
+_I128 = 1 << 127
+
+
+def int_problem(obj, names) -> Optional[str]:
+    """None if every named field of `obj` (an object or a dict) is an integer in the i128 range, else a message."""
+    for name in names:
+        v = obj.get(name) if isinstance(obj, dict) else getattr(obj, name)
+        if type(v) is not int or not -_I128 <= v < _I128:
+            return f"Field {name} must be an integer"
+    return None
+
+
+TX_INTS = ("amount", "fee", "nonce", "timestamp")
+BLOCK_INTS = ("index", "timestamp", "nonce", "difficulty")
+
+
 # -- Transaction -----------------------------------------------------------------
 
 @dataclass
@@ -161,6 +181,9 @@ class Transaction:
     @classmethod
     def from_dict(cls, d: dict) -> "Transaction":
         fields = set(cls.__dataclass_fields__)
+        bad = int_problem(d, [k for k in TX_INTS if k in d])
+        if bad:
+            raise ValueError(bad)
         return cls(**{k: d[k] for k in d if k in fields})
 
 
@@ -202,6 +225,24 @@ class Block:
             if tx.tx_type in FEE_TYPES
         )
 
+    def consensus_size(self) -> int:
+        """Bytes that MAX_BLOCK_BYTES limits: the block's JSON WITHOUT its display data (art_score, nft), which every node
+        computes itself after accepting the block. Counting it made the size depend on who sent the block: one of exactly
+        1,000,000 bytes was accepted when mined, grew by ~900 bytes, and was then refused by every node that synced or
+        replayed it (review of release77). The Rust core measures the same text (codec::block_to_json)."""
+        d = {**self.to_dict(), "art_score": {}, "nft": None}
+        return len(json.dumps(d).encode())
+
+    def body_problem(self) -> Optional[str]:
+        """What binds the transactions to the header, checked without any chain state: the merkle root, and no transaction
+        twice (duplicating the last one keeps the merkle root: CVE-2012-2459). None = this is the body the hash commits to."""
+        hashes = [tx.tx_hash() for tx in self.transactions]
+        if len(set(hashes)) != len(hashes):
+            return "Duplicate transaction in block"
+        if self.merkle_root != merkle_root(hashes):
+            return "Invalid merkle root"
+        return None
+
     def to_dict(self) -> dict:
         return {
             "index":         self.index,
@@ -219,6 +260,9 @@ class Block:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Block":
+        bad = int_problem(d, BLOCK_INTS)
+        if bad:
+            raise ValueError(bad)
         txs = [Transaction.from_dict(t) for t in d.get("transactions", [])]
         return cls(
             index         = d["index"],

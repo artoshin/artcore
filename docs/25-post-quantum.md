@@ -182,6 +182,21 @@ is protected by ECDSA alone. The account model has no change output, so:
    activates ART2, switches ECDSA spending off for every ART1 address (also those that never spent: spending one with ECDSA
    would reveal its public key in the mempool, where a quantum attacker could race the owner) and opens the rescue spend of
    step 4 at once. It needs the ART2 and rescue code to exist already, which is why §3.1 matters now.
+5a. **What else the emergency fork must switch off.**
+   Validator keys sign every block, so their public keys are on chain from the first attestation. A quantum attacker who has
+   them can forge attestations (a ChainLock outranks proof of work: a forged lock would let it rewrite the chain with little
+   hash power), forge ilocks, and forge `validator_slash` evidence against honest validators. At S the fork therefore also
+   switches off ChainLocks, InstantLocks and every slashing kind (fork choice falls back to most work) until validators sign
+   with an ART2 scheme. P2P authentication (secp256k1) only names a peer; it is replaced in the same release, not by the fork.
+5b. **What a rescue spend moves.** "The entire balance" must mean everything the address controls, not only its UTXOs: its
+   tokens, ArtNFTs (locked ones included), ArtNames, its own and delegated stake, unbonding entries, unclaimed rewards, open
+   listings / orders / auction bids, AMM shares, and its rights in vaults (multisig ownership, lock and HTLC beneficiary). Each
+   of those is today released only by an ECDSA-signed action; after S such an action is impossible, so whatever the rescue spend
+   does not carry over is frozen. A multisig whose owners rescue to ART2 addresses needs a rule that maps the old owner to the
+   new one. Decide this before
+   the first vault is created (block 52,500), even if the code comes later.
+5c. **Reorganisations around S.** An ECDSA spend mined just below S and undone by a reorg cannot be mined again after S; a
+   receiver should wait for a ChainLock (or more confirmations) near S, and nodes must drop such transactions from the mempool.
 6. **Shield/stealth.** Shield withdrawals and stealth sends are disabled at S unless the PQ pool exists; pool balances must be
    withdrawn to ART2 before S.
 7. **Dual implementation.** Python and Rust must change together; add the PQ vectors to the golden chains and extend

@@ -11,7 +11,7 @@ from . import constants as C
 # import would freeze the *original* value into this module's namespace at
 # import time, silently ignoring any later testnet override.
 from .units import artoshi_to_str, artoshi_to_art, art_to_artoshi
-from .models import Block, ColdBlock, Transaction, merkle_root, FEE_TYPES, ACTION_TYPES
+from .models import Block, ColdBlock, Transaction, merkle_root, FEE_TYPES, ACTION_TYPES, int_problem, BLOCK_INTS, TX_INTS
 from . import actions as _actions
 from .difficulty import (
     compact_to_target, target_to_compact, initial_target, asert_target,
@@ -991,6 +991,8 @@ class Blockchain:
         cb = txs[0]
         if cb.tx_type != "coinbase":
             return False, "First transaction must be the coinbase"
+        if cb.signature or cb.public_key:                # see _block_witness_problem
+            return False, "Invalid coinbase: it carries no signature or public key"
         bad = cb.text_problem()
         if bad:
             return False, f"Invalid coinbase: {bad}"
@@ -1172,7 +1174,9 @@ class Blockchain:
             with self._lock:
                 try:
                     return self._submit_block(block, _trusted_replay)
-                except (UnicodeError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+                except (UnicodeError, TypeError, ValueError, KeyError, AttributeError, OverflowError) as e:
+                    if self.__dict__.pop("_applying", False):       # not a malformed block any more: the state is half-applied
+                        return self._recover_after_internal_error(e, n0)
                     raise
                 except Exception as e:             # audit #6: anything else may have left the state half-applied
                     return self._recover_after_internal_error(e, n0)
@@ -1185,8 +1189,11 @@ class Blockchain:
         validated and applied the same way, by every node."""
         # Every text field must be valid UTF-8 (a lone surrogate such as "\ud800"
         # is valid JSON but cannot be hashed): reject before hashing anything.
+        _bad = int_problem(block, BLOCK_INTS)
+        if _bad:
+            return False, f"Malformed block: {_bad}"
         for _t in block.transactions:
-            _bad = _t.text_problem()
+            _bad = _t.text_problem() or int_problem(_t, TX_INTS)
             if _bad:
                 return False, f"Invalid transaction: {_bad}"
         for _f in (block.miner, block.previous_hash, block.hash, block.merkle_root):
@@ -1197,8 +1204,7 @@ class Blockchain:
             except UnicodeError:
                 return False, "Block field is not valid UTF-8"
         # Block size enforce (DoS protection)
-        import json as _json
-        _block_bytes = len(_json.dumps(block.to_dict()).encode())
+        _block_bytes = block.consensus_size()
         if _block_bytes > C.MAX_BLOCK_BYTES:
             return False, (f"Block too large: {_block_bytes:,} bytes "
                            f"(max {C.MAX_BLOCK_BYTES:,})")
@@ -1231,7 +1237,11 @@ class Blockchain:
                 return False, "Block of a branch that failed validation"
             if block.hash in self.side_blocks:
                 return False, "Orphan block"
-            sig_err = self._block_signature_problem(block)
+            # The same goes for the transaction list: the hash covers it only through the merkle root. A copy of a real block
+            # with another body was cached under the real block's hash and, when its branch was tried, got that hash
+            # blacklisted: one message without any proof of work kept a node off the network's chain (review of release77).
+            # After these checks nothing that decides validity is left outside the hash.
+            sig_err = self._block_witness_problem(block)
             if sig_err:
                 return False, sig_err
             # Bounded caches. When full, the block with the LEAST proof-of-work
@@ -1256,7 +1266,7 @@ class Blockchain:
         # tip. It is kept as a side block, so that if its branch ever carries a ChainLock (which outranks InstantLocks) we
         # follow it.
         if not _trusted_replay and self.block_ilock_conflict(block):
-            sig_err = self._block_signature_problem(block)
+            sig_err = self._block_witness_problem(block)
             if sig_err:
                 return False, sig_err
             self._cache_put(self.side_blocks, C.MAX_SIDE_BLOCKS, block)
@@ -1320,6 +1330,8 @@ class Blockchain:
         if not tx_ok:
             return False, tx_msg
 
+        self.__dict__["_applying"] = True             # from here to the append an error means a half-applied state
+
         # Art score (used for stats/display -- computed for every block)
         block.art_score = self._art_of(block)
 
@@ -1335,6 +1347,8 @@ class Blockchain:
                                 timestamp=block.timestamp, art_hash=block.art_score.get("art_hash"))
             self.nfts[nft.nft_id] = nft
             block.nft = nft.to_dict()
+        else:
+            block.nft = None                             # never what the sender wrote there
 
         # Nonce update
         for tx in block.transactions:
@@ -1424,6 +1438,7 @@ class Blockchain:
         # fork -- testnet blocks 219 and 1522 (regtest has PoW off, so no test saw it).
         self._maybe_anchor()
         self._evict_dead_pending()
+        self.__dict__.pop("_applying", None)
 
         if self.store or self.__dict__.get("_cold_store"):
             self._cool()                             # the block that just left the hot window keeps only its header
@@ -2571,6 +2586,24 @@ class Blockchain:
                 return f"Bad signature: {msg}"
         return None
 
+    @classmethod
+    def _block_witness_problem(cls, block: Block) -> Optional[str]:
+        """Everything about a block that its hash does not cover, or covers only through the merkle root, checked without chain
+        state before the block may enter a cache: the transaction list, every signature, and the minimum fee (it depends on
+        the length of the signature, which has two valid encodings).
+
+        The coinbase is not signed and its hash leaves out these two fields: anyone could fill them in a copy of a real block with
+        up to 1 MB of junk, without proof of work, and every node that saw the copy first stored and relayed it. They are empty."""
+        bad = block.body_problem()
+        if bad:
+            return bad
+        if block.transactions and (block.transactions[0].signature or block.transactions[0].public_key):
+            return "Invalid coinbase: it carries no signature or public key"
+        for tx in block.transactions[1:]:
+            if tx.tx_type in FEE_TYPES and tx.fee < tx.calc_min_fee():
+                return "Fee too low"
+        return cls._block_signature_problem(block)
+
     @staticmethod
     def _cache_put(cache: dict, cap: int, block: Block) -> bool:
         """Insert `block` (by hash) into a bounded cache, evicting the block with
@@ -2814,6 +2847,7 @@ class Blockchain:
         """Audit #6: an UNEXPECTED exception (AssertionError, ZeroDivisionError, ...) while a block was being applied could
         leave the state half-updated. Rebuild the whole state from the blocks that were already accepted (every block
         is re-validated by a fresh node) and report the block as invalid."""
+        self.__dict__.pop("_applying", None)
         msg = f"Internal error while applying block ({type(err).__name__}: {err})"
         keep = list(self.chain[:n0])
         if not keep or keep[0].index != 0:

@@ -4,6 +4,33 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Review of release77 (consensus: block validity is unchanged for every honest block; Python and Rust change together):
+
+- **A copy of a block with another body no longer blacklists the real block.** The block hash covers the transactions only
+  through the merkle root, and a block that did not extend the tip entered the side-block cache after its signatures were
+  checked but before its merkle root was. Anyone, with no proof of work, could send a copy of a competing block with a different
+  transaction list: the branch failed with "Invalid merkle root" and the REAL block's hash was blacklisted, so the node stayed on
+  its own fork for good (every ordinary 1-block race was enough). Now the merkle root, a repeated transaction (CVE-2012-2459)
+  and the minimum fee (which depends on the signature's encoding) are checked before any cache. Python and Rust.
+- **The block size limit no longer depends on display data.** It counted `art_score` and `nft`, which a node adds after
+  accepting a block: a block of exactly 1,000,000 bytes was accepted when mined and then refused by every node that synced or
+  replayed it (sync stopped there for every new node; a node restarting from a snapshot older than that block cut its own chain).
+  The limit is on `Block.consensus_size()` / `codec::consensus_size`, the same number on every node.
+- **Header and transaction integers must be integers** (i128). Python accepted `nonce: "x"`, `1.5`, `null`, `true`, where the
+  Rust node refused the block (a Python/Rust chain split by one block), and `index: 4.0` stopped half-way through applying the
+  block. An unexpected error after the block's checks now restores the state like any other internal error.
+- **Rust P2P: no ban for "Attestation does not match the block at that height".** Python stopped penalising this ordinary fork
+  disagreement on 6 December; the Rust engine still did and would ban honest peers for 24 h. Protocol vectors regenerated.
+- **The coinbase carries no signature and no public key.** Nothing covers these two fields, so anyone could fill them in a copy of
+  a real block with up to 1 MB of junk, without proof of work, and nodes stored and relayed that copy. Python and Rust.
+- **Signatures and public keys have one spelling: lower-case hex without spaces** (a signature at most 144 digits). The hex reader
+  skips spaces, so the same padding was possible in a signed transaction, e.g. an attestation, which pays no fee by size.
+- Blocks, transactions and attestations are relayed as the node parsed them, not as the bytes the peer sent.
+- Rescue key: the LM-OTS randomizer is derived from the key and the message (a second signature of the same message revealed
+  more of the one-time key). The double-signing guard keeps "void" ilock promises across restarts.
+- docs/25 section 5a-5c: what the quantum emergency fork must also switch off (ChainLock, InstantLock, slashing) and what a
+  rescue spend must carry (tokens, NFTs, names, stake, vault rights). `test_block_binding.py`.
+
 ArtCoin Wallet for Android, and payment links that work wherever they are pasted (no consensus change):
 
 - **`apps/android`: the wallet as an Android app** with the mainnet and the testnet: QR scanner (addresses, ArtNames, payment
@@ -15,6 +42,7 @@ ArtCoin Wallet for Android, and payment links that work wherever they are pasted
   all and answered "Invalid address"; it now fills in the address, the amount and the invoice. The token and ArtNFT forms
   take a request without an amount and explain why they refuse one with it. The explorer's search opens a payment link.
 - Two different addresses or requests in one text are refused, never guessed.
+- The wallets ask the network's public node directly (`seed1`, on the mainnet `node1`) instead of an explorer's address.
 - An open web wallet or app locks after the chosen time without use, not only when it is opened again.
 - `Max` no longer changes the amount fixed by a payment request.
 - A new wallet starts on the mainnet; the network button at the top switches to the testnet. Before the launch it says that the

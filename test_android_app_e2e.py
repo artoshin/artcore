@@ -180,7 +180,7 @@ def test_the_app_creates_imports_sends_and_goes_back(live, files, tmp_path):  # 
         for text, why in (("ART1abc", "not complete"), ("hello", "payment link")):
             w.fill("#x-to", text); w.fill("#x-amt", "1"); w.press("#x-amt", "Enter")
             w.wait_for_function("(t) => document.getElementById('x-err').textContent.includes(t)", arg=why)
-        assert w.evaluate("Object.keys(NET_NODES)") == ["testnet", "mainnet"]
+        assert sorted(w.evaluate("Object.keys(NET_NODES)")) == ["mainnet", "testnet"]
         w.evaluate("openUrl('https://testnet-explorer.artcoin.network/')")
         assert ["open", "https://testnet-explorer.artcoin.network/"] in w.evaluate("calls")
         w.evaluate("show('receive')"); w.click("#q-copy + .btn"); assert w.evaluate("calls.filter(c => c[0] === 'share').pop()") == ["share", e.miner.address]

@@ -10,6 +10,8 @@ use crate::address::derive_address;
 use crate::sig::{verify_signature, SigError};
 
 pub const SCHEME_ECDSA_SECP256K1: u8 = 1;
+/// DER: at most 72 bytes; raw r||s: 64
+pub const MAX_SIGNATURE_HEX: usize = 144;
 /// prefixes that are set aside for a future scheme and must not verify today
 pub const RESERVED_PREFIXES: [&str; 1] = ["ART2"];
 /// the exact message the Python reference returns for a reserved address type
@@ -46,7 +48,14 @@ fn ecdsa_secp256k1(sender: &str, public_key: &str, signature: &str, message: &st
         Some(a) if a != sender => return Err(SenderError::AddressMismatch),
         Some(_) => {}
     }
-    verify_signature(public_key, signature, message).map_err(SenderError::Sig)
+    verify_signature(public_key, signature, message).map_err(SenderError::Sig)?;
+    // valid, but written differently (the hex reader skips spaces and takes capitals): no hash covers these two fields, so a relay
+    // could blow up the honest text with 1 MB of spaces. One spelling only (sigscheme.py)
+    let plain = |s: &str| s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    if signature.len() > MAX_SIGNATURE_HEX || !plain(signature) || !plain(public_key) {
+        return Err(SenderError::Sig(SigError::NotHex));
+    }
+    Ok(())
 }
 
 /// Binds `public_key` to `sender` and verifies `signature` over `message` with the sender's scheme.

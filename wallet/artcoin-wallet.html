@@ -863,7 +863,10 @@ function removeWalletRec(addr){
   setIndex(getIndex().filter(a=>a!==addr));
 }
 
-function getNodeUrl(){ return localStorage.getItem(LS_NODE) || (/^https?:/.test(location.protocol) ? location.origin : 'http://localhost:5001'); }
+/* The explorers' addresses only forward to a node: the wallet asks the node itself. */
+const FORWARDERS = { 'https://testnet-explorer.artcoin.network': 'https://seed1.artcoin.network', 'https://artcoinexplorer.vercel.app': 'https://seed1.artcoin.network',
+  'https://explorer.artcoin.network': 'https://node1.artcoin.network', 'https://wallet.artcoin.network': 'https://node1.artcoin.network' };
+function getNodeUrl(){ const u = localStorage.getItem(LS_NODE) || (/^https?:/.test(location.protocol) ? location.origin : 'http://localhost:5001'); return FORWARDERS[u.replace(/\/+$/, '')] || u; }
 // CHAIN-PIN-BEGIN: the wallet signs only for the chain it is set to. A node (or a man in the middle) that reports another chain_id
 // cannot make the wallet sign a transaction that is valid on a different chain.
 const PINNED_CHAINS = { mainnet: '3cf075d0f6camain', testnet: '547dae78dc7dtest' };   // = genesis hash[:12] + 'main' / 'test'

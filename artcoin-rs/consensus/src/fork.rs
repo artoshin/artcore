@@ -34,7 +34,6 @@ pub struct ForkChain {
     testnet: bool,
     chain: Chain,
     blocks: Vec<Block>,
-    sizes: HashMap<String, usize>,
     side: Vec<Block>,
     orphans: Vec<Block>,
     bad: HashSet<String>,
@@ -90,17 +89,17 @@ impl ForkChain {
         let blocks = vec![chain.genesis().clone()];
         let step = (p.max_reorg_depth.max(1)) as usize;
         let anchors = vec![(0usize, chain.clone())];
-        ForkChain { p, testnet, chain, blocks, sizes: HashMap::new(), side: vec![], orphans: vec![], bad: HashSet::new(), anchors, anchor_step: Some(step), last_replay: 0, locked_height: 0 }
+        ForkChain { p, testnet, chain, blocks, side: vec![], orphans: vec![], bad: HashSet::new(), anchors, anchor_step: Some(step), last_replay: 0, locked_height: 0 }
     }
 
     /// Continue from a restored chain and its full main-chain block list (genesis first).
-    pub fn from_parts(p: Params, testnet: bool, chain: Chain, blocks: Vec<Block>, sizes: HashMap<String, usize>) -> Result<ForkChain, String> {
+    pub fn from_parts(p: Params, testnet: bool, chain: Chain, blocks: Vec<Block>, _sizes: HashMap<String, usize>) -> Result<ForkChain, String> {
         if blocks.len() as u64 != chain.height() + 1 || blocks.last().map(|b| b.hash.as_str()) != Some(chain.tip_hash()) {
             return Err("block list does not match the restored chain".into());
         }
         // no history of states after a restore: the first reorg replays from genesis (and leaves anchors behind)
         let step = (p.max_reorg_depth.max(1)) as usize;
-        Ok(ForkChain { p, testnet, chain, blocks, sizes, side: vec![], orphans: vec![], bad: HashSet::new(), anchors: Vec::new(), anchor_step: Some(step), last_replay: 0, locked_height: 0 })
+        Ok(ForkChain { p, testnet, chain, blocks, side: vec![], orphans: vec![], bad: HashSet::new(), anchors: Vec::new(), anchor_step: Some(step), last_replay: 0, locked_height: 0 })
     }
 
     /// Turn the anchors off (`None`: every reorg replays from genesis) or set their spacing. For tests and diagnostics.
@@ -163,8 +162,7 @@ impl ForkChain {
     }
 
     pub fn submit_block(&mut self, block: &Block, block_bytes: usize, now: i128) -> Result<Outcome, BlockError> {
-        self.sizes.entry(block.hash.clone()).or_insert(block_bytes);
-        if block_bytes > crate::chain::MAX_BLOCK_BYTES {
+        if crate::codec::consensus_size(block) > crate::chain::MAX_BLOCK_BYTES {
             return Err(BlockError::TooLarge);
         }
         if block.hash != block.compute_hash() {
@@ -184,8 +182,7 @@ impl ForkChain {
         let kids: Vec<Block> = self.orphans.iter().filter(|b| b.previous_hash == block.hash).cloned().collect();
         for ch in kids {
             self.orphans.retain(|b| b.hash != ch.hash);
-            let size = self.sizes.get(&ch.hash).copied().unwrap_or(0);
-            let _ = self.submit_block(&ch, size, now);
+            let _ = self.submit_block(&ch, 0, now);
         }
         Ok(Outcome::Extended)
     }
@@ -207,7 +204,23 @@ impl ForkChain {
         }
         // the block hash does not cover signatures: no block enters a cache before every signature is checked, otherwise a
         // copy with broken witnesses (same hash) would shadow, or get blacklisted in place of, the honest block
+        // The same goes for the transaction list, which the hash covers only through the merkle root (a copy of a real block with
+        // another body got the real block's hash blacklisted), for a repeated last transaction (same merkle root, CVE-2012-2459)
+        // and for the minimum fee, which depends on the signature's length (`Blockchain._block_witness_problem`).
+        let hashes: Vec<String> = block.transactions.iter().map(|t| t.tx_hash()).collect();
+        if hashes.iter().collect::<HashSet<_>>().len() != hashes.len() {
+            return bad("Duplicate transaction in block");
+        }
+        if block.merkle_root != crate::models::merkle_root(&hashes) {
+            return bad("Invalid merkle root");
+        }
+        if block.transactions.first().is_some_and(|t| !t.signature.is_empty() || !t.public_key.is_empty()) {
+            return bad("Invalid coinbase: it carries no signature or public key");
+        }
         for tx in block.transactions.iter().skip(1) {
+            if crate::models::is_fee_type(&tx.tx_type) && tx.fee < tx.calc_min_fee(&self.p) as i128 {
+                return bad("Fee too low");
+            }
             if tx.signature.is_empty() || tx.public_key.is_empty() {
                 return bad("Signature and public key required");
             }
@@ -349,8 +362,7 @@ impl ForkChain {
         };
         let mut fresh: Vec<(usize, Chain)> = Vec::new();
         for blk in candidate.iter().skip(start) {
-            let size = self.sizes.get(&blk.hash).copied().unwrap_or(0);
-            if shadow.submit_block(blk, size, now).is_err() {
+            if shadow.submit_block(blk, 0, now).is_err() {
                 self.bad.insert(blk.hash.clone());
                 self.side.retain(|b| b.hash != blk.hash);
                 return None;

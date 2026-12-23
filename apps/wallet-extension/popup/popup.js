@@ -1,7 +1,8 @@
 /* ArtCoin Wallet popup. Keys, addresses, signing and the encrypted store come from core.js, which is cut out of the
    web wallet unchanged, so both share one storage format and wallets made in either appear in the other. */
 'use strict';
-const EXPLORERS = { mainnet: 'https://explorer.artcoin.network', testnet: 'https://testnet-explorer.artcoin.network' };   // each one also answers as a node (HTTPS)
+const EXPLORERS = { mainnet: 'https://explorer.artcoin.network', testnet: 'https://testnet-explorer.artcoin.network' };
+const NODES = { mainnet: 'https://node1.artcoin.network', testnet: 'https://seed1.artcoin.network' };
 const explorer = () => EXPLORERS[currentNetwork()] || EXPLORERS.testnet;
 const lockMs = () => (Number(localStorage.getItem('aw_lock_min')) || 15) * 60 * 1000;   // auto-lock after N minutes without use
 const hasChrome = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.session;
@@ -23,19 +24,19 @@ const MAINNET_LAUNCH = 1799159880;   // C.LAUNCH_TIMESTAMP: until then an unreac
 if (!localStorage.getItem('aw_network')) {
   const site = /^https?:/.test(location.protocol) && !window.ART_APP, main = !site || [EXPLORERS.mainnet, 'https://wallet.artcoin.network'].includes(location.origin);
   localStorage.setItem('aw_network', main ? 'mainnet' : 'testnet');
-  if (!site && !localStorage.getItem('aw_node_url')) localStorage.setItem('aw_node_url', (window.ART_APP ? window.ART_APP.nodes : EXPLORERS).mainnet);
+  if (!site && !localStorage.getItem('aw_node_url')) localStorage.setItem('aw_node_url', NODES.mainnet);
 }
 const notStarted = () => currentNetwork() === 'mainnet' && Date.now() / 1000 < MAINNET_LAUNCH;
-/* Earlier versions stored their default node, the testnet explorer's first address (or the seed's IP), for both networks. Replace
+/* Earlier versions stored an explorer's address (it forwards to the node) or the seed's IP as their default node. Replace
    it with the network's own address; a node the user entered stays. */
 (() => {
-  const old = u => ['https://artcoinexplorer.vercel.app', 'http://149.28.21.138'].includes(String(u || '').replace(/\/+$/, ''));
+  const old = u => ['https://artcoinexplorer.vercel.app', 'http://149.28.21.138', EXPLORERS.testnet, EXPLORERS.mainnet].includes(String(u || '').replace(/\/+$/, ''));
   for (const n of ['mainnet', 'testnet']) {
     const k = 'aw_node_' + n;
-    if (old(localStorage.getItem(k)) && location.origin !== localStorage.getItem(k)) localStorage.removeItem(k);
+    if (old(localStorage.getItem(k))) localStorage.removeItem(k);
   }
   const u = localStorage.getItem('aw_node_url'), n = currentNetwork();
-  if (EXPLORERS[n] && old(u) && location.origin !== u) localStorage.setItem('aw_node_url', localStorage.getItem('aw_node_' + n) || EXPLORERS[n]);
+  if (NODES[n] && old(u)) localStorage.setItem('aw_node_url', localStorage.getItem('aw_node_' + n) || NODES[n]);
 })();
 
 let S = null;            // unlocked session {address, label, privHex, pubHex, keys: {address: privHex of every unlocked wallet}}
@@ -1092,7 +1093,7 @@ async function revealSecret() {
 }
 
 /* ---------- network: mainnet / testnet, each with its own node ---------- */
-const NET_NODES = window.ART_APP ? window.ART_APP.nodes : EXPLORERS;   // defaults (the Android app talks to the nodes directly)
+const NET_NODES = NODES;               // defaults
 function nodeFor(n) { return localStorage.getItem('aw_node_' + n) || NET_NODES[n]; }
 async function switchNetwork(n) {
   const cur = currentNetwork();

@@ -47,11 +47,14 @@ Parameters are frozen:
 | public key | u32(3) ‖ I ‖ u32(q) ‖ K, 56 bytes (RFC 8554 §4.3) |
 | commitment | SHA-256(public key), 32 bytes |
 | signature | 2180 bytes |
+| randomizer C | SHA-256(master ‖ "C" ‖ message): the same message always gives the same signature (release77 review) |
 
 * The rescue key comes from the seed phrase along its own branch. It cannot be computed from the ECDSA private key, so a
   stolen private key does not also give the rescue key. The seed phrase alone restores both.
 * Each account of a seed (`cli.py rotate`, `Wallet.derive_account(n)`) has its own rescue key (`account` = n).
-* It is a **one-time** key: signing two different messages with it reveals enough to forge. The fork that enables rescue
+* It is a **one-time** key: signing two different messages with it reveals enough to forge. With a random C, signing the
+  SAME message twice (a restored wallet, a retry after a timeout) revealed two different sets of chain values, which is just
+  as bad; C is therefore derived from the key and the message, and every implementation that signs must derive it the same way. The fork that enables rescue
   spending must therefore allow exactly one rescue transaction per address, moving the full balance.
 * The implementation was checked in both directions against an independent RFC 8554 implementation (pyhsslms).
 

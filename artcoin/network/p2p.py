@@ -758,7 +758,7 @@ class P2PNetwork:
             peer._fork_back = self.FORK_LOOKBACK            # back on a branch we can connect: next search starts shallow again
             # Blocks fetched during sync are not re-flooded to our other peers.
             if not solicited:
-                self.broadcast_except("block", data, peer)
+                self.broadcast_except("block", {"block": block.to_dict()}, peer)
             # Finished the in-flight batch -> immediately ask for the next one
             if solicited and chain.height >= until:
                 peer.sync_until = None
@@ -798,7 +798,7 @@ class P2PNetwork:
             self._penalize(peer, 10, "tx validation crashed")
             return
         if ok:
-            self.broadcast_except("tx", data, peer)
+            self.broadcast_except("tx", {"tx": tx.to_dict()}, peer)
         elif _forged_attestation(msg):          # same test: bad signature / key only, never a fork disagreement
             # Forged/spoofed signature -- a genuinely hostile attempt
             self._penalize(peer, 15, f"invalid tx signature: {msg}")
@@ -856,7 +856,7 @@ class P2PNetwork:
             self._penalize(peer, 10, "attestation validation crashed")
             return
         if ok and msg == ATTEST_NEW:
-            self.broadcast_except("attest", data, peer)
+            self.broadcast_except("attest", {"tx": tx.to_dict()}, peer)
         elif not ok and _forged_attestation(msg):
             self._penalize(peer, 15, f"invalid attestation signature: {msg}")
 

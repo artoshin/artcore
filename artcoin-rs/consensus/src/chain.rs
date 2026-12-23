@@ -971,9 +971,10 @@ impl Chain {
         }
     }
 
-    /// `block_bytes` = size of the serialised block as received (Python: `len(json.dumps(block.to_dict()))`).
-    pub fn submit_block(&mut self, block: &Block, block_bytes: usize, now_secs: i128) -> Result<(), BlockError> {
-        if block_bytes > MAX_BLOCK_BYTES {
+    /// `_received_bytes` (the size of the text as received) is ignored since the review of release77: it depended on the sender.
+    /// The limit is on `codec::consensus_size`, the same number on every node and in Python.
+    pub fn submit_block(&mut self, block: &Block, _received_bytes: usize, now_secs: i128) -> Result<(), BlockError> {
+        if crate::codec::consensus_size(block) > MAX_BLOCK_BYTES {
             return Err(BlockError::TooLarge);
         }
         if block.hash == block.compute_hash() && block.difficulty >= 0 && block.previous_hash != self.state.tip_hash {
@@ -998,6 +999,10 @@ impl Chain {
         let cb = &txs[0];
         if cb.tx_type != "coinbase" {
             return Err(BlockError::Invalid("First transaction must be the coinbase".into()));
+        }
+        // neither field is covered by any hash: a copy of a real block could carry 1 MB of junk there
+        if !cb.signature.is_empty() || !cb.public_key.is_empty() {
+            return Err(BlockError::Invalid("Invalid coinbase: it carries no signature or public key".into()));
         }
         if cb.sender != ZERO_ADDR || cb.fee != 0 || cb.amount < 0 || cb.recipient.is_empty() {
             return Err(BlockError::Invalid("Invalid coinbase".into()));

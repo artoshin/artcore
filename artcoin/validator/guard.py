@@ -34,7 +34,8 @@ class AttestGuard:
                 with open(path, encoding="utf-8") as f:
                     raw = json.load(f)
                 il = raw.pop("_ilocks", {})
-                self.ilocks = {v: {k: {"tx": str(e["tx"]), "h": int(e["h"])} for k, e in d.items()} for v, d in il.items()}
+                self.ilocks = {v: {k: {"tx": str(e["tx"]), "h": int(e["h"]), **({"void": True} if e.get("void") else {})}
+                                    for k, e in d.items()} for v, d in il.items()}
                 self.signed = {v: {int(h): str(x) for h, x in d.items()} for v, d in raw.items()}
             except (OSError, ValueError, AttributeError):
                 # an unreadable guard file must not be silently replaced by an empty one: that would forget what was signed
