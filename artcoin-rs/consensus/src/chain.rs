@@ -716,7 +716,8 @@ impl Chain {
 
     fn memo_obj(tx: &Transaction) -> Option<BTreeMap<String, PyJson>> {
         match pyjson::loads(&tx.memo) {
-            Some(PyJson::Obj(m)) => Some(m),
+            // (an integer beyond 128 bits anywhere makes the memo invalid, like `actions._json`)
+            Some(PyJson::Obj(m)) if !m.values().any(|v| v.has_big_int()) => Some(m),
             _ => None,
         }
     }

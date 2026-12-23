@@ -171,6 +171,39 @@ def test_dapp_connects_sends_signs_and_is_refused_after_disconnect(live, site, e
                                 .then(() => null, (x) => [x.code, x.message])""")
             assert bad[0] == -32602 and "shield_deposit" in bad[1]
 
+            # 8b. a batch shows every receiver; a memo the window cannot read never reaches the user; a multisig approval shows
+            # what it pays (the transaction only names the proposal)
+            def ask(params, check):
+                with ctx.expect_page(timeout=15000) as pi:
+                    d.evaluate("(p) => { window.last = artcoin.request({method: 'art_sendTransaction', params: p}).then(() => 0, (x) => x.message); }", params)
+                a = pi.value
+                a.wait_for_load_state()
+                if check:
+                    a.wait_for_selector("#q-warn:not(.hidden)")
+                    check(a.text_content("#q-rows").replace(" ", ""), a.text_content("#q-warn"))
+                    a.close()
+                return d.evaluate("window.last")
+
+            def batch(rows, warn):
+                assert bob in rows and e.carol.address in rows and "₳2" in rows, rows
+                assert warn.startswith("DANGER: Entry 1") and "1 of the addresses" in warn, warn
+            outs = [{"to": bob, "amount": 2 * 10 ** 8}, {"to": e.carol.address, "amount": 5}]
+            ask({"tx_type": "art_multisend", "amount": 2 * 10 ** 8 + 5, "memo": json.dumps({"outputs": outs})}, batch)
+            hidden = ' {"asset":"0011223344556677","to":"' + bob + '","amount":5}'
+            ask({"tx_type": "token_transfer", "memo": hidden}, lambda rows, warn: (_ for _ in ()).throw(AssertionError(rows)) if bob not in rows else None)
+            assert "must be a JSON object" in ask({"tx_type": "token_transfer", "memo": "[1]"}, None)
+
+            ms = e.miner.asset_tx(e.bc, "msig_create", {"owners": [e.miner.address, bob], "threshold": 2})
+            e.step([ms])
+            mid = ms.tx_hash()[:16]
+            e.step([e.miner.asset_tx(e.bc, "msig_deposit", {"msig": mid, "amount": 7 * 10 ** 8}, 7 * 10 ** 8)])
+            prop = e.bob.asset_tx(e.bc, "msig_propose", {"msig": mid, "to": bob, "amount": 7 * 10 ** 8})
+            e.step([prop])
+
+            def pays(rows, warn):
+                assert bob in rows and "₳7" in rows and warn.startswith("DANGER"), (rows, warn)
+            ask({"tx_type": "msig_approve", "memo": json.dumps({"proposal": prop.tx_hash()[:16]})}, pays)
+
             # 9. disconnect: accounts are gone and sending is refused again
             d.click("#disconnect")
             d.wait_for_function("document.getElementById('out').textContent === 'disconnected'")

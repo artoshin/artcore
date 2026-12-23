@@ -35,6 +35,15 @@ impl PyJson {
     pub fn as_obj(&self) -> Option<&BTreeMap<String, PyJson>> {
         if let PyJson::Obj(m) = self { Some(m) } else { None }
     }
+    /// an integer that does not fit an i128, at any depth
+    pub fn has_big_int(&self) -> bool {
+        match self {
+            PyJson::BigInt(_) => true,
+            PyJson::Arr(a) => a.iter().any(|v| v.has_big_int()),
+            PyJson::Obj(m) => m.values().any(|v| v.has_big_int()),
+            _ => false,
+        }
+    }
     /// `isinstance(x, int) and not isinstance(x, bool)` as an i128 (BigInt -> None).
     pub fn as_int(&self) -> Option<i128> {
         if let PyJson::Int(n) = self { Some(*n) } else { None }

@@ -38,6 +38,9 @@ MAX_TARGET = (1 << 256) - 1
 SHARE_SECONDS = 10           # aim: one share per connection every 10 s
 PPLNS_FACTOR = 2             # the window holds the shares of about two blocks of work
 MAX_JOBS = 8                 # jobs remembered per connection (older shares are stale)
+MAX_LINE = 4096              # bytes of one protocol line
+MAX_AUTHS = 20               # user names one connection may use
+SAVE_SECONDS = 60            # the PPLNS window is written this often
 BATCH = 100                  # art_multisend outputs per transaction
 MAX_CONNS = 2000             # miner connections in total
 MAX_CONNS_PER_IP = 64        # ...and from one IP address (a farm behind one NAT)
@@ -113,6 +116,8 @@ class Pool:
         self.state = {"balances": {}, "blocks": [], "paid": {}, "payouts": [], "pending": None, "shares": []}
         self._load()
         self.shares.extend((a, int(w)) for a, w in self.state.get("shares") or [])   # PPLNS window survives a restart
+        self.total = sum(w for _, w in self.shares)      # weight of all shares kept (summing them for every share took 27 ms at a million)
+        self._saved = time.time()
 
     # -- persistence ---------------------------------------------------------------------------------------------
     def _load(self):
@@ -174,10 +179,10 @@ class Pool:
         weight = MAX_TARGET // max(share_target, 1)
         with self.lock:
             self.shares.append((address, weight))
+            self.total += weight
             keep = PPLNS_FACTOR * (MAX_TARGET // block_target(self.template["difficulty"]) if self.template else 1) * 4
-            total = sum(w for _, w in self.shares)
-            while self.shares and total - self.shares[0][1] >= keep:
-                total -= self.shares.popleft()[1]
+            while self.shares and self.total - self.shares[0][1] >= keep:
+                self.total -= self.shares.popleft()[1]
 
     def pplns_split(self, reward: int) -> dict:
         """Artoshi per member for a block reward: the newest shares worth PPLNS_FACTOR blocks of work."""
@@ -201,18 +206,29 @@ class Pool:
         t = copy.deepcopy(job["template"])
         t.update(miner=finder, nonce=nonce, hash=h)
         r = self._post("/blocks/receive", t)
-        ok = isinstance(r, dict) and r.get("ok")
+        ok = bool(isinstance(r, dict) and r.get("ok"))
+        # The block is written down whatever the answer was: the node may have taken it and answered too late, another node of the
+        # list may know it already, or it may win a fork later. mature() asks the chain and pays only a block that is in it. (A
+        # block whose answer was lost used to be forgotten: its reward stayed with the pool and no member was paid.)
         if not ok:
-            print(f"block {t['index']} refused: {r}")
-            return False
+            print(f"block {t['index']} not confirmed by the node ({r}): the chain decides when it is mature")
         reward = int(t["transactions"][0]["amount"])
         with self.lock:
+            if any(b["hash"] == h for b in self.state["blocks"]):
+                return ok
             self.state["blocks"].append({"height": t["index"], "hash": h, "reward": reward, "finder": finder,
                                          "split": self.pplns_split(reward), "status": "pending", "time": int(time.time())})
             self.save()
-        print(f"BLOCK {t['index']} found by {finder[:14]}... reward {reward / 1e8:.8f} ART")
+        if ok:
+            print(f"BLOCK {t['index']} found by {finder[:14]}... reward {reward / 1e8:.8f} ART")
         self.refresh()                                   # new jobs at once: shares on the old tip are stale now
-        return True
+        return ok
+
+    def save_window(self):
+        """Every SAVE_SECONDS: a restart or a crash used to forget all shares since the last block or payout."""
+        if time.time() - self._saved >= SAVE_SECONDS:
+            self._saved = time.time()
+            self.save()
 
     # -- maturity and payouts --------------------------------------------------------------------------------------
     def mature(self):
@@ -367,6 +383,7 @@ class Conn(socketserver.StreamRequestHandler):
         self.session = next(p.seq)
         self.nonce_start = self.session << 40
         self.address = None
+        self.auths = 0
         self.target = p.start_share_target
         self.jobs = collections.OrderedDict()
         self.wlock = threading.Lock()
@@ -409,8 +426,9 @@ class Conn(socketserver.StreamRequestHandler):
             return
         self.pool.conns.add(self)
         try:
-            for line in self.rfile:
-                if len(line) > 4096:
+            while True:
+                line = self.rfile.readline(MAX_LINE + 1)     # (iterating over the file read a line without an end into memory for ever)
+                if not line or len(line) > MAX_LINE:
                     break
                 try:
                     msg = json.loads(line)
@@ -437,7 +455,13 @@ class Conn(socketserver.StreamRequestHandler):
             addr = str(params[0]).split(".")[0] if params else ""
             if not valid_address(addr):
                 raise ValueError("user name must be an ART address (optionally .rigname)")
+            if addr == self.address:
+                return True                              # the jobs it has are still right (each new one started a thread)
+            self.auths += 1
+            if self.auths > MAX_AUTHS:
+                raise ValueError("too many user names on one connection")
             self.address = addr
+            self.jobs.clear()                            # their headers name the old user: a block found on them would be invalid
             threading.Timer(0.05, self._start).start()
             return True
         if method == "mining.submit":
@@ -567,6 +591,7 @@ def main(argv=None):
         try:
             pool.refresh()
             pool.mature()
+            pool.save_window()
             if time.time() - last_pay > 600:
                 pool.pay()
                 last_pay = time.time()

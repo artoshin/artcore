@@ -130,17 +130,26 @@ def _has_surrogate(v) -> bool:
     return False
 
 
+def _has_big_int(v) -> bool:
+    if isinstance(v, int):
+        return not -(1 << 127) <= v < 1 << 127
+    if isinstance(v, list):
+        return any(_has_big_int(x) for x in v)
+    return isinstance(v, dict) and any(_has_big_int(x) for x in v.values())
+
+
 def _json(tx) -> Optional[dict]:
     """The memo as a JSON object, or None. Consensus rules on top of json.loads (the Rust core
-    implements exactly these): nesting depth <= MAX_JSON_DEPTH, and no string may contain a lone
-    UTF-16 surrogate (it cannot be stored as UTF-8 text)."""
+    implements exactly these): nesting depth <= MAX_JSON_DEPTH, no string may contain a lone
+    UTF-16 surrogate (it cannot be stored as UTF-8 text), and every integer fits 128 bits (a fair mint with "end": 10^40 was
+    valid here and invalid in Rust: one transaction split the network)."""
     try:
         if _nesting_depth(tx.memo) > MAX_JSON_DEPTH:
             return None
         d = json.loads(tx.memo)
     except (ValueError, TypeError):
         return None
-    if _has_surrogate(d):
+    if _has_surrogate(d) or _has_big_int(d):
         return None
     return d if isinstance(d, dict) else None
 

@@ -333,3 +333,70 @@ def test_connections_per_ip_are_capped(tmp_path, monkeypatch):
         for s_ in socks:
             s_.close()
         srv.shutdown()
+
+
+# -- blocks whose answer was lost, the window, long lines -------------------------------------------------------------
+
+@pytest.mark.parametrize("answer", [{}, {"ok": False, "msg": "Block already known"}, {"ok": True}])
+def test_a_found_block_is_paid_by_what_the_chain_says_not_by_the_answer(tmp_path, answer):
+    """The node takes the block and the answer is lost (or the second node of the list already has it): members were never paid."""
+    chain = {}
+
+    def get(path):
+        return {"height": 500} if path == "/stats" else chain.get(path, {}) if path.startswith("/block/") else {}
+    pool, t = _fake_pool(tmp_path, get=get, post=lambda path, d: answer)
+    a, h = "ART1" + "ab" * 38, "cc" * 32
+    pool.credit(a, P.MAX_TARGET >> 16)
+    assert pool.found_block({"template": t}, 1, h, a) is bool(answer.get("ok"))
+    pool.found_block({"template": t}, 1, h, a)                          # never twice
+    assert [b["status"] for b in pool.state["blocks"]] == ["pending"]
+    pool.mature()                                                       # the chain has nothing at that height yet: keep waiting
+    assert pool.state["blocks"][0]["status"] == "pending" and not pool.state["balances"]
+    chain["/block/5"] = {"hash": h}
+    pool.mature()
+    assert pool.state["blocks"][0]["status"] == "confirmed" and pool.state["balances"][a] == 50 * 10 ** 8 * 99 // 100
+    pool.mature()
+    assert pool.state["balances"][a] == 50 * 10 ** 8 * 99 // 100
+
+
+def test_a_block_that_lost_is_not_paid(tmp_path):
+    pool, t = _fake_pool(tmp_path, get=lambda p: {"height": 500} if p == "/stats" else {"hash": "dd" * 32}, post=lambda p, d: {})
+    a = "ART1" + "ab" * 38
+    pool.credit(a, P.MAX_TARGET >> 16)
+    pool.found_block({"template": t}, 1, "cc" * 32, a)
+    pool.mature()
+    assert pool.state["blocks"][0]["status"] == "orphaned" and not pool.state["balances"]
+
+
+def test_the_running_total_of_the_window_is_exact_and_saved(tmp_path, monkeypatch):
+    pool, t = _fake_pool(tmp_path)
+    for i in range(3000):
+        pool.credit("ART1" + f"{i % 7:02x}" * 38, P.MAX_TARGET >> (i % 12))
+        assert i % 500 or pool.total == sum(w for _, w in pool.shares)
+    assert pool.total == sum(w for _, w in pool.shares) and len(pool.shares) > 1000
+    pool.template = dict(t, difficulty=0)                               # an easy block: the window shrinks
+    pool.credit("ART1" + "00" * 38, P.MAX_TARGET)
+    assert pool.total == sum(w for _, w in pool.shares) and len(pool.shares) < 1000
+    pool.save_window()
+    assert not os.path.exists(pool.state_path)                          # not every two seconds
+    monkeypatch.setattr(P, "SAVE_SECONDS", 0)
+    pool.save_window()
+    again, _ = _fake_pool(tmp_path)
+    assert list(again.shares) == list(pool.shares) and again.total == pool.total
+
+
+def test_a_line_without_an_end_closes_the_connection(tmp_path):
+    import socket
+    pool, _ = _fake_pool(tmp_path)
+    srv = P.serve(pool, "127.0.0.1", 0)
+    try:
+        s = socket.create_connection(srv.server_address, timeout=5)
+        s.sendall(b'{"id":1,"method":"mining.subscribe","params":[]}\n')
+        assert b"nonce_start" in s.recv(4096)
+        s.sendall(b"A" * (P.MAX_LINE + 1))                              # no newline
+        try:
+            assert s.recv(4096) == b""
+        except ConnectionResetError:
+            pass
+    finally:
+        srv.shutdown()

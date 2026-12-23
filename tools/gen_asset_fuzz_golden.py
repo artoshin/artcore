@@ -217,6 +217,17 @@ def build(seed=7, attempts=420, wide=False):
         return None
 
     def candidate_tx(w):
+        if wide and rnd.random() < 0.07:                      # the other actions, with anything in their memos
+            v = lambda: rnd.choice(junk + [w.address, other(w).address])
+            kind, keys = rnd.choice([
+                ("stake", ("validator", "amount")), ("unstake", ("validator", "amount")), ("validator_commission", ("bps",)),
+                ("validator_set_name", ("name",)), ("validator_register", ("burn", "lock", "name")), ("nft_merge", ("nfts",)),
+                ("gov_propose", ("feature", "action", "title")), ("gov_vote", ("proposal", "choice")), ("claim", ("amount",)),
+                ("validator_exit", ("x",)), ("shield_deposit", ("denom", "pk")), ("spool_deposit", ("validator", "denom", "pk")),
+                ("spool_withdraw", ("validator", "denom", "ring", "image", "to", "rfee", "c0", "s")),
+                ("shield_withdraw", ("denom", "ring", "image", "to", "rfee", "c0", "s")),
+                ("validator_slash", ("kind", "validator", "height", "a", "b", "lock"))])
+            return kind, {k: v() for k in keys}, rnd.choice([0, 1, ART, C.VALIDATOR_BURN, C.MAX_SUPPLY])
         if wide and rnd.random() < 0.65:
             return wide_tx(w)
         return base_tx(w)
@@ -241,7 +252,7 @@ def build(seed=7, attempts=420, wide=False):
         if kind == "token_create":
             n = rnd.randrange(1000)
             return kind, {"name": f"Tok {n}", "symbol": f"T{n}", "decimals": rnd.choice([0, 2, 8, 18]),
-                          "supply": rnd.choice([0, 1_000, 10 ** 6, 10 ** 24]), "mintable": rnd.random() < 0.5}, C.TOKEN_CREATE_FEE
+                          "supply": rnd.choice([0, 1_000, 10 ** 6, 10 ** 24] + ([C.MAX_TOKEN_SUPPLY] * 3 if wide else [])), "mintable": rnd.random() < 0.5}, C.TOKEN_CREATE_FEE
         if kind == "collection_create":
             n = rnd.randrange(1000)
             return kind, {"name": f"Col {n}", "symbol": f"C{n}", "royalty_bps": rnd.choice([0, 250, 1000]),
@@ -319,13 +330,21 @@ def build(seed=7, attempts=420, wide=False):
             body[rnd.choice(mut_keys)] = rnd.choice(junk)
         elif r < 0.84 and body:
             k = rnd.choice(list(body))
+            if wide and rnd.random() < 0.6:               # several numbers of one action at their limits together
+                for k in [x for x in body if isinstance(body[x], int) and not isinstance(body[x], bool)]:
+                    if rnd.random() < 0.7:
+                        body[k] = rnd.choice(big)
+                return body, rnd.choice([amount, *(v for v in body.values() if isinstance(v, int) and 0 <= v <= C.MAX_SUPPLY)])
             if isinstance(body[k], int) and not isinstance(body[k], bool):
                 body[k] += rnd.choice([-1, 1, 10 ** 9])
         else:
             amount = rnd.choice([0, amount + 1, max(amount - 1, 0), 10 ** 9])
         return body, amount
 
+    big = [2 ** 127 - 1, 2 ** 127, -2 ** 127, -2 ** 127 - 1, 2 ** 126, 10 ** 38, C.MAX_TOKEN_SUPPLY, C.MAX_TOKEN_SUPPLY - 1, C.MAX_TOKEN_SUPPLY * 10,
+           C.MAX_SUPPLY, C.MAX_SUPPLY - 1, C.MAX_PRICE, 2 ** 63, 2 ** 64 - 1]
     if wide:
+        junk.extend(big)                                  # the edges of the 128-bit integers and of every limit
         mut_keys.extend(["msig", "owners", "threshold", "proposal", "lock", "start", "end", "cliff", "htlc", "hash", "preimage", "timeout",
                          "outputs", "per_mint", "mints", "premine", "pool_tokens", "pool_bps", "years", "app_fee"])
 

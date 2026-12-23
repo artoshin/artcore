@@ -4,6 +4,24 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+**Python and Rust agree on integers beyond 128 bits** (consensus; no new height and no new parameter hash, but update every node, Python
+and Rust): a fair mint with `"end": 10^40` was valid for the Python node and invalid for the Rust node, so one ordinary transaction split
+the network. A memo with an integer outside -2^127 .. 2^127-1, at any depth, is now invalid on both. The wide fuzz
+(`gen_asset_fuzz_golden.py ... wide`) goes to the limits of every number and also offers staking, governance and pool actions with
+random memos. `test_big_ints.py`.
+
+Mining pool server and wallet extension (no consensus change, extension 1.0.3):
+
+- **Pool: a found block is paid by what the chain says, not by the node's answer.** When the node took a block but its answer timed out, or
+  a second node of the list already had it, the block was forgotten: the reward stayed in the pool wallet and no member was paid.
+- **Pool: a line without an end could fill the server's memory** (200 MB in seconds, from anyone, before logging in). At most 4,096 bytes.
+- **Pool: the PPLNS window has a running total** (one share cost 27 ms with a million shares kept, under the lock everybody waits for) and
+  is saved every minute, so a crash no longer forgets the shares since the last block. A second user name on a connection gets new jobs.
+- **Extension: the approval window shows everything a site asks for.** A memo with a space in front was executed by the node but not read by
+  the window, so the receiver and the look-alike warning were missing; batches showed "3 entries" instead of the receivers; a multisig
+  approval showed only the proposal's id. Now: such a memo is read, one that is no JSON object is refused, every entry is listed and
+  checked, and the proposal's amount and receiver come from the wallet's own node.
+
 Private staking, the rings and the native assets (consensus, rules v16: `RULES_V16_HEIGHT`, mainnet from the genesis, testnet 4 from
 block 8,000). A node with other parameters is refused at the P2P handshake: **update ALL nodes of a network at the same time**, not one by
 one before the height. A network that runs in two halves for more than 144 blocks does not come together again by itself.

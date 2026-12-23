@@ -107,6 +107,15 @@ async function loadBusy() {
   // "more than 10 times" warning with it (review of release67)
   try { const r = await fetch(`${getNodeUrl()}/fee?size=440`); if (r.ok) BUSY = Math.min(MAX_BUSY, Math.max(1, Math.floor(Number((await r.json()).min_multiplier)) || 1)); } catch (e) {}
 }
+function memoObject(memo) {
+  try { const d = JSON.parse(memo); return d && typeof d === 'object' && !Array.isArray(d) ? d : null; } catch (e) { return null; }
+}
+// one line per receiver / item / owner of a batch
+function entryText(e) {
+  if (typeof e === 'string') return full(e);
+  if (!e || typeof e !== 'object') return String(e);
+  return Object.entries(e).map(([k, v]) => (k === 'to' ? '→ ' + full(v) : k + ' ' + (typeof v === 'object' ? JSON.stringify(v) : v))).join(' · ');
+}
 function checkTx(p) {
   if (!p || typeof p !== 'object') throw new Error('params must be an object');
   const t = p.tx_type || 'transfer';
@@ -117,6 +126,9 @@ function checkTx(p) {
   if (t === 'transfer' || t === 'nft_transfer') { if (!isValidAddress(recipient)) throw new Error('Invalid recipient address'); }
   else if (recipient !== ZERO) throw new Error('Actions are sent to the zero recipient');
   if (t === 'transfer' && amount < 10000) throw new Error('A transfer moves at least 0.0001 ART');
+  // an action's memo is what the node executes: it must be an object this window can show, field by field. (With a space in front of
+  // it the node read the memo and the window did not: no recipient, no warning about a look-alike address.)
+  if (t !== 'transfer' && t !== 'nft_transfer' && memo !== '' && !memoObject(memo)) throw new Error('The memo of "' + t + '" must be a JSON object');
   const min = calcMinFee(memo);
   const fee = p.fee === undefined || p.fee === null ? min * BUSY : Number(p.fee);   // a busy network asks for more (/fee)
   if (!isInt(fee) || fee < min) throw new Error('fee below the minimum of ' + min + ' artoshi');
@@ -140,14 +152,27 @@ async function validatorName(addr) {
   } catch (e) { /* the address alone is shown */ }
 }
 
+// what a multisig approval pays, from the wallet's own node: the transaction itself only names the proposal
+async function showProposal(pid) {
+  const warn = (m) => { $('q-warn').textContent = (m + ' ' + $('q-warn').textContent).trim(); $('q-warn').classList.remove('hidden');
+                        if (m.startsWith('DANGER')) $('q-warn').classList.add('danger'); };
+  try {
+    const v = await (await fetch(`${getNodeUrl()}/vault/${encodeURIComponent(pid)}`)).json();
+    if (!v || v.kind !== 'proposal') throw new Error('unknown');
+    row('Pays from the multisig', v.asset ? String(v.amount) + ' units of token ' + v.asset : '₳' + fmtArt(v.amount), true);
+    row('To', full(v.to), false, 'addr');
+    row('Proposed by', full(v.by), false, 'addr');
+    addrNotes(v.to, 'The address it pays').forEach(warn);
+  } catch (e) { warn('Your node could not show what this proposal pays. Approve only if you know it.'); }
+}
+
 function showTx(tx) {
   $('q-title').textContent = TITLES[tx.tx_type] || tx.tx_type;
   $('q-lead').textContent = LEADS[tx.tx_type] || 'This site asks your wallet to sign and send a transaction.';
   if (tx.recipient !== ZERO) row('To', full(tx.recipient), false, 'addr');
   if (tx.amount > 0) row('ART leaving your wallet', '₳' + fmtArt(tx.amount), true);
-  let d = null;
-  try { d = tx.memo && /^[{[]/.test(tx.memo) ? JSON.parse(tx.memo) : null; } catch (e) { d = null; }
-  if (d && !Array.isArray(d)) {
+  const d = memoObject(tx.memo);
+  if (d) {
     const artKeys = ART_FIELDS[tx.tx_type] || [];
     for (const [k, v] of Object.entries(d)) {
       if (k === 'app_fee' && v && typeof v === 'object') {          // rules v11: a payment to the app, in this transaction
@@ -157,7 +182,11 @@ function showTx(tx) {
       const label = (FIELD_LABELS[tx.tx_type] || {})[k] || k;
       if (artKeys.includes(k) && Number.isSafeInteger(v) && !(d.asset && k === 'amount')) row(label, '₳' + fmtArt(v), k === 'amount');
       else if (k === 'validator' && typeof v === 'string') { row(label, full(v), false, 'addr'); validatorName(v); }
-      else if (Array.isArray(v)) row(label, v.length + (v.length === 1 ? ' entry' : ' entries'));
+      else if (Array.isArray(v)) {
+        row(label, v.length + (v.length === 1 ? ' entry' : ' entries'));
+        v.forEach((e, i) => row('  ' + (i + 1), tx.tx_type === 'art_multisend' && e && Number.isSafeInteger(e.amount)
+          ? '₳' + fmtArt(e.amount) + ' → ' + full(e.to) : entryText(e), false, 'addr'));
+      }
       else if (v && typeof v === 'object') row(label, JSON.stringify(v).slice(0, 60));
       else if (k === 'name' && tx.tx_type.startsWith('name_')) row('ArtName', v + '.art');
       else if (typeof v === 'string' && v.startsWith('ART1')) row(label, full(v), false, 'addr');
@@ -172,6 +201,13 @@ function showTx(tx) {
   if (tx.recipient !== ZERO) warns.push(...addrNotes(tx.recipient, 'The recipient'));
   if (d && d.app_fee && d.app_fee.to) warns.push(...addrNotes(d.app_fee.to, 'The app fee address'));
   if (d && typeof d.to === 'string') warns.push(...addrNotes(d.to, 'The receiving address'));
+  // a batch: the dangerous addresses by number, and one line for the rest
+  let strangers = 0;
+  for (const [i, e] of (d ? Object.values(d).filter(Array.isArray).flat() : []).entries()) {
+    const n = addrNotes(typeof e === 'string' ? e : e && e.to, 'Entry ' + (i + 1));
+    if (n.length && n[0].startsWith('DANGER')) warns.unshift(n[0]); else strangers += n.length;
+  }
+  if (strangers) warns.push(strangers + ' of the addresses in the list were never paid by this wallet before: compare them with the ones you expect.');
   // the warning's threshold does not grow with the node's busy figure beyond 20x the minimum (a busy figure of 10 used to
   // move it to 100x: review of release68)
   { const min = calcMinFee(tx.memo);
@@ -339,6 +375,7 @@ async function start() {
       await loadBusy();
       TX = checkTx(REQ.params);
       showTx(TX);
+      if (TX.tx_type === 'msig_approve') await showProposal(String((memoObject(TX.memo) || {}).proposal));
       row('From', who);
       $('q-yes').textContent = 'Approve and send';
     }
