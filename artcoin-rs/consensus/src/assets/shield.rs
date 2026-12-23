@@ -95,8 +95,13 @@ pub fn shield_withdraw(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R 
     };
     let count = get_int(st, &format!("c:{denom}"));
     let spent = get_int(st, &format!("s:{denom}"));
+    if spent >= count {
+        bad!("Shield pool is empty");
+    }
     // the ring is every note of a small pool, RING_SIZE of a big one; never the sender's choice
-    let n = (RING_SIZE as i128).min(count) as usize;
+    // (rules v16: notes before `first` were all spent, the pool was empty once: they hide nothing)
+    let first = get_int(st, &format!("f:{denom}"));
+    let n = (RING_SIZE as i128).min(count - first) as usize;
     let ring_v = match d.get("ring") {
         Some(PyJson::Arr(a)) if a.len() == n => a,
         _ => bad!("Invalid shield ring"),
@@ -111,11 +116,11 @@ pub fn shield_withdraw(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R 
     if idx.windows(2).any(|w| w[0] >= w[1]) {
         bad!("Shield ring must be strictly ascending");
     }
+    if n > 0 && idx[0] < first {
+        bad!("Shield ring uses a note from before the pool was last empty");
+    }
     if n > 0 && idx[n - 1] >= count {
         bad!("Shield ring refers to a note that does not exist");
-    }
-    if spent >= count {
-        bad!("Shield pool is empty");
     }
     let rfee = match int(d, "rfee") {
         Some(r) if (0..denom).contains(&r) => r,
@@ -163,6 +168,9 @@ pub fn shield_withdraw(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R 
     }
     st.shield.insert(format!("k:{image_hex}"), Val::Int(tx.block_index));
     st.shield.insert(format!("s:{denom}"), Val::Int(spent + 1));
+    if spent + 1 == count && tx.v16 {
+        st.shield.insert(format!("f:{denom}"), Val::Int(count));
+    }
     st.add_custody_art(-denom);
     pay_delayed(out, tx, to, denom - rfee); // unshield: spendable after UNSHIELD_DELAY blocks
     pay_delayed(out, tx, tx.sender, rfee);

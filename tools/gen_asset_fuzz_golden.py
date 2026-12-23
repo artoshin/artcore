@@ -8,7 +8,9 @@ block and offered to the Python node:
 The Rust core must reach exactly the same verdict for every block and the same state hash after every accepted
 block. Python is the oracle; nothing about the outcome is decided by hand.
 
-Usage: python3 tools/gen_asset_fuzz_golden.py [seed] [attempts]
+`wide` adds the vaults (multisig, locks, HTLC), fair mints, ArtNames, multisends, batches and app fees.
+
+Usage: python3 tools/gen_asset_fuzz_golden.py [seed] [attempts] [wide [output file]]
 """
 import copy
 import hashlib
@@ -40,13 +42,15 @@ def wallet(name):
     return Wallet(name, _entropy=hashlib.sha256(b"asset-fuzz-" + name.encode()).digest()[:16])
 
 
-def build(seed=7, attempts=420):
+def build(seed=7, attempts=420, wide=False):
     rnd = random.Random(seed)
     C.INITIAL_DIFFICULTY = 4
     C.MAX_FUTURE_DRIFT = 10 ** 9
     C.LAUNCH_TIMESTAMP = 0
     C.COINBASE_MATURITY = 1      # (the vectors spend a coinbase right after mining it; tools/gen_maturity_golden.py covers the rule)   # golden vectors use fixed old timestamps
     C.ASSETS_ACTIVATION_HEIGHT = 4
+    if wide:
+        C.FAIR_MINT_ACTIVATION_HEIGHT = C.ARTNAMES_ACTIVATION_HEIGHT = C.ARTNFT_TRANSFER_HEIGHT = 4
     bc = Blockchain(testnet=True)
     ws = [wallet(n) for n in ("alice", "bob", "carol", "dave")]
     out = {"stage": "assets_fuzz", "params": base_params(), "testnet": True, "chain_id": bc.chain_id,
@@ -80,10 +84,14 @@ def build(seed=7, attempts=420):
             cand.transactions.append(t)
         cand = mine(cand)
         before = state_hash(bc)
+        art_before = bc.utxo.total_supply() + bc.assets.custody_art()
         rec = copy.deepcopy(cand.to_dict())
         ok, msg = bc.submit_block(cand)
         if ok:
             assert check_invariants(bc.assets) == [], check_invariants(bc.assets)
+            # money is never created: only the coinbase adds any (fees and burned amounts leave)
+            limit = art_before + rec["transactions"][0]["amount"] - sum(t["fee"] for t in rec["transactions"][1:])
+            assert bc.utxo.total_supply() + bc.assets.custody_art() <= limit, "ART out of nothing"
             out["blocks"].append({"block": rec, "now": rec["timestamp"], "state_hash": state_hash(bc)})
             stats["accepted"] += 1
             for t in txs:
@@ -114,7 +122,106 @@ def build(seed=7, attempts=420):
     def items_of(w):
         return [k for k, v in st["items"].items() if v["owner"] == w.address]
 
+    secrets = {}
+
+    def wide_tx(w):
+        toks = [k for k in st["tokens"] if bc.assets.bal(k, w.address) > 0]
+        tok = rnd.choice(toks) if toks and rnd.random() < 0.5 else ""
+        amt = rnd.choice([1, 50, 700]) if tok else rnd.choice([1, 1_000, ART // 3, 2 * ART])
+        asset = {"asset": tok} if tok else {}
+        carry = 0 if tok else amt
+        h = len(bc.chain)
+        kind = rnd.choice(["msig_create", "msig_deposit", "msig_deposit", "msig_propose", "msig_propose", "msig_approve", "msig_approve",
+                           "msig_cancel", "lock_create", "lock_create", "lock_claim", "lock_claim", "htlc_create", "htlc_create",
+                           "htlc_claim", "htlc_refund", "art_multisend", "token_multisend", "item_mint_batch", "token_fair_create",
+                           "token_fair_mint", "token_fair_mint", "token_fair_mint", "token_fair_mint", "token_fair_close",
+                           "token_fair_unlock", "name_register", "name_renew", "name_transfer", "name_set_primary", "name_list",
+                           "collection_sale", "public_mint", "swap_fee", "pool_fair"])
+        if kind == "msig_create":
+            own = [x.address for x in rnd.sample(ws, rnd.randint(2, 4))]
+            return kind, {"owners": own, "threshold": rnd.randint(1, len(own))}, 0
+        if kind == "msig_deposit" and st["msigs"]:
+            return kind, {"msig": rnd.choice(list(st["msigs"])), "amount": amt, **asset}, carry
+        if kind == "msig_propose" and st["msigs"]:
+            m = rnd.choice(list(st["msigs"]))
+            have = st["msigs"][m]["art"]
+            return kind, {"msig": m, "to": rnd.choice(ws).address, "amount": rnd.choice([amt, max(have, 1), have + 1]) if not tok else amt, **asset}, 0
+        if kind in ("msig_approve", "msig_cancel") and st["mprops"]:
+            return kind, {"proposal": rnd.choice(list(st["mprops"]))}, 0
+        if kind == "lock_create":
+            a = h + rnd.randint(-5, 5)
+            e = max(a, h + 1) + rnd.randint(0, 25)
+            return kind, {"to": rnd.choice(ws).address, "amount": amt, "start": a, "end": e, "cliff": rnd.randint(a, e), **asset}, carry
+        if kind == "lock_claim" and st["locks"]:
+            mine_ = [k for k, v in st["locks"].items() if v["to"] == w.address] or list(st["locks"])
+            return kind, {"lock": rnd.choice(mine_)}, 0
+        if kind == "htlc_create":
+            pre = f"{rnd.getrandbits(256):064x}"
+            hh = hashlib.sha256(bytes.fromhex(pre)).hexdigest()
+            secrets[hh] = pre
+            return kind, {"to": rnd.choice(ws).address, "amount": amt, "hash": hh, "timeout": h + rnd.randint(1, 15), **asset}, carry
+        if kind in ("htlc_claim", "htlc_refund") and st["htlcs"]:
+            x = rnd.choice(list(st["htlcs"]))
+            if kind == "htlc_refund":
+                return kind, {"htlc": x}, 0
+            return kind, {"htlc": x, "preimage": secrets[st["htlcs"][x]["hash"]] if rnd.random() < 0.8 else "00" * 32}, 0
+        if kind in ("art_multisend", "token_multisend"):
+            outs = [{"to": x.address, "amount": rnd.choice([1, 10, 999])} for x in rnd.sample(ws, rnd.randint(1, 4)) if x is not w]
+            if kind == "art_multisend":
+                return kind, {"outputs": outs}, sum(o["amount"] for o in outs)
+            if tok:
+                return kind, {"asset": tok, "outputs": outs}, 0
+        own_c = [k for k, c in st["collections"].items() if c["creator"] == w.address]
+        if kind == "item_mint_batch" and own_c:
+            return kind, {"collection": rnd.choice(own_c), "items": [{"to": rnd.choice(ws).address, "uri": URI} for _ in range(rnd.randint(1, 4))]}, C.ITEM_MINT_FEE
+        if kind == "collection_sale" and own_c:
+            return kind, {"collection": rnd.choice(own_c), "open": True, "price": rnd.choice([0, ART // 7]), "start": 0, "end": rnd.choice([0, h + 20]),
+                          "per_address": rnd.choice([0, 3]), "per_tx": 2}, 0
+        sale = [k for k, c in st["collections"].items() if "sale" in c]
+        if kind == "public_mint" and sale:
+            c, q = rnd.choice(sale), rnd.randint(1, 2)
+            return kind, {"collection": c, "qty": q}, st["collections"][c]["sale"]["price"] * q
+        if kind == "token_fair_create":
+            n, pool = rnd.randrange(1000), rnd.random() < 0.6
+            body = {"name": f"Fair {n}", "symbol": f"F{n}", "decimals": 0, "per_mint": rnd.choice([10, 1_000]), "mints": rnd.choice([4, 9, 15]),
+                    "price": rnd.choice([ART // 10, ART // 3]), "per_tx": 3, "per_block": 5, "per_address": rnd.choice([0, 6]), "start": 0,
+                    "end": rnd.choice([0, h + 12, h + 30])}
+            total = body["per_mint"] * body["mints"]
+            if rnd.random() < 0.6:
+                body.update(premine=total // 5, premine_unlock=rnd.choice([0, h + 15]))
+            if pool:
+                body.update(pool_tokens=total // 4, pool_bps=rnd.choice([1, 5_000, 10_000]))
+            return kind, body, C.TOKEN_CREATE_FEE
+        fair = [k for k, f in st["fair"].items() if not f["done"]] or list(st["fair"])
+        if kind == "token_fair_mint" and fair:
+            f, q = rnd.choice(fair), rnd.randint(1, 3)
+            return kind, {"asset": f, "qty": q}, st["fair"][f]["price"] * q
+        if kind in ("token_fair_close", "token_fair_unlock") and st["fair"]:
+            return kind, {"asset": rnd.choice(list(st["fair"]))}, 0
+        if kind == "pool_fair" and st["fair"]:                    # somebody opens the pool before the mint does
+            return "pool_create", {"asset": rnd.choice(list(st["fair"])), "token_amount": 10, "art": ART}, ART
+        nm = rnd.choice(["alpha", "beta-long", "gamma7", "delta-name"])
+        if kind in ("name_register", "name_renew"):
+            from artcoin.core.names import yearly_price
+            y = rnd.randint(1, 3)
+            return kind, {"name": nm, "years": y}, yearly_price(nm) * y
+        if kind == "name_transfer":
+            return kind, {"name": nm, "to": other(w).address}, 0
+        if kind == "name_set_primary":
+            return kind, {"name": rnd.choice([nm, ""])}, 0
+        if kind == "name_list":
+            return "listing_create", {"kind": "name", "name": nm, "price": ART, "expires": h + 20}, 0
+        if kind == "swap_fee" and st["pools"]:
+            fee = {"to": other(w).address, "amount": rnd.choice([1, 777])}
+            return "pool_swap", {"asset": rnd.choice(list(st["pools"])), "dir": "buy", "amount_in": ART // 4, "min_out": 1, "app_fee": fee}, ART // 4 + fee["amount"]
+        return None
+
     def candidate_tx(w):
+        if wide and rnd.random() < 0.65:
+            return wide_tx(w)
+        return base_tx(w)
+
+    def base_tx(w):
         """A mostly-valid action derived from the current state (None when there is nothing sensible to do)."""
         toks = list(st["tokens"])
         mine_t = [k for k in toks if bc.assets.bal(k, w.address) > 0]
@@ -218,6 +325,10 @@ def build(seed=7, attempts=420):
             amount = rnd.choice([0, amount + 1, max(amount - 1, 0), 10 ** 9])
         return body, amount
 
+    if wide:
+        mut_keys.extend(["msig", "owners", "threshold", "proposal", "lock", "start", "end", "cliff", "htlc", "hash", "preimage", "timeout",
+                         "outputs", "per_mint", "mints", "premine", "pool_tokens", "pool_bps", "years", "app_fee"])
+
     done = 0
     while done < attempts:
         k = rnd.choices([1, 2, 3], weights=[6, 3, 1])[0]
@@ -247,8 +358,14 @@ def build(seed=7, attempts=420):
 def main():
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else 7
     attempts = int(sys.argv[2]) if len(sys.argv) > 2 else 420
-    out, bc = build(seed, attempts)
-    name = "golden_chain_assets_fuzz.json" if seed == 7 else f"golden_chain_assets_fuzz_{seed}.json"
+    wide = len(sys.argv) > 3 and sys.argv[3] == "wide"
+    out, bc = build(seed, attempts, wide)
+    if len(sys.argv) > 4:
+        with open(sys.argv[4], "w") as f:
+            json.dump(out, f, separators=(",", ":"))
+        print(seed, "accepted", out["stats"]["accepted"], "refused", out["stats"]["rejected"], dict(sorted(out["stats"]["types"].items())))
+        return
+    name = "golden_chain_assets_wide.json" if wide else "golden_chain_assets_fuzz.json" if seed == 7 else f"golden_chain_assets_fuzz_{seed}.json"
     path = os.path.join(ROOT, "docs", name)
     with open(path, "w") as f:
         json.dump(out, f, separators=(",", ":"))

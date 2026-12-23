@@ -20,7 +20,7 @@ entry is shown only while that address owns the name and the name is active.
 from typing import Optional
 
 from . import constants as C
-from .assets import check_keys, is_custody, is_int, pool_fee, valid_holder_address
+from .assets import CUSTODY_PREFIX, check_keys, is_custody, is_int, pool_fee, valid_holder_address
 
 SUFFIX = ".art"
 _CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
@@ -91,8 +91,15 @@ def name_register(bc, tx, d, ctx, block_index: int) -> Optional[str]:
     name = d["name"]
     rec = st.get("names", name)
     if rec is not None:
-        if is_custody(rec["owner"]) or block_index < rec["expires"] + C.ARTNAME_GRACE_BLOCKS:
+        if block_index < rec["expires"] + C.ARTNAME_GRACE_BLOCKS:
             return "Name is taken"
+        if is_custody(rec["owner"]):
+            # rules v16: a listing must end before the name expires, so past the grace period this one can never sell. It used to
+            # keep the name from everybody for ever, without another year being paid. (An auction can be settled by anybody.)
+            lid = rec["owner"][len(CUSTODY_PREFIX):]
+            if block_index < C.RULES_V16_HEIGHT or st.get("listings", lid, {}).get("name") != name:
+                return "Name is taken"
+            st.drop("listings", lid, u)
     st.put("names", name, {"owner": tx.sender, "expires": block_index + d["years"] * C.ARTNAME_YEAR_BLOCKS,
                            "created": block_index}, u)
     split_fee(bc, ctx, tx, block_index, name_amount(bc, tx.tx_type, d))   # without any app fee

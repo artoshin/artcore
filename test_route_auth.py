@@ -24,7 +24,7 @@ PUBLIC_READ = {"/", "/network/map", "/wallet", "/brand/<name>", "/address/<addr>
                "/name/<name>", "/name/resolve/<name>", "/names", "/names/primaries", "/name/primary/<addr>", "/vault/<vid>", "/vaults",
                "/market/listing/<lid>", "/market/auctions", "/market/auction/<aid>", "/market/orderbook/<tid>",
                "/market/orders", "/amm/pools", "/amm/pool/<tid>", "/amm/quote",
-               "/shield/params", "/shield/pool", "/shield/notes/<int:denom>", "/shield/spent/<image>", "/shield/spent", "/spool/spent",
+               "/shield/params", "/shield/pool", "/shield/notes/<int:denom>", "/shield/spent/<image>", "/shield/spent", "/spool/spent", "/spool/waiting",
                "/spool/params", "/spool/pools", "/spool/pool/<validator>", "/spool/notes/<validator>/<int:denom>", "/spool/spent/<image>"}
 LOCAL_ONLY = {"/node/info", "/node/mine/start", "/node/mine/stop", "/node/p2p", "/node/peers", "/node/peers/add", "/node/save",
               "/node/state_hash", "/node/stats", "/node/sync"}

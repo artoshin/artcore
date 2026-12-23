@@ -4,13 +4,36 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Private staking, the rings and the native assets (consensus, rules v16: `RULES_V16_HEIGHT`, mainnet from the genesis, testnet 4 from
+block 8,000). A node with other parameters is refused at the P2P handshake: **update ALL nodes of a network at the same time**, not one by
+one before the height. A network that runs in two halves for more than 144 blocks does not come together again by itself.
+
+- **A private staking deposit joins the pool at the settlement of the epoch it was made in**, at a price that includes every reward the
+  pool still has to stream. Whoever bought shares right after a settlement used to take most of the reward others had earned
+  (10 shares kept 0.91 of their 10 ART when 100 shares came in). The deposit carries a budget (up to 10x the price now), so it no
+  longer fails because the price moved by a block; what is not needed comes back, all of it if the price rose above the budget or
+  the validator left. `GET /spool/waiting`; wallet and `spool_cli` show the block a deposit joins in.
+- **The stream of a pool nobody is in any more goes back to the validator pool.** One share bought into it used to receive all of it.
+- **A ring uses only notes from after the pool was last empty** (shield and private staking). Older ones are all known to be spent.
+- **ArtNames: an expired name in an unsold listing can be registered** after the grace period. The seller used to keep it from everybody
+  without paying for another year.
+- **One id, one record.** Ids are 64 bits of the transaction hash and every table looked only at itself, so for about 2^32 hashes a
+  multisig could be given the id, and with it the custody account, of a fair mint: its owner could take the locked premine and the
+  pool reserve. An id used in any table is now refused. `test_custody_ids.py`.
+- **Multisig: each owner has his own share of the 50 proposal slots.** One owner could fill all of them and never cancel, which froze
+  the money of the others for ever.
+- Tests: `gen_spool_queue_golden.py`, `gen_asset_fuzz_golden.py ... wide` (vaults, fair mints, names, batches, app fees), both replayed by
+  Rust (`ARTCOIN_EXTRA_VECTORS` for more seeds); `test_spool_queue.py`, `test_market_economics.py`.
+
 Review of release78, staking and the private pools:
 
 - **Consensus, rules v15 (`EPOCH_LOW_HEIGHT`: mainnet from the genesis, testnet 4 from block 5,000).** An epoch pays a delegation,
   and a staking pool's shares, for the least that was bonded at ANY moment of the epoch. It was the smaller of the two ends: a
   delegator who unstaked right after an epoch began and staked again just before it ended was paid the whole epoch for 6 of 148
   blocks, at the cost of the others; a pool emptied and refilled at a reset price was still weighed at its old price. Python and
-  Rust; golden vectors regenerated. **Every testnet node must be updated before block 5,000.** `test_epoch_low.py`.
+  Rust; golden vectors regenerated. **Update every testnet node, miner and validator at the same time:** the height is part of the
+  parameter hash, so nodes with and without it do not connect at all, and two halves apart for more than 144 blocks do not merge
+  again by themselves. `test_epoch_low.py`.
 - **The anonymity set shown and enforced by wallets counts notes still IN the pool**, not every note ever deposited (20 in, 20 out,
   1 in was reported as "private, ring of 16" while 15 of the 16 were provably spent). API, web wallet, both CLIs.
 - **The web wallet no longer asks the node about its own key images** (that told the node operator which future withdrawal is

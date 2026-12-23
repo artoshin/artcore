@@ -709,6 +709,11 @@ impl Chain {
         Ok(validator)
     }
 
+    /// rules v16 apply to block `index`
+    fn v16(&self, index: i128) -> bool {
+        index >= self.p.rules_v16_height.min(i64::MAX as u64) as i128
+    }
+
     fn memo_obj(tx: &Transaction) -> Option<BTreeMap<String, PyJson>> {
         match pyjson::loads(&tx.memo) {
             Some(PyJson::Obj(m)) => Some(m),
@@ -766,7 +771,7 @@ impl Chain {
                     }
                 }
                 let st = sc.assets.as_ref().unwrap_or(&self.state.assets);
-                assets::required_amount(st, self.p.max_supply as i128, t, Self::memo_obj(tx).as_ref())
+                assets::required_amount(st, self.p.max_supply as i128, t, Self::memo_obj(tx).as_ref(), self.v16(sc.block_index))
             }
             _ => Some(0),
         };
@@ -777,7 +782,12 @@ impl Chain {
             Some(w) => w,
             None => return bad("Invalid action payload"),
         };
-        if tx.amount != want {
+        if t == "spool_deposit" && self.v16(sc.block_index) {
+            // a budget: at least the price now, at most BUDGET_MAX times that (`spool.budget_ok`)
+            if tx.amount < want || tx.amount > assets::spool::BUDGET_MAX * want {
+                return bad("spool_deposit must carry the price of its shares, at most ten times");
+            }
+        } else if tx.amount != want {
             return bad("action must burn exactly the required amount");
         }
         if t != "nft_transfer" && tx.recipient != ZERO_ADDR {
@@ -822,6 +832,7 @@ impl Chain {
                 recent_miners: &self.recent_miners,
                 grants: &self.p.grants_address,
                 fair_height: self.p.fair_mint_activation_height as i128,
+                v16: self.v16(sc.block_index),
                 low_height: self.p.epoch_low_height.min(i64::MAX as u64) as i128,
             };
             let a = sc.assets.get_or_insert_with(|| self.state.assets.clone());
@@ -1102,11 +1113,24 @@ impl Chain {
         let pools = assets::spool::pool_snapshot(&self.state.assets);
         let pool_low = assets::spool::take_low(&mut self.state.assets, block.index, self.p.epoch_blocks as i128);
         reg.epoch_boundary(&self.p, block.index, &pools, pool_low); // epoch-start balances (and pools), before the epoch is settled
-        if let Some(due) = Registry::epoch_due(&self.p, block.index) {
+        assets::spool::mark_waiting(&mut self.state.assets, block.index, self.p.epoch_blocks as i128);
+        let due = Registry::epoch_due(&self.p, block.index);
+        if let Some(due) = due {
             reg.settle_epoch(&self.p, due);
             // the pools' part of the epoch streams into their prices
             for (v, amt) in reg.take_pool_rewards() {
                 assets::spool::stream_add(&mut self.state.assets, &v, amt, self.p.epoch_blocks as i128);
+            }
+        }
+        if self.v16(block.index) {
+            reg.epoch_return(&self.p, block.index, assets::spool::return_orphans(&mut self.state.assets));
+            if due.is_some() {
+                // waiting deposits join now; what they did not need comes back
+                let live: BTreeSet<String> = reg.validators.iter().filter(|(_, v)| !v.exited && v.active).map(|(a, _)| a.clone()).collect();
+                let boundary = block.index - self.p.attest_window as i128;
+                for (i, (addr, sat)) in assets::spool::activate_deposits(&mut self.state.assets, boundary, &live).into_iter().enumerate() {
+                    self.state.utxo.add_locked(&assets::spool::refund_key(block.index, i), 0, &addr, sat, block.index, 0);
+                }
             }
         }
         assets::spool::block_hook(&mut self.state.assets); // every pool releases its share of the stream for this block

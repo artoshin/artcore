@@ -394,10 +394,12 @@ class Wallet:
         return self.asset_tx(blockchain, "shield_withdraw", payload, amount=0, **kw)
 
     # -- shielded staking pools (docs/24-shielded-staking.md) ---------------------------
-    def spool_deposit_tx(self, blockchain, validator: str, note: dict, **kw) -> Transaction:
+    def spool_deposit_tx(self, blockchain, validator: str, note: dict, budget_pct: int = 100, **kw) -> Transaction:
         """Stake `note['denom']` shares in `validator`'s pool: the amount is denom x the CURRENT share price."""
         from ..core import spool
         amount = note["denom"] * spool.price(blockchain.assets, validator)
+        if spool.v16(blockchain.height + 1):         # a budget: the price is fixed at the next settlement, the rest comes back
+            amount = note["denom"] * spool.entry_price(blockchain.assets, validator) * (100 + budget_pct) // 100
         return self.asset_tx(blockchain, "spool_deposit", {"validator": validator, "denom": note["denom"], "pk": note["pk"]},
                              amount=amount, **kw)
 

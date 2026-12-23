@@ -106,7 +106,7 @@ def build():
 
     def pks(denom):
         t = bc.assets.t["shield"]
-        return {i: t[f"n:{denom}:{i}"] for i in range(t.get(f"c:{denom}", 0))}
+        return shield.ring_notes(t, denom) or {i: t[f"n:{denom}:{i}"] for i in range(t.get(f"c:{denom}", 0))}
 
     def withdraw(note, to, rfee, relayer, **kw):
         return shield.build_withdraw(note, pks(note["denom"]), bc.chain_id, to, rfee, relayer.address, **kw)

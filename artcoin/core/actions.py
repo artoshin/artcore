@@ -380,7 +380,12 @@ def check_apply(bc, tx, ctx, block_index: int, block_ts: int, bal_fn) -> Optiona
     want = required_amount(bc, tx)
     if want is None:
         return f"Invalid {t} payload"
-    if tx.amount != want:
+    if t == "spool_deposit" and block_index >= C.RULES_V16_HEIGHT:
+        from . import spool
+        err = spool.budget_ok(bc, _json(tx), tx.amount)
+        if err:
+            return err
+    elif tx.amount != want:
         return f"{t} must burn exactly {want} artoshi (got {tx.amount})"
     if t != "nft_transfer" and tx.recipient != ZERO_ADDR:
         return f"{t} recipient must be the zero address"

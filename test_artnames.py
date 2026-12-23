@@ -78,6 +78,30 @@ def test_expiry_grace_and_re_registration(env, monkeypatch):
     assert env.bc.assets.t["names"]["short-lived"]["owner"] == b.address
 
 
+def test_an_unsold_listing_does_not_keep_an_expired_name_for_ever(env, monkeypatch):
+    """Rules v16. A listing must end before the name expires, so later it can never sell; the seller used to block the name for good
+    without paying another year."""
+    monkeypatch.setattr(C, "ARTNAME_YEAR_BLOCKS", 10)
+    monkeypatch.setattr(C, "ARTNAME_GRACE_BLOCKS", 5)
+    a, b = env.alice, env.bob
+    _reg(env, a, "parked")
+    exp = env.bc.assets.t["names"]["parked"]["expires"]
+    lst = _act(env, a, "listing_create", {"kind": "name", "name": "parked", "price": 3 * ARTOSHI, "expires": exp - 1})
+    env.step([lst])
+    reg = lambda: _act(env, b, "name_register", {"name": "parked", "years": 1}, N.yearly_price("parked"))
+    while env.bc.height + 1 < exp + 4:
+        env.step([])
+    assert "taken" in env.reject(reg())
+    env.step([])
+    monkeypatch.setattr(C, "RULES_V16_HEIGHT", 10 ** 9)
+    assert "taken" in env.reject(reg())                                 # the old rule
+    monkeypatch.setattr(C, "RULES_V16_HEIGHT", 1)
+    env.step([reg()])
+    st = env.bc.assets
+    assert st.t["names"]["parked"]["owner"] == b.address and lst.tx_hash()[:16] not in st.t["listings"]
+    assert "not found" in env.reject(_act(env, a, "listing_cancel", {"listing": lst.tx_hash()[:16]}))
+
+
 def test_listing_sale_and_auction(env):
     a, b, c = env.alice, env.bob, env.carol
     _reg(env, a, "gallery")

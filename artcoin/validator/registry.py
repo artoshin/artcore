@@ -657,6 +657,12 @@ class ValidatorRegistry:
         ep["pool"] += int(pool_artoshi)
         ep["heights"] += 1
 
+    def epoch_return(self, height: int, artoshi: int) -> None:
+        """Rules v16: rewards nobody is left to receive join the pool of the running epoch (burned if it has none)."""
+        ep = self.epochs.get(height // C.EPOCH_BLOCKS)
+        if ep is not None and artoshi > 0:
+            ep["pool"] += int(artoshi)
+
     def epoch_attest(self, validator: str, height: int) -> None:
         ep = self.epochs.get(height // C.EPOCH_BLOCKS)
         if ep is not None:

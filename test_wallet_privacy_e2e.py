@@ -195,3 +195,33 @@ def test_a_tampered_or_foreign_note_file_is_refused(live):
     assert out["bad_pk"][0] == 0 and "public key does not match" in out["bad_pk"][1]
     assert out["bad_secret"][0] == 0 and out["zero_denom"][0] == 0
     assert out["other_chain"][0] == 0 and "another network" in out["other_chain"][1]
+
+
+def test_a_private_stake_waits_joins_and_can_be_taken_out(live):
+    """Rules v16 through the page: the wallet sends a budget, shows when the deposit joins, gets the rest back, and takes the stake out."""
+    from artcoin.validator.registry import ValidatorInfo
+    env, payee, v = live[0], Wallet("payee2"), Wallet("validator-x").address
+    with env.bc._lock:
+        C.EPOCH_BLOCKS = 6
+        env.bc.registry.validators[v] = ValidatorInfo(address=v, stake=1024.0, nft_ids=[], nft_boost=0, registered_at=0, ema_bond=1024.0)
+        env.bc.assets.put("spool", "pools", v, {})
+    out = drive(live, env.alice, f"""
+      await ev("pvLoadPools()"); set('pvPool', '{v}'); ev("pvPoolPrice()"); out.price = ev("document.getElementById('pvPrice').textContent");
+      set('pvShares', '100'); await ev("pvSpoolDeposit()"); out.dep = msg();
+      out.seen = [];
+      for (let i = 0; i < 60; i++) {{
+        await ev("pvRefreshNotes()"); const s = String(states()[0]); if (!out.seen.includes(s)) out.seen.push(s);
+        if (s.includes('in pool')) break;
+        await sleep(400);
+      }}
+      set('pvUnstakeNote', '0'); set('pvToS', '{payee.address}'); set('pvRfeeS', 0);
+      await ev("pvSpoolWithdraw()"); out.refused = msg();
+      set('pvUnstakeNote', '0'); ev("document.getElementById('pvExitNowS').checked = true"); await ev("pvSpoolWithdraw()"); out.done = msg();
+      await sleep(2500); await ev("pvRefreshNotes()"); out.after = states();
+    """)
+    assert "joins the pool in block" in out["price"] and "joins the pool in block" in out["dep"]
+    assert any("waiting: joins the pool in block" in s for s in out["seen"]) and "anonymity set 1/16" in out["seen"][-1], out["seen"]
+    assert "holds only 1 of 16" in out["refused"] and "Withdrawal sent" in out["done"], out
+    assert "spent" in out["after"][0]
+    time.sleep(1.5)
+    assert env.bc.utxo.get_balance(payee.address) == 100 * C.SPOOL_INITIAL_PRICE      # 100 shares at 0.01 ART: the rest came back to alice

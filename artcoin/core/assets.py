@@ -343,6 +343,19 @@ def next_id(tx) -> str:
     return tx.tx_hash()[:16]
 
 
+# Records whose id is also a custody account ("custody:<id>") or a token / collection id, and the actions that make one.
+ID_TABLES = ("tokens", "collections", "listings", "auctions", "orders", "msigs", "mprops", "locks", "htlcs")
+ID_ACTIONS = frozenset({"token_create", "token_fair_create", "collection_create", "listing_create", "auction_create", "order_place",
+                        "msig_create", "msig_propose", "lock_create", "htlc_create"})
+
+
+def id_in_use(st, rid: str) -> bool:
+    """Rules v16: one id, one record, in ALL tables. An id is 64 bits of the transaction hash, so two transactions of one's own with the
+    same id cost about 2^32 hashes. Every table looked only at itself: a multisig with the id of a fair mint shared its custody
+    account, and its owner could pay himself the locked premine and the pool reserve."""
+    return any(rid in st.t[name] for name in ID_TABLES)
+
+
 def count_where(table: dict, field: str, value) -> int:
     return sum(1 for r in table.values() if r.get(field) == value)
 
@@ -1091,6 +1104,8 @@ def apply(bc, tx, d, ctx, block_index: int, block_ts: int) -> Optional[str]:
         return "Invalid app_fee (an object {to, amount} on an action that allows it)"
     if fee and block_index < C.FAIR_MINT_ACTIVATION_HEIGHT:
         return f"app_fee is not active before block {C.FAIR_MINT_ACTIVATION_HEIGHT}"
+    if tx.tx_type in ID_ACTIONS and block_index >= C.RULES_V16_HEIGHT and id_in_use(bc.assets, next_id(tx)):
+        return "Id collision: sign the transaction again"
     err = fn(bc, tx, d, ctx) if tx.tx_type not in _NEEDS_HEIGHT else fn(bc, tx, d, ctx, block_index)
     if err is None and fee:
         pay(ctx, tx, to, fee)

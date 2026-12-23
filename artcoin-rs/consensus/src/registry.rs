@@ -589,6 +589,13 @@ impl Registry {
         ep.heights += 1;
     }
 
+    /// Rules v16: rewards nobody is left to receive join the pool of the running epoch (burned if it has none).
+    pub fn epoch_return(&mut self, p: &Params, height: i128, artoshi: i128) {
+        if let Some(ep) = self.epochs.get_mut(&(height / p.epoch_blocks as i128)) {
+            ep.pool += artoshi.max(0);
+        }
+    }
+
     pub fn epoch_attest(&mut self, p: &Params, validator: &str, height: i128) {
         if let Some(ep) = self.epochs.get_mut(&(height / p.epoch_blocks as i128)) {
             *ep.attested.entry(validator.to_string()).or_insert(0) += 1;

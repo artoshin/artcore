@@ -96,16 +96,19 @@ def shield_withdraw(bc, tx, d, ctx) -> Optional[str]:
         return "Invalid shield denomination"
     count = st.get(TABLE, f"c:{denom}", 0)
     spent = st.get(TABLE, f"s:{denom}", 0)
-    n = min(C.SHIELD_RING_SIZE, count)        # the ring is every note of a small pool, 16 of a big one; never the sender's choice
+    if spent >= count:
+        return "Shield pool is empty"
+    first = st.get(TABLE, f"f:{denom}", 0)    # rules v16: notes before it were all spent (the pool was empty once): they hide nothing
+    n = min(C.SHIELD_RING_SIZE, count - first)        # the ring is every note of a small pool, 16 of a big one; never the sender's choice
     ring, sigs = d["ring"], d["s"]
     if not isinstance(ring, list) or len(ring) != n or not all(is_int(i) and i >= 0 for i in ring):
         return "Invalid shield ring"
     if any(ring[i] >= ring[i + 1] for i in range(n - 1)):
         return "Shield ring must be strictly ascending"
+    if n and ring[0] < first:
+        return "Shield ring uses a note from before the pool was last empty"
     if n and ring[-1] >= count:
         return "Shield ring refers to a note that does not exist"
-    if spent >= count:
-        return "Shield pool is empty"
     rfee, to = d["rfee"], d["to"]
     if not is_int(rfee) or not (0 <= rfee < denom):
         return "Invalid relayer fee"
@@ -133,10 +136,17 @@ def shield_withdraw(bc, tx, d, ctx) -> Optional[str]:
         return "Invalid shield ring signature"
     st.put(TABLE, f"k:{d['image']}", bc.height + 1, u)
     st.put(TABLE, f"s:{denom}", spent + 1, u)
+    if spent + 1 == count and bc.height + 1 >= C.RULES_V16_HEIGHT:
+        st.put(TABLE, f"f:{denom}", count, u)
     st.add_meta("custody_art", -denom, u)
     pay(ctx, tx, to, denom - rfee, delayed=True)       # unshield: spendable after C.UNSHIELD_DELAY blocks
     pay(ctx, tx, tx.sender, rfee, delayed=True)
     return None
+
+
+def ring_notes(table: dict, denom: int) -> Dict[int, str]:
+    """{index: pk} of the notes a ring may use (client side)."""
+    return {i: table[f"n:{denom}:{i}"] for i in range(table.get(f"f:{denom}", 0), table.get(f"c:{denom}", 0))}
 
 
 def custody_total(table: dict) -> int:

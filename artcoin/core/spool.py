@@ -21,15 +21,20 @@ Rewards. At the settlement of an epoch the registry gives the pool its part of t
 pool held at any moment of the epoch, at most those at its start, x the price at the start: late money cannot earn the epoch; rules v15). That amount is not credited at once: it STREAMS
 into the pool's reserve, 1/N of what is left each block for EPOCH_BLOCKS blocks, shared by the shares present in that block. So a deposit made
 one block before the settlement earns one block's worth, and a withdrawal forfeits only the part not yet streamed: nobody needs a waiting
-period. What this does NOT do: the stream goes to whoever holds shares while it runs, not to those who held them while it was earned.
+period. What this alone does NOT do (before rules v16): the stream goes to whoever holds shares while it runs, not to those who held them while it was earned.
 A large deposit right after a settlement takes most of the previous epoch's reward (at the price of being locked in for the stream), and
-whoever deposits first into a pool that was emptied with a stream left takes the rest of it.
+whoever deposits first into a pool that was emptied with a stream left takes the rest of it. Rules v16 close both: a deposit waits until
+the epoch it was made in is settled, then joins at a price that includes everything still to stream (activate_deposits); the stream of a
+pool without shares goes back to the validator pool (return_orphans).
 
 State (table `spool`, flat, JSON primitives; left out of the state view while empty):
     pools                      "V1,V2,..." (sorted) every validator that has a pool
     streaming                  "V1,..." pools with a stream in progress
     s:V shares   a:V principal in custody   r:V reserve already streamed in   t:V reward still to stream   l:V blocks left of the stream
     w:V fewest shares held in the epoch in progress (only after a withdrawal; rules v15)
+    Rules v16: f:V:D first note a ring may use (all earlier ones were spent when the pool last had no note of this size)
+    qc / qd deposits ever queued / processed   q:i "validator|denom|pk|sender|amount|height" of a waiting deposit
+    x:V ART waiting   y:V shares waiting   g:V those of them that count from the epoch that began at the last boundary
     c:V:D notes ever created   m:V:D live notes   n:V:D:i pk of note i   p:pk 1   k:image block index of the spend
 price(V) = (a + r) // shares  (SPOOL_INITIAL_PRICE while the pool is empty).
 Safety net (turnstile): custody includes every unspent note's principal, a withdrawal needs m >= 1, shares always equal the sum of the live notes.
@@ -66,14 +71,40 @@ def pool_list(st) -> List[str]:
     return t.split(",") if t else []
 
 
+def v16(block_index: int) -> bool:
+    return block_index >= C.RULES_V16_HEIGHT
+
+
+def entry_price(st, v: str) -> int:
+    """Rules v16: what a NEW share costs. It includes the rewards still to stream (they were earned by the shares already there, so
+    whoever joins pays for his part of them) and is rounded up, so nobody who is in the pool loses anything to a newcomer."""
+    s = _i(st, f"s:{v}")
+    if s <= 0:
+        return C.SPOOL_INITIAL_PRICE
+    return max(-(-(_i(st, f"a:{v}") + _i(st, f"r:{v}") + _i(st, f"t:{v}")) // s), 1)
+
+
 def pool_value(st, v: str) -> int:
-    """Artoshi the pool of validator `v` is worth (shares x price): its stake as far as the cap is concerned."""
-    return _i(st, f"s:{v}") * price(st, v)
+    """Artoshi the pool of validator `v` is worth (shares x price, and the deposits waiting to join): its stake as far as the cap is
+    concerned."""
+    return _i(st, f"s:{v}") * price(st, v) + _i(st, f"x:{v}")
 
 
 def pool_snapshot(st) -> Dict[str, Tuple[int, int]]:
     """{validator: (shares, price)} of the pools that hold shares (taken at every epoch boundary)."""
-    return {v: (_i(st, f"s:{v}"), price(st, v)) for v in pool_list(st) if _i(st, f"s:{v}") > 0}
+    out = {}
+    for v in pool_list(st):
+        n = _i(st, f"s:{v}") + _i(st, f"y:{v}")      # (rules v16) deposits waiting now are active a few blocks later, for all of the next epoch
+        if n > 0:
+            out[v] = (n, price(st, v))
+    return out
+
+
+def mark_waiting(st, block_index: int) -> None:
+    """Rules v16, at an epoch's last block: remember how many waiting shares count from the next epoch on (see spool_withdraw)."""
+    if (block_index + 1) % C.EPOCH_BLOCKS == 0:
+        for v in pool_list(st):
+            _put0(st, f"g:{v}", _i(st, f"y:{v}"), {})
 
 
 def take_low(st, block_index: int) -> Dict[str, int]:
@@ -94,6 +125,14 @@ def message(chain_id: str, kind: str, validator: str, denom: int, target: str, r
     """The 32 bytes a withdrawal / transfer signature commits to (consensus: Rust computes the same)."""
     payload = json.dumps([chain_id, kind, validator, int(denom), target, int(rfee), relayer], separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(_DOM_MSG + payload.encode("utf-8")).digest()
+
+
+def _put0(st, key: str, val: int, u: dict) -> None:
+    """Store a counter; a zero is not kept."""
+    if val:
+        st.put(TABLE, key, val, u)
+    elif st.get(TABLE, key) is not None:
+        st.drop(TABLE, key, u)
 
 
 def _add_to_list(st, key: str, v: str, u: dict) -> None:
@@ -119,7 +158,18 @@ def deposit_amount(bc, d) -> Optional[int]:
     if (not isinstance(d, dict) or not is_int(d.get("denom")) or d["denom"] not in C.SPOOL_DENOMS
             or not isinstance(d.get("validator"), str)):
         return None
+    if v16(bc.height + 1):
+        return d["denom"] * entry_price(bc.assets, d["validator"])
     return d["denom"] * price(bc.assets, d["validator"])
+
+
+def budget_ok(bc, d, amount: int) -> Optional[str]:
+    """Rules v16: a deposit carries at least the price of its shares now and at most C.SPOOL_BUDGET_MAX times that. The price is fixed when it becomes
+    active; what is not needed comes back."""
+    need = deposit_amount(bc, d)
+    if need is None or not (need <= amount <= C.SPOOL_BUDGET_MAX * need):
+        return f"spool_deposit must carry {need} to {C.SPOOL_BUDGET_MAX * (need or 0)} artoshi (got {amount})"
+    return None
 
 
 def _note_ok(st, pk_hex) -> Optional[str]:
@@ -160,6 +210,15 @@ def spool_deposit(bc, tx, d, ctx) -> Optional[str]:
         return private_cap.SPOOL_CAP_MESSAGE
     if v not in pool_list(st):
         _add_to_list(st, "pools", v, u)
+    if v16(bc.height + 1):
+        i = _i(st, "qc")
+        st.put(TABLE, f"q:{i}", "|".join((v, str(denom), d["pk"], tx.sender, str(tx.amount), str(bc.height + 1))), u)
+        st.put(TABLE, "qc", i + 1, u)
+        st.put(TABLE, f"p:{d['pk']}", 1, u)           # the key is taken from now on
+        st.put(TABLE, f"x:{v}", _i(st, f"x:{v}") + tx.amount, u)
+        st.put(TABLE, f"y:{v}", _i(st, f"y:{v}") + denom, u)
+        st.add_meta("custody_art", tx.amount, u)
+        return None
     st.put(TABLE, f"s:{v}", _i(st, f"s:{v}") + denom, u)
     st.put(TABLE, f"a:{v}", _i(st, f"a:{v}") + tx.amount, u)
     st.put(TABLE, f"m:{v}:{denom}", _i(st, f"m:{v}:{denom}") + 1, u)
@@ -173,12 +232,15 @@ def _ring_and_sig(st, d, v: str, denom: int, target_msg_fn, tx):
     count = _i(st, f"c:{v}:{denom}")
     if _i(st, f"m:{v}:{denom}") <= 0:
         return "Pool has no such note", None
-    n = min(C.SHIELD_RING_SIZE, count)
+    first = _i(st, f"f:{v}:{denom}")
+    n = min(C.SHIELD_RING_SIZE, count - first)
     ring, sigs = d["ring"], d["s"]
     if not isinstance(ring, list) or len(ring) != n or not all(is_int(i) and i >= 0 for i in ring):
         return "Invalid pool ring", None
     if any(ring[i] >= ring[i + 1] for i in range(n - 1)):
         return "Pool ring must be strictly ascending", None
+    if ring[0] < first:
+        return "Pool ring uses a note from before the pool was last empty", None
     if ring[-1] >= count:
         return "Pool ring refers to a note that does not exist", None
     image = _hex(d["image"], 33)
@@ -223,10 +285,14 @@ def spool_withdraw(bc, tx, d, ctx) -> Optional[str]:
     if err:
         return err
     st.put(TABLE, f"k:{image}", bc.height + 1, u)
-    st.put(TABLE, f"m:{v}:{denom}", _i(st, f"m:{v}:{denom}") - 1, u)
+    live = _i(st, f"m:{v}:{denom}") - 1
+    st.put(TABLE, f"m:{v}:{denom}", live, u)
+    if live == 0 and v16(bc.height + 1):
+        st.put(TABLE, f"f:{v}:{denom}", _i(st, f"c:{v}:{denom}"), u)
     st.put(TABLE, f"s:{v}", shares - denom, u)
     if bc.height + 1 >= C.EPOCH_LOW_HEIGHT:
-        st.put(TABLE, f"w:{v}", min(_i(st, f"w:{v}", shares - denom), shares - denom), u)
+        now = shares - denom + _i(st, f"g:{v}")       # (g: deposits about to become active, already counted at the epoch's start)
+        st.put(TABLE, f"w:{v}", min(_i(st, f"w:{v}", now), now), u)
     st.put(TABLE, f"a:{v}", a - principal, u)
     st.put(TABLE, f"r:{v}", r - reward, u)
     st.add_meta("custody_art", -principal, u)
@@ -267,6 +333,71 @@ def stream_add(st, v: str, amount: int, u: dict) -> None:
     _add_to_list(st, "streaming", v, u)
 
 
+def activate_deposits(st, block_index: int, is_live) -> List[Tuple[str, int]]:
+    """Rules v16, at the settlement of an epoch (after its rewards joined the streams): the deposits made up to that epoch's last block
+    become active, all of them at one price per pool. So nobody gets a part of a reward earned before he joined, whether it is still
+    streaming or was just settled, and a deposit never fails because the price moved by a block. A deposit whose budget does not reach
+    the price, or whose validator left, comes back whole. -> [(address, artoshi)] to pay back, in order."""
+    boundary = block_index - C.ATTEST_WINDOW          # the last block of the settled epoch
+    refunds, prices, failed, i = [], {}, set(), _i(st, "qd")
+    end = _i(st, "qc")
+    while i < end:
+        v, denom, pk, sender, amount, height = st.get(TABLE, f"q:{i}").split("|")
+        if int(height) > boundary:
+            break
+        denom, amount = int(denom), int(amount)
+        if v not in prices:
+            prices[v] = entry_price(st, v)
+        st.drop(TABLE, f"q:{i}", {})
+        i += 1
+        _put0(st, f"x:{v}", _i(st, f"x:{v}") - amount, {})
+        _put0(st, f"y:{v}", _i(st, f"y:{v}") - denom, {})
+        need = denom * prices[v]
+        if is_live(v) and need <= amount:
+            st.put(TABLE, f"s:{v}", _i(st, f"s:{v}") + denom, {})
+            st.put(TABLE, f"a:{v}", _i(st, f"a:{v}") + need, {})
+            st.put(TABLE, f"m:{v}:{denom}", _i(st, f"m:{v}:{denom}") + 1, {})
+            _append_note(st, v, denom, pk, {})
+            back = amount - need
+        else:
+            st.drop(TABLE, f"p:{pk}", {})
+            failed.add(v)
+            back = amount
+        if back:
+            st.add_meta("custody_art", -back, {})
+            refunds.append((sender, back))
+    if i != _i(st, "qd"):
+        st.put(TABLE, "qd", i, {})
+    for v in pool_list(st):
+        _put0(st, f"g:{v}", 0, {})
+    for v in sorted(failed):                          # they were counted at the start of the epoch, but never came
+        now = _i(st, f"s:{v}")
+        st.put(TABLE, f"w:{v}", min(_i(st, f"w:{v}", now), now), {})
+    return refunds
+
+
+def return_orphans(st) -> int:
+    """Rules v16: what a pool without shares still had to stream belongs to nobody in it. Artoshi that go back to the validator pool
+    of the running epoch (they used to wait for whoever deposited next, who got all of it for one share)."""
+    total = 0
+    for v in [x for x in st.get(TABLE, "streaming", "").split(",") if x]:
+        if _i(st, f"s:{v}") <= 0:
+            total += _i(st, f"t:{v}")
+            st.put(TABLE, f"t:{v}", 0, {})
+            st.put(TABLE, f"l:{v}", 0, {})
+            _remove_from_list(st, "streaming", v, {})
+    return total
+
+
+def active_at(height: int) -> int:
+    """The block in which a deposit made in block `height` becomes active (or comes back)."""
+    return (height // C.EPOCH_BLOCKS + 1) * C.EPOCH_BLOCKS + C.ATTEST_WINDOW - 1
+
+
+def refund_key(block_index: int, i: int) -> str:
+    return hashlib.sha256(f"spoolrefund:{block_index}:{i}".encode()).hexdigest()
+
+
 def block_hook(st, u: dict) -> None:
     """Once per block: every pool with a stream releases 1/left of what is still to come into its reserve (paused while it holds no shares)."""
     for v in [x for x in st.get(TABLE, "streaming", "").split(",") if x]:
@@ -288,8 +419,18 @@ def block_hook(st, u: dict) -> None:
 # -- invariants -----------------------------------------------------------------------------------------------------------------
 
 def custody_total(table: dict) -> int:
-    """Principal the pools hold in custody (used by the invariant check)."""
-    return sum(v for k, v in table.items() if k.startswith("a:"))
+    """Principal the pools hold in custody and the deposits that wait to join (used by the invariant check)."""
+    return sum(v for k, v in table.items() if k.startswith("a:")) + sum(int(q[4]) for q in waiting(table))
+
+
+def waiting(table: dict) -> List[list]:
+    """The queued deposits: [validator, denom, pk, sender, amount, height] (all text)."""
+    return [table[f"q:{i}"].split("|") for i in range(table.get("qd", 0), table.get("qc", 0))]
+
+
+def ring_notes(table: dict, v: str, denom: int) -> Dict[int, str]:
+    """{index: pk} of the notes a ring may use (client side)."""
+    return {i: table[f"n:{v}:{denom}:{i}"] for i in range(table.get(f"f:{v}:{denom}", 0), table.get(f"c:{v}:{denom}", 0))}
 
 
 def check_invariants(table: dict) -> List[str]:
@@ -304,7 +445,12 @@ def check_invariants(table: dict) -> List[str]:
         for d in C.SPOOL_DENOMS:
             if table.get(f"m:{v}:{d}", 0) < 0 or table.get(f"m:{v}:{d}", 0) > table.get(f"c:{v}:{d}", 0):
                 errs.append(f"spool {v}/{d}: live notes out of range")
-    if sum(1 for k in table if k.startswith("n:")) != sum(1 for k in table if k.startswith("p:")):
+        q = [w for w in waiting(table) if w[0] == v]
+        if table.get(f"x:{v}", 0) != sum(int(w[4]) for w in q) or table.get(f"y:{v}", 0) != sum(int(w[1]) for w in q):
+            errs.append(f"spool {v}: waiting deposits do not add up")
+        if table.get(f"s:{v}", 0) == 0 and (table.get(f"a:{v}", 0) or table.get(f"r:{v}", 0)):
+            errs.append(f"spool {v}: value without shares")
+    if sum(1 for k in table if k.startswith("n:")) + len(waiting(table)) != sum(1 for k in table if k.startswith("p:")):
         errs.append("spool: note count != key marks")
     return errs
 

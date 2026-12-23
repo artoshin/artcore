@@ -271,7 +271,7 @@ balance. Each address may have at most 200 open vaults it created; a lock or HTL
 |---|---|---|---|
 | `msig_create` | `owners` (2–20 distinct addresses), `threshold` (1–owners) | 0 | anybody; owners are stored sorted, comma separated |
 | `msig_deposit` | `msig`, `amount`, optional `asset` | ART: = `amount` | anybody may fill a multisig |
-| `msig_propose` | `msig`, `to`, `amount`, optional `asset` | 0 | owners only; counts as the proposer's approval; at most 50 open proposals per multisig; with threshold 1 it pays at once |
+| `msig_propose` | `msig`, `to`, `amount`, optional `asset` | 0 | owners only; counts as the proposer's approval; at most 50 open proposals per multisig, shared equally between the owners; with threshold 1 it pays at once |
 | `msig_approve` | `proposal` | 0 | another owner; the approval that reaches the threshold pays (refused when the multisig holds too little) and removes the proposal |
 | `msig_cancel` | `proposal` | 0 | the proposer only |
 | `lock_create` | `to`, `amount`, `start`, `end`, optional `cliff`, `asset` | ART: = `amount` | `0 ≤ start ≤ cliff ≤ end`, `height < end ≤ height + 525,600`; `cliff` defaults to `start`; `start == end` is a plain time lock |

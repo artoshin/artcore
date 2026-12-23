@@ -780,6 +780,8 @@ pub struct Out {
 pub struct Tx<'a> {
     /// `Params.epoch_low_height` (rules v15): from this block a pool withdrawal records the pool's lowest share count
     pub low_height: i128,
+    /// rules v16 (`Params.rules_v16_height`) apply to this block
+    pub v16: bool,
     pub sender: &'a str,
     pub amount: i128,
     pub hash: &'a str,
@@ -827,6 +829,25 @@ pub fn pool_fee(out: &mut Out, sat: i128) {
 
 pub fn next_id(tx: &Tx) -> String {
     tx.hash.chars().take(16).collect()
+}
+
+/// Actions that make a record whose id is also a custody account or a token / collection id (`assets.ID_ACTIONS`).
+const ID_ACTIONS: [&str; 10] = [
+    "token_create", "token_fair_create", "collection_create", "listing_create", "auction_create", "order_place", "msig_create",
+    "msig_propose", "lock_create", "htlc_create",
+];
+
+/// Rules v16: one id, one record, in ALL tables (`assets.id_in_use`): records with the same id share a custody account.
+fn id_in_use(st: &AssetState, id: &str) -> bool {
+    st.tokens.contains_key(id)
+        || st.collections.contains_key(id)
+        || st.listings.contains_key(id)
+        || st.auctions.contains_key(id)
+        || st.orders.contains_key(id)
+        || st.msigs.contains_key(id)
+        || st.mprops.contains_key(id)
+        || st.locks.contains_key(id)
+        || st.htlcs.contains_key(id)
 }
 
 pub fn int(d: &M, k: &str) -> Option<i128> {
@@ -1812,17 +1833,17 @@ fn item_burn(st: &mut AssetState, tx: &Tx, d: &M) -> R {
 // -- dispatcher ----------------------------------------------------------------------------------------------------
 
 /// Artoshi that asset action `t` must carry (`assets.required_amount`). `None` = payload invalid.
-pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>) -> Option<i128> {
+pub fn required_amount(st: &AssetState, max_supply: i128, t: &str, d: Option<&M>, v16: bool) -> Option<i128> {
     let d = d?;
     let fee = match app_fee(t, d) {
         Ok(f) => f.map_or(0, |(a, _)| a),
         Err(()) => return None,
     };
     let rest = without_app_fee(d);
-    base_amount(st, max_supply, t, &rest).map(|b| b + fee)
+    base_amount(st, max_supply, t, &rest, v16).map(|b| b + fee)
 }
 
-fn base_amount(st: &AssetState, max_supply: i128, t: &str, d: &M) -> Option<i128> {
+fn base_amount(st: &AssetState, max_supply: i128, t: &str, d: &M, v16: bool) -> Option<i128> {
     Some(match t {
         "token_create" => TOKEN_CREATE_FEE,
         "collection_create" => COLLECTION_CREATE_FEE,
@@ -1832,7 +1853,7 @@ fn base_amount(st: &AssetState, max_supply: i128, t: &str, d: &M) -> Option<i128
         "name_register" | "name_renew" => return names::name_amount(d),
         t if vaults::TYPES.contains(&t) => return vaults::vault_amount(t, d, max_supply),
         "shield_deposit" => return shield::deposit_amount(d),
-        "spool_deposit" => return spool::deposit_amount(st, d),
+        "spool_deposit" => return spool::deposit_amount(st, d, v16),
         "listing_buy" => return market::buy_amount(st, d),
         "auction_bid" => return market::bid_amount(d),
         "order_place" => return orderbook::place_amount(st, d),
@@ -1851,6 +1872,9 @@ pub fn apply(st: &mut AssetState, tx: &Tx, t: &str, d: &M, out: &mut Out) -> R {
     };
     if fee.is_some() && tx.block_index < tx.fair_height {
         bad!(format!("app_fee is not active before block {}", tx.fair_height));
+    }
+    if tx.v16 && ID_ACTIONS.contains(&t) && id_in_use(st, &next_id(tx)) {
+        bad!("Id collision: sign the transaction again");
     }
     let rest = without_app_fee(d);
     apply_action(st, tx, t, &rest, out)?;

@@ -63,6 +63,15 @@ def _pks(c: Client, validator: str, denom: int) -> dict:
             return out
 
 
+def _waiting(c: Client) -> list:
+    out = []
+    while True:
+        r = c.get(f"/spool/waiting?offset={len(out)}&limit=2000")
+        out += r["waiting"]
+        if not r["waiting"] or len(out) >= r["total"]:
+            return out
+
+
 def run(a) -> int:
     c = Client(a.node, a.wallet or "")
     if a.cmd == "pools":
@@ -78,13 +87,21 @@ def run(a) -> int:
         denom = _shares(a.shares)
         _quantum_gate(a.yes)
         pool = [p for p in c.get("/spool/pools")["pools"] if p["validator"] == a.validator]
-        price = pool[0]["price"] if pool else c.get("/spool/params")["initial_price"]
+        prm = c.get("/spool/params")
+        price = pool[0]["price"] if pool else prm["initial_price"]
+        budget = denom * price
+        if prm.get("queued"):                    # rules v16: the price is fixed at the next epoch settlement
+            price = pool[0]["entry_price"] if pool else prm["initial_price"]
+            budget = denom * price * min(max(100 + a.extra, 100), 100 * prm["budget_max"]) // 100
         note = dict(shield.new_note(denom), validator=a.validator)
         notes = _load(a.notes)
         notes.append(note)
         _save(a.notes, notes)                    # saved BEFORE submitting: a crash can never lose the secret
         print(f"staking {denom} shares at {fmt_art(price)} per share = {fmt_art(denom * price)}")
-        return c.tx("spool_deposit", {"validator": a.validator, "denom": denom, "pk": note["pk"]}, amount=denom * price)
+        if prm.get("queued"):
+            print(f"sending a budget of {fmt_art(budget)}: the shares become active at the next epoch settlement, at the price of that "
+                  f"block; what is not needed comes back (all of it if the price rose above the budget)")
+        return c.tx("spool_deposit", {"validator": a.validator, "denom": denom, "pk": note["pk"]}, amount=budget)
     if a.cmd == "new-key":
         note = dict(shield.new_note(_shares(a.shares)), validator=a.validator)
         notes = _load(a.notes)
@@ -93,9 +110,11 @@ def run(a) -> int:
         print(note["pk"])
         return 0
     if a.cmd == "notes":
+        queued = {w["pk"]: w["active_at"] for w in _waiting(c)}
         for i, n in enumerate(_load(a.notes)):
             where = [k for k, v in _pks(c, n["validator"], n["denom"]).items() if v == n["pk"]]
-            print(f"  [{i}] {n['denom']:>6} shares in {n['validator']}  " + (f"in the pool (note #{where[0]})" if where else "not in the pool"))
+            print(f"  [{i}] {n['denom']:>6} shares in {n['validator']}  " + (f"in the pool (note #{where[0]})" if where else
+                  f"waiting: joins the pool in block {queued[n['pk']]}" if n["pk"] in queued else "not in the pool"))
         return 0
     if a.cmd in ("withdraw", "transfer"):
         notes = _load(a.notes)
@@ -126,6 +145,7 @@ def build_parser():
     sub.add_parser("pools")
     d = sub.add_parser("deposit"); d.add_argument("validator"); d.add_argument("shares"); d.add_argument("--notes", default="spool_notes.json")
     d.add_argument("--yes", action="store_true", help="skip the quantum-risk confirmation prompt")
+    d.add_argument("--extra", type=int, default=100, help="percent added to the price as a budget (default 100; the rest comes back)")
     d = sub.add_parser("new-key"); d.add_argument("validator"); d.add_argument("shares"); d.add_argument("--notes", default="spool_notes.json")
     d = sub.add_parser("notes"); d.add_argument("--notes", default="spool_notes.json")
     d = sub.add_parser("withdraw"); d.add_argument("--notes", default="spool_notes.json")

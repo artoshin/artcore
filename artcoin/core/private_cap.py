@@ -59,7 +59,7 @@ def shield_custody_sat(st) -> int:
 def spool_custody_sat(st) -> int:
     """ART the staking pools hold for their note owners: principal + streamed rewards + rewards still streaming."""
     from .spool import TABLE as SP, pool_list
-    return sum(st.get(SP, f"a:{v}", 0) + st.get(SP, f"r:{v}", 0) + st.get(SP, f"t:{v}", 0) for v in pool_list(st))
+    return sum(st.get(SP, f"a:{v}", 0) + st.get(SP, f"r:{v}", 0) + st.get(SP, f"t:{v}", 0) + st.get(SP, f"x:{v}", 0) for v in pool_list(st))
 
 
 def custody_sat(st) -> int:

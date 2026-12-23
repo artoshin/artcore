@@ -2032,9 +2032,21 @@ async function pvSpentImages(kind){
     if (!d.images.length || all.length >= d.total) { PV.spent[kind] = all; return new Set(all); }
   }
 }
+async function pvWaiting(){                   // all of them, compared here: the node is never asked about one key
+  let all = [];
+  for (;;) {
+    const d = await nodeGet('/spool/waiting?offset=' + all.length + '&limit=2000');
+    all = all.concat(d.waiting);
+    if (!d.waiting.length || all.length >= d.total) return all;
+  }
+}
 async function pvNoteState(q, spent){
   if (spent.has(RING.keyImage(q.secret, q.pk))) return 'spent (withdrawn)';
   const notes = await pvFetchNotes(q.kind === 'shield' ? '/shield/notes/' + q.denom : '/spool/notes/' + encodeURIComponent(q.validator) + '/' + q.denom);
+  if (q.kind === 'spool' && !notes.some(n => n.pk === q.pk)) {       // rules v16: a deposit joins the pool at the next settlement
+    const w = (await pvWaiting()).find(x => x.pk === q.pk);
+    if (w) return 'waiting: joins the pool in block ' + w.active_at;
+  }
   if (!notes.some(n => n.pk === q.pk)) return (q.sentAt && Date.now() - q.sentAt < 15 * 60 * 1000) ? 'waiting for the deposit to be mined' : 'not on this chain';
   const live = notes.live == null ? notes.length : Math.min(notes.live, notes.length);      // notes still in the pool, not ever deposited
   if (live < (PV.ring || 16)) return 'in pool, exit only: anonymity set ' + live + '/' + (PV.ring || 16);
@@ -2155,7 +2167,7 @@ async function pvLoadPools(){
 }
 function pvPoolPrice(){
   const p = (PV.pools || []).find(x => x.validator === $('pvPool').value);
-  $('pvPrice').textContent = p ? ('Share price: ' + pvArt(p.price) + ' ART') : '';
+  $('pvPrice').textContent = p ? ('Share price: ' + pvArt(p.queued ? p.entry_price : p.price) + ' ART' + (p.queued ? '. A deposit joins the pool in block ' + p.active_at + ' at the price of that block. The wallet sends twice the price now; what is not needed comes back to this address.' : '')) : '';
 }
 async function pvSpoolDeposit(){
   if (PV.busy) return;
@@ -2165,14 +2177,14 @@ async function pvSpoolDeposit(){
     PV.busy = true;
     const pool = await nodeGet('/spool/pool/' + encodeURIComponent($('pvPool').value));
     if (!pool.accepting) throw new Error('This pool is not accepting deposits.');
-    const shares = BigInt($('pvShares').value), amount = shares * BigInt(pool.price);
+    const shares = BigInt($('pvShares').value), amount = pool.queued ? 2n * shares * BigInt(pool.entry_price) : shares * BigInt(pool.price);
     const note = Object.assign({ kind: 'spool', validator: pool.validator, state: 'not deposited yet' }, RING.newNote(Number(shares)));
     PV.notes.push(note); pvRenderNotes();
     try { await pvBackup(); if (!confirm('A backup file with the new note was just created.\nHave you saved it? Without it the money cannot be taken out.\n\nOK = deposit now, Cancel = do not deposit.')) throw new Error('Cancelled: nothing was deposited.'); }
     catch (e) { PV.notes.pop(); pvRenderNotes(); throw e; }
     await submitAction('spool_deposit', null, amount.toString(), memoJson({ validator: pool.validator, denom: Number(shares), pk: note.pk }));
     note.sentAt = Date.now(); note.from = session.address; note.state = 'waiting for the deposit to be mined'; pvRenderNotes();
-    showMsg('privMsg', '✅ Staking deposit sent (' + pvArt(amount) + ' ART). If the share price moves before the block, the node rejects it: just repeat.', true);
+    showMsg('privMsg', '✅ Staking deposit sent (' + pvArt(amount) + ' ART). ' + (pool.queued ? 'It joins the pool in block ' + pool.active_at + '; what is not needed comes back. If the price more than doubled by then, all of it comes back.' : 'If the share price moves before the block, the node rejects it: just repeat.'), true);
   } catch (e) { showMsg('privMsg', '❌ ' + e.message, false); }
   finally { PV.busy = false; pvRefreshNotes(); }
 }

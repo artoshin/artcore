@@ -75,6 +75,26 @@ fn staking_pool_golden_chain() {
     replay("golden_chain_spool.json");
 }
 
+/// The same with vaults, fair mints, names, multisends, batches and app fees in the mix.
+#[test]
+fn native_assets_wide_fuzz_golden_chain() {
+    replay("golden_chain_assets_wide.json");
+}
+
+/// Rules v16: queued deposits, entry price, refunds, orphaned streams, rings after a pool was emptied.
+#[test]
+fn staking_pool_queue_golden_chain() {
+    replay("golden_chain_spool_queue.json");
+}
+
+/// More vectors of any generator: ARTCOIN_EXTRA_VECTORS="/tmp/a.json:/tmp/b.json" cargo test extra_vectors
+#[test]
+fn extra_vectors() {
+    for f in std::env::var("ARTCOIN_EXTRA_VECTORS").unwrap_or_default().split(':').filter(|x| !x.is_empty()) {
+        replay(f);
+    }
+}
+
 /// v5 feature-switch governance (docs/28-governance.md): every proposal outcome (enacted activate / pause / resume,
 /// failed_quorum, vetoed, rejected, failed_signal, failed_validators), miner signalling, the min(then, now) weight and the
 /// feature gate on shield actions, plus the refused variants.
@@ -102,7 +122,7 @@ fn native_assets_differential_fuzz() {
 }
 
 fn replay(file: &str) {
-    let path = format!("{}/../vectors/{}", env!("CARGO_MANIFEST_DIR"), file);
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../vectors")).join(file); // (an absolute `file` stays as it is)
     let g: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let mut chain = Chain::new(params(&g["params"]), g["testnet"].as_bool().unwrap());
     assert_eq!(chain.chain_id(), g["chain_id"].as_str().unwrap(), "chain id");

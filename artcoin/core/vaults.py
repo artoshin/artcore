@@ -181,6 +181,10 @@ def msig_propose(bc, tx, d, ctx, block_index: int) -> Optional[str]:
         return "Invalid recipient address"
     if sum(1 for p in st.t["mprops"].values() if p["msig"] == d["msig"]) >= C.MSIG_MAX_PROPOSALS:
         return "Too many open proposals for this multisig"
+    if block_index >= C.RULES_V16_HEIGHT and (sum(1 for p in st.t["mprops"].values() if p["msig"] == d["msig"] and p["by"] == tx.sender)
+                                              >= C.MSIG_MAX_PROPOSALS // len(m["owners"].split(","))):
+        # each owner has his own share of the slots: one of them could fill all 50, never cancel, and freeze the money of the others
+        return "You have too many open proposals for this multisig: cancel one first"
     pid = next_id(tx)
     if pid in st.t["mprops"]:
         return "Proposal id collision"

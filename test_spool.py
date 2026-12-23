@@ -23,6 +23,7 @@ class Env:
     def __init__(self):
         RegtestConfig.apply()
         C.COINBASE_MATURITY = 3
+        C.RULES_V16_HEIGHT = 10 ** 9       # deposits active at once (the rules before v16; test_spool_queue.py has the new ones)
         C.SPOOL_INITIAL_PRICE = ART        # these tests count in whole ART per share; the shipped price (0.01 ART) has its own test below
         self.bc = Blockchain(testnet=True)
         self.miner, self.alice, self.bob, self.relay, self.val = (Wallet(n) for n in ("miner", "alice", "bob", "relay", "val"))

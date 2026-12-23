@@ -1388,11 +1388,18 @@ class Blockchain:
                 block.hash, block.art_score["total"], self.height)
         from . import spool as _spool
         self.registry.epoch_boundary(block.index, _spool.pool_snapshot(self.assets), _spool.take_low(self.assets, block.index))   # epoch-start balances (before the epoch is settled)
+        _spool.mark_waiting(self.assets, block.index)
         due_epoch = self.registry.epoch_due(block.index)
         if due_epoch is not None:
             self.registry.settle_epoch(due_epoch)
             for v, amt in self.registry.take_pool_rewards().items():        # the pools' part of the epoch streams into their prices
                 _spool.stream_add(self.assets, v, amt, {})
+        if _spool.v16(block.index):
+            self.registry.epoch_return(block.index, _spool.return_orphans(self.assets))
+            if due_epoch is not None:                                       # waiting deposits join now; what they did not need comes back
+                live = lambda a: (lambda x: x is not None and not x.exited and x.active)(self.registry.get_info(a))
+                for i, (addr, sat) in enumerate(_spool.activate_deposits(self.assets, block.index, live)):
+                    self.utxo.add(_spool.refund_key(block.index, i), 0, addr, sat, block.index)
         _spool.block_hook(self.assets, {})                                 # every pool releases its share of the stream for this block
 
         # Unbonding finished: the money was only locked, so simply unlock it.

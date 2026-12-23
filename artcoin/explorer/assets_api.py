@@ -150,12 +150,13 @@ def register(app, chain_ref, int_arg):
         if denom not in C.SHIELD_DENOMS:
             return not_found("Denomination")
         t = st()["shield"]
-        total = t.get(f"c:{denom}", 0)
+        # the notes a ring may use: `total`, `offset` count from `first` (rules v16: earlier notes were all spent)
+        first, count = t.get(f"f:{denom}", 0), t.get(f"c:{denom}", 0)
         offset = int_arg("offset", 0, 0, 10 ** 9)
         limit = int_arg("limit", 500, 1, 2000)
-        end = min(total, offset + limit)
-        return jsonify({"denom": denom, "total": total, "live": total - t.get(f"s:{denom}", 0),
-                        "notes": [{"index": i, "pk": t[f"n:{denom}:{i}"]} for i in range(offset, end)]})
+        end = min(count, first + offset + limit)
+        return jsonify({"denom": denom, "total": count - first, "first": first, "live": count - t.get(f"s:{denom}", 0),
+                        "notes": [{"index": i, "pk": t[f"n:{denom}:{i}"]} for i in range(first + offset, end)]})
 
     # A wallet must not ask "is MY key image spent?": the question itself tells the node operator which image belongs to whom,
     # and he recognises the withdrawal when the image appears on the chain. It fetches the whole list and compares at home.
@@ -193,6 +194,8 @@ def register(app, chain_ref, int_arg):
         info = chain_ref[0].registry.get_info(v)
         shares = t.get(f"s:{v}", 0)
         return {"validator": v, "shares": shares, "price": spool.price(chain_ref[0].assets, v),
+                "entry_price": spool.entry_price(chain_ref[0].assets, v), "queued": spool.v16(chain_ref[0].height + 1),
+                "active_at": spool.active_at(chain_ref[0].height + 1), "waiting_shares": t.get(f"y:{v}", 0), "waiting_art": t.get(f"x:{v}", 0),
                 "principal": t.get(f"a:{v}", 0), "reserve": t.get(f"r:{v}", 0), "streaming": t.get(f"t:{v}", 0),
                 "stream_blocks_left": t.get(f"l:{v}", 0), "accepting": bool(info and not info.exited),
                 "boost": info.nft_boost if info else None,
@@ -207,6 +210,7 @@ def register(app, chain_ref, int_arg):
                         "deposits_open": why is None, "why": why,
                         "governance": bool(C.FEATURE_GOVERNANCE),
                         "activation_height": C.SPOOL_ACTIVATION_HEIGHT, "denominations": list(C.SPOOL_DENOMS),
+                        "queued": bc.height + 1 >= C.RULES_V16_HEIGHT, "budget_max": C.SPOOL_BUDGET_MAX,
                         "initial_price": C.SPOOL_INITIAL_PRICE, "ring_size": C.SHIELD_RING_SIZE, "stream_blocks": C.EPOCH_BLOCKS,
                         "unshield_delay": C.UNSHIELD_DELAY})
 
@@ -230,12 +234,28 @@ def register(app, chain_ref, int_arg):
         if denom not in C.SPOOL_DENOMS:
             return not_found("Denomination")
         t = st()["spool"]
-        total = t.get(f"c:{validator}:{denom}", 0)
+        first, count = t.get(f"f:{validator}:{denom}", 0), t.get(f"c:{validator}:{denom}", 0)
         offset = int_arg("offset", 0, 0, 10 ** 9)
         limit = int_arg("limit", 500, 1, 2000)
-        end = min(total, offset + limit)
-        return jsonify({"validator": validator, "denom": denom, "total": total, "live": t.get(f"m:{validator}:{denom}", 0),
-                        "notes": [{"index": i, "pk": t[f"n:{validator}:{denom}:{i}"]} for i in range(offset, end)]})
+        end = min(count, first + offset + limit)
+        return jsonify({"validator": validator, "denom": denom, "total": count - first, "first": first,
+                        "live": t.get(f"m:{validator}:{denom}", 0),
+                        "notes": [{"index": i, "pk": t[f"n:{validator}:{denom}:{i}"]} for i in range(first + offset, end)]})
+
+    @app.route("/spool/waiting")
+    def spool_waiting():
+        """Deposits that wait for the next epoch settlement (rules v16): `active_at` = the block they join or come back in."""
+        from artcoin.core import spool
+        t = st()["spool"]
+        first = t.get("qd", 0)
+        offset = int_arg("offset", 0, 0, 10 ** 9)
+        limit = int_arg("limit", 500, 1, 2000)
+        rows = []
+        for i in range(first + offset, min(t.get("qc", 0), first + offset + limit)):
+            v, denom, pk, _sender, amount, height = t[f"q:{i}"].split("|")
+            rows.append({"validator": v, "denom": int(denom), "pk": pk, "amount": int(amount), "height": int(height),
+                         "active_at": spool.active_at(int(height))})
+        return jsonify({"total": t.get("qc", 0) - first, "waiting": rows})
 
     @app.route("/spool/spent/<image>")
     def spool_spent(image):

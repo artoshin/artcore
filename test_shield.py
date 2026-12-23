@@ -57,7 +57,7 @@ class Env:
 
     def pks(self, denom):
         t = self.bc.assets.t["shield"]
-        return {i: t[f"n:{denom}:{i}"] for i in range(t.get(f"c:{denom}", 0))}
+        return shield.ring_notes(t, denom)
 
     def withdraw_payload(self, note, to, rfee=0, relayer=None, **kw):
         return shield.build_withdraw(note, self.pks(note["denom"]), self.bc.chain_id, to,

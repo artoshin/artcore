@@ -26,7 +26,7 @@ art-assets --wait msig-approve <proposal>                          # a second ow
 art-assets --wait msig-cancel <proposal>                           # the proposer withdraws an open proposal
 ```
 
-2 to 20 owners; at most 50 open proposals per multisig. With threshold 1 a proposal pays at once.
+2 to 20 owners; at most 50 open proposals per multisig, shared equally between the owners (50 / owners each). With threshold 1 a proposal pays at once.
 
 ## Vesting and time locks
 

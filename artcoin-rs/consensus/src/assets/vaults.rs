@@ -255,6 +255,11 @@ fn msig_propose(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     if st.mprops.values().filter(|p| gs(p, "msig") == mid).count() >= MSIG_MAX_PROPOSALS {
         bad!("Too many open proposals for this multisig");
     }
+    // rules v16: each owner has his own share of the slots, so that one of them cannot fill all and freeze the money of the others
+    let mine = st.mprops.values().filter(|p| gs(p, "msig") == mid && gs(p, "by") == tx.sender).count();
+    if tx.v16 && mine >= MSIG_MAX_PROPOSALS / owners(&m).len() {
+        bad!("You have too many open proposals for this multisig: cancel one first");
+    }
     let pid = next_id(tx);
     if st.mprops.contains_key(&pid) {
         bad!("Proposal id collision");
@@ -524,4 +529,60 @@ pub fn table_from_view(v: &PyJson) -> Result<BTreeMap<String, Rec>, String> {
         t.insert(k.clone(), rr);
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{apply as act, Listing};
+    use super::*;
+
+    fn addr(b: u8) -> String {
+        artcoin_crypto::address::derive_address(&hex::encode([b; 96])).unwrap()
+    }
+
+    fn create(owners: &[&str], threshold: i128) -> M {
+        let list = owners.iter().map(|o| PyJson::Str(o.to_string())).collect();
+        [("owners".to_string(), PyJson::Arr(list)), ("threshold".to_string(), PyJson::Int(threshold.into()))].into_iter().collect()
+    }
+
+    fn propose(mid: &str, to: &str) -> M {
+        [
+            ("msig".to_string(), PyJson::Str(mid.into())),
+            ("to".to_string(), PyJson::Str(to.into())),
+            ("amount".to_string(), PyJson::Int(1.into())),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// Rules v16 (`test_custody_ids.py`): one id, one record in all tables; one owner cannot use up the proposals of the others.
+    #[test]
+    fn ids_and_proposal_slots() {
+        let (a, b) = (addr(1), addr(2));
+        let live = std::collections::BTreeSet::new();
+        let run = |st: &mut AssetState, who: &str, hash: &str, v16: bool, t: &str, d: &M| {
+            let tx = Tx {
+                sender: who, amount: 0, hash, block_index: 5, max_supply: 1 << 60, chain_id: "x", live_validators: &live, stake_room: None,
+                private_room: None, nft: None, recent_miners: &[], grants: "", fair_height: 0, low_height: 0, v16,
+            };
+            act(st, &tx, t, d, &mut Out::default())
+        };
+        let id = "00000000000000aa";
+        let mut st = AssetState::default();
+        st.locks.insert(id.into(), Rec::default());
+        st.locks.get_mut(id).unwrap().insert("from".into(), s(&a));
+        let mut lst = AssetState::default();
+        lst.listings.insert(id.into(), Listing {
+            seller: a.clone(), is_item: false, price: 1, expires: 90, created: 1, collection: String::new(), token: 0, asset: String::new(), qty: 0,
+            nft: String::new(), name: String::new(),
+        });
+        assert!(run(&mut lst, &a, id, true, "msig_create", &create(&[&a, &b], 2)).unwrap_err().contains("Id collision"));
+        assert!(run(&mut lst, &a, id, false, "msig_create", &create(&[&a, &b], 2)).is_ok()); // the old rule
+        assert!(run(&mut st, &a, "m000000000000001", true, "msig_create", &create(&[&a, &b], 2)).is_ok());
+        for i in 0..25 {
+            run(&mut st, &a, &format!("p{i:015}"), true, "msig_propose", &propose("m000000000000001", &a)).unwrap();
+        }
+        assert!(run(&mut st, &a, "q000000000000001", true, "msig_propose", &propose("m000000000000001", &a)).is_err());
+        assert!(run(&mut st, &b, "q000000000000001", true, "msig_propose", &propose("m000000000000001", &b)).is_ok());
+    }
 }

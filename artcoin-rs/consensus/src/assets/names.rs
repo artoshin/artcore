@@ -63,8 +63,16 @@ pub fn name_register(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     }
     let name = text(d, "name").unwrap().to_string();
     if let Some(rec) = st.names.get(&name) {
-        if rec.owner.starts_with(CUSTODY_PREFIX) || tx.block_index < rec.expires + ARTNAME_GRACE_BLOCKS {
+        if tx.block_index < rec.expires + ARTNAME_GRACE_BLOCKS {
             bad!("Name is taken");
+        }
+        if let Some(lid) = rec.owner.strip_prefix(CUSTODY_PREFIX) {
+            // rules v16: past the grace period an unsold listing no longer keeps the name from everybody
+            let lid = lid.to_string();
+            if !tx.v16 || !st.listings.get(&lid).map_or(false, |l| l.name == name) {
+                bad!("Name is taken");
+            }
+            st.listings.remove(&lid);
         }
     }
     let expires = tx.block_index + years(d).unwrap() * ARTNAME_YEAR_BLOCKS;
@@ -139,4 +147,33 @@ pub fn name_set_primary(st: &mut AssetState, tx: &Tx, d: &M) -> R {
     owned_active(st, Some(&name), tx.sender, tx.block_index)?;
     st.primary.insert(tx.sender.to_string(), name);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rules v16: a name in a listing that can never sell any more (it ends before the name expires) is free after the grace period.
+    #[test]
+    fn a_dead_listing_does_not_keep_the_name() {
+        let addr = |b: u8| artcoin_crypto::address::derive_address(&hex::encode([b; 96])).unwrap();
+        let (seller, buyer) = (addr(1), addr(2));
+        let live = BTreeSet::new();
+        let tx = |index: i128, v16: bool| Tx {
+            sender: &buyer, amount: 0, hash: "ab", block_index: index, max_supply: 1 << 60, chain_id: "x", live_validators: &live,
+            stake_room: None, private_room: None, nft: None, recent_miners: &[], grants: "", fair_height: 0, low_height: 0, v16,
+        };
+        let mut st = AssetState::default();
+        st.names.insert("gallery".into(), Name { owner: custody_holder("l1"), expires: 100, created: 1 });
+        st.listings.insert("l1".into(), Listing {
+            seller, is_item: false, price: 1, expires: 90, created: 1, collection: String::new(), token: 0, asset: String::new(), qty: 0,
+            nft: String::new(), name: "gallery".into(),
+        });
+        let d: M = [("name".to_string(), PyJson::Str("gallery".into())), ("years".to_string(), PyJson::Int(1.into()))].into_iter().collect();
+        let free = 100 + ARTNAME_GRACE_BLOCKS;
+        assert!(name_register(&mut st, &tx(free - 1, true), &d, &mut Out::default()).is_err());
+        assert!(name_register(&mut st, &tx(free, false), &d, &mut Out::default()).is_err());
+        name_register(&mut st, &tx(free, true), &d, &mut Out::default()).unwrap();
+        assert!(st.names["gallery"].owner == buyer && st.listings.is_empty());
+    }
 }

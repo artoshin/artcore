@@ -38,7 +38,7 @@ pub fn shield_custody_sat(st: &AssetState) -> i128 {
 
 /// ART the private staking pools hold for their note owners: principal + rewards streamed in + rewards still streaming.
 pub fn spool_custody_sat(st: &AssetState) -> i128 {
-    spool::names_of_pools(st).iter().map(|v| spool::principal(st, v) + spool::reserve(st, v) + spool::streaming(st, v)).sum()
+    spool::names_of_pools(st).iter().map(|v| spool::principal(st, v) + spool::reserve(st, v) + spool::streaming(st, v) + spool::waiting_art(st, v)).sum()
 }
 
 /// Artoshi a deposit of `kind` ("shield_deposit" / "spool_deposit") at `index` may still add (`None` = no cap).

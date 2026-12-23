@@ -49,6 +49,7 @@ def build():
     # private staking custody cap (principal + rewards): cycle of 150 blocks -> 7,500 ART at the end of cycle 0; 20 bps of that = 15 ART (the deposits below stay far under it)
     C.HALVING_INTERVAL = 150
     C.SPOOL_CAP_BPS = 20
+    C.RULES_V16_HEIGHT = 10 ** 18      # this vector: deposits active at once (before rules v16; gen_spool_queue_golden.py has the new ones)
     registry_mod.MIN_ACTIVE_BLOCKS = 5
     bc = Blockchain(testnet=True)
     w, u1, u2 = wallet("validator"), wallet("user1"), wallet("user2")
