@@ -93,6 +93,8 @@ def test_verify_signature_high_s_raw_rejected():
     vk = sk.get_verifying_key()
     msg = "malleable-test"
     sig = sk.sign(msg.encode(), hashfunc=hashlib.sha256)
+    while sig[0] == 0x30:          # 1 in 256: read as DER, refused with another message
+        sig = sk.sign(msg.encode(), hashfunc=hashlib.sha256)
     n = SECP256k1.order
     r = int.from_bytes(sig[:32], "big"); s = int.from_bytes(sig[32:], "big")
     if s <= n // 2: s = n - s   # force it to high-S THIS TIME

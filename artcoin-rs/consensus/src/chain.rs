@@ -822,6 +822,7 @@ impl Chain {
                 recent_miners: &self.recent_miners,
                 grants: &self.p.grants_address,
                 fair_height: self.p.fair_mint_activation_height as i128,
+                low_height: self.p.epoch_low_height.min(i64::MAX as u64) as i128,
             };
             let a = sc.assets.get_or_insert_with(|| self.state.assets.clone());
             let res = assets::apply(a, &at, t, &d, &mut sc.out).map_err(BlockError::Invalid);
@@ -1099,7 +1100,8 @@ impl Chain {
             reg.yuma_check(&self.p, total_q, tip);
         }
         let pools = assets::spool::pool_snapshot(&self.state.assets);
-        reg.epoch_boundary(&self.p, block.index, &pools); // epoch-start balances (and pools), before the epoch is settled
+        let pool_low = assets::spool::take_low(&mut self.state.assets, block.index, self.p.epoch_blocks as i128);
+        reg.epoch_boundary(&self.p, block.index, &pools, pool_low); // epoch-start balances (and pools), before the epoch is settled
         if let Some(due) = Registry::epoch_due(&self.p, block.index) {
             reg.settle_epoch(&self.p, due);
             // the pools' part of the epoch streams into their prices

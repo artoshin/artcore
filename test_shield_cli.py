@@ -60,7 +60,7 @@ def test_pool_deposit_withdraw_via_cli(srv):
     e.step([])
     assert e.bc.get_balance(fresh.address) == 100_000_000 - 1_000_000
     # the same note a second time is refused by the node immediately
-    code, out = run(url, w["bob"], "withdraw", "--notes", notes, "--index", "4", "--to", fresh.address)
+    code, out = run(url, w["bob"], "withdraw", "--notes", notes, "--index", "4", "--to", fresh.address, "--exit-now")
     assert code == 1 and "already spent" in out
 
 

@@ -135,7 +135,9 @@ def register(app, chain_ref, int_arg):
             c, sp = t.get(f"c:{d}", 0), t.get(f"s:{d}", 0)
             rows.append({"denom": d, "deposited": c, "withdrawn": sp, "unspent": c - sp,
                          "can_withdraw": c > sp,
-                         "anonymity_set": min(C.SHIELD_RING_SIZE, c)})
+                         # notes still IN the pool, not every note ever deposited: once a pool was emptied its old
+                         # notes are provably spent, so 16 of them around one live note hide nothing
+                         "anonymity_set": min(C.SHIELD_RING_SIZE, c - sp)})
         from ..core import private_cap
         bc_ = chain_ref[0]
         caps = private_cap.report(bc_.assets, bc_.height + 1)
@@ -152,8 +154,32 @@ def register(app, chain_ref, int_arg):
         offset = int_arg("offset", 0, 0, 10 ** 9)
         limit = int_arg("limit", 500, 1, 2000)
         end = min(total, offset + limit)
-        return jsonify({"denom": denom, "total": total,
+        return jsonify({"denom": denom, "total": total, "live": total - t.get(f"s:{denom}", 0),
                         "notes": [{"index": i, "pk": t[f"n:{denom}:{i}"]} for i in range(offset, end)]})
+
+    # A wallet must not ask "is MY key image spent?": the question itself tells the node operator which image belongs to whom,
+    # and he recognises the withdrawal when the image appears on the chain. It fetches the whole list and compares at home.
+    _spent_cache = {}
+
+    def _spent_list(table):
+        bc = chain_ref[0]
+        tip = bc.chain[-1].hash
+        hit = _spent_cache.get(table)
+        if hit is None or hit[0] != tip:
+            rows = sorted((int(h), k[2:]) for k, h in list(st()[table].items()) if k.startswith("k:"))
+            hit = _spent_cache[table] = (tip, rows)
+        rows = hit[1]
+        offset = int_arg("offset", 0, 0, 10 ** 9)
+        limit = int_arg("limit", 2000, 1, 5000)
+        return jsonify({"total": len(rows), "images": [i for _, i in rows[offset:offset + limit]]})
+
+    @app.route("/shield/spent")
+    def shield_spent_list():
+        return _spent_list("shield")
+
+    @app.route("/spool/spent")
+    def spool_spent_list():
+        return _spent_list("spool")
 
     @app.route("/shield/spent/<image>")
     def shield_spent(image):
@@ -208,7 +234,7 @@ def register(app, chain_ref, int_arg):
         offset = int_arg("offset", 0, 0, 10 ** 9)
         limit = int_arg("limit", 500, 1, 2000)
         end = min(total, offset + limit)
-        return jsonify({"validator": validator, "denom": denom, "total": total,
+        return jsonify({"validator": validator, "denom": denom, "total": total, "live": t.get(f"m:{validator}:{denom}", 0),
                         "notes": [{"index": i, "pk": t[f"n:{validator}:{denom}:{i}"]} for i in range(offset, end)]})
 
     @app.route("/spool/spent/<image>")

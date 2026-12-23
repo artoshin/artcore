@@ -221,6 +221,10 @@ class ValidatorRegistry:
         # after the epoch began (e.g. just before the settlement block, which is known in advance) earns nothing for it.
         # {"ext": {validator: {staker: artoshi}}, "own": {validator: artoshi}}; only the unsettled ones are kept.
         self.boundaries: Dict[int, dict]                        = {}
+        # Rules v15: {validator: {staker: least artoshi bonded since the epoch began}} of the delegations that were reduced in the
+        # epoch in progress. The two snapshots alone paid a full epoch to whoever was bonded at its two ends only: unstake right
+        # after one (10 blocks to unlock), stake again right before the next, and the honest delegators paid for it.
+        self.low: Dict[str, Dict[str, int]]                     = {}
         self.pool_rewards_out: Dict[str, int]                   = {}   # artoshi the last settlement gave to shielded pools (taken by the chain)
         # v4 slashing: artoshi of an address locked FOR EVER (SLASH_BPS of a slashed validator's own stake). It stays in the address's
         # UTXOs but can never be spent again: burned, without touching the coins themselves.
@@ -461,6 +465,10 @@ class ValidatorRegistry:
         if stake_before > 0:
             v.ema_bond = _art(_sat(v.ema_bond) * (stake_before - amt) // stake_before)
 
+        if current_height + 1 >= C.EPOCH_LOW_HEIGHT:        # (current_height = the tip; this transaction is in the next block)
+            row = self.low.setdefault(validator_addr, {})
+            row[staker] = min(row.get(staker, left), left)
+
         unlock = current_height + C.VALIDATOR_UNBONDING     # flat, every era
         self.unbonding_queue.append({
             "staker": staker, "validator": validator_addr,
@@ -604,11 +612,18 @@ class ValidatorRegistry:
             return True
         return any(_sat(d.get(address, 0.0)) > 0 for d in self.staker_balances.values())
 
-    def epoch_boundary(self, block_index: int, pools=None) -> None:
+    def epoch_boundary(self, block_index: int, pools=None, pool_low=None) -> None:
         """Call after block `block_index` was applied: if it was the last block of an epoch, remember the bonded balances
         that the next epoch starts with."""
         if (block_index + 1) % C.EPOCH_BLOCKS == 0:
-            self.boundaries[(block_index + 1) // C.EPOCH_BLOCKS] = self._snapshot(pools)
+            snap = self._snapshot(pools)
+            # rules v15: what the epoch that ends here had at its lowest (the next one starts with a clean slate)
+            if self.low:
+                snap["low"] = {v: dict(sorted(d.items())) for v, d in sorted(self.low.items())}
+                self.low = {}
+            if pool_low:
+                snap["pool_low"] = {v: int(x) for v, x in sorted(pool_low.items())}
+            self.boundaries[(block_index + 1) // C.EPOCH_BLOCKS] = snap
 
     def _time_weights(self, epoch_no: int):
         """(ext_w, own_w) for `epoch_no` = min(start snapshot, end snapshot), or None when a snapshot is missing (a chain
@@ -619,8 +634,8 @@ class ValidatorRegistry:
             return None
         ext_w = {}
         for v, row in a["ext"].items():
-            later = b["ext"].get(v, {})
-            w = {st: min(x, later.get(st, 0)) for st, x in row.items()}
+            later, low = b["ext"].get(v, {}), b.get("low", {}).get(v, {})
+            w = {st: min(x, later.get(st, 0), low.get(st, x)) for st, x in row.items()}
             w = {st: x for st, x in w.items() if x > 0}
             if w:
                 ext_w[v] = w
@@ -628,7 +643,7 @@ class ValidatorRegistry:
         # shielded pools: min(shares at the start, shares at the end) x the price at the start (an amount of artoshi)
         pool_w = {}
         for v, (sh_a, price_a) in a.get("pool", {}).items():
-            w = min(sh_a, b.get("pool", {}).get(v, [0, 0])[0]) * price_a
+            w = min(sh_a, b.get("pool", {}).get(v, [0, 0])[0], b.get("pool_low", {}).get(v, sh_a)) * price_a
             if w > 0:
                 pool_w[v] = w
         return ext_w, {v: x for v, x in own_w.items() if x > 0}, pool_w
@@ -851,8 +866,11 @@ class ValidatorRegistry:
         r.unbonding_queue = [dict(e) for e in self.unbonding_queue]
         r.epochs = {n: {**ep, "attested": dict(ep.get("attested", {}))} for n, ep in self.epochs.items()}
         r.boundaries = {n: {"ext": {v: dict(d) for v, d in b["ext"].items()}, "own": dict(b["own"]),
-                            **({"pool": {v: list(x) for v, x in b["pool"].items()}} if b.get("pool") else {})}
+                            **({"pool": {v: list(x) for v, x in b["pool"].items()}} if b.get("pool") else {}),
+                            **({"low": {v: dict(d) for v, d in b["low"].items()}} if b.get("low") else {}),
+                            **({"pool_low": dict(b["pool_low"])} if b.get("pool_low") else {})}
                         for n, b in self.boundaries.items()}
+        r.low = {v: dict(d) for v, d in self.low.items()}
         # any attribute a future version adds is carried over by reference-copy
         for k, v in self.__dict__.items():
             if k not in r.__dict__:
@@ -870,6 +888,7 @@ class ValidatorRegistry:
             "epochs":          {str(k): v for k, v in self.epochs.items()},
             "boundaries":      {str(k): v for k, v in self.boundaries.items()},
             "slashed":         dict(getattr(self, "slashed", {})),
+            **({"low": {v: dict(d) for v, d in self.low.items()}} if self.low else {}),
         }
 
     @classmethod
@@ -892,7 +911,10 @@ class ValidatorRegistry:
                       for k, v in d.get("epochs", {}).items()}
         reg.boundaries = {int(k): {"ext": {v: {st: int(x) for st, x in row.items()} for v, row in b["ext"].items()},
                                    "own": {v: int(x) for v, x in b["own"].items()},
-                                   **({"pool": {v: [int(x[0]), int(x[1])] for v, x in b["pool"].items()}} if b.get("pool") else {})}
+                                   **({"pool": {v: [int(x[0]), int(x[1])] for v, x in b["pool"].items()}} if b.get("pool") else {}),
+                                   **({"low": {v: {st: int(x) for st, x in row.items()} for v, row in b["low"].items()}} if b.get("low") else {}),
+                                   **({"pool_low": {v: int(x) for v, x in b["pool_low"].items()}} if b.get("pool_low") else {})}
                           for k, b in d.get("boundaries", {}).items()}
+        reg.low = {v: {st: int(x) for st, x in row.items()} for v, row in d.get("low", {}).items()}
         reg.slashed = {k: int(v) for k, v in d.get("slashed", {}).items()}
         return reg

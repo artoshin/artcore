@@ -64,8 +64,12 @@ def _registry_view(reg) -> dict:
     if reg.boundaries:          # epoch-start bonded balances (time-weighted staking); absent while there are none
         out["boundaries"] = {str(n): {"ext": {v: dict(sorted(d.items())) for v, d in sorted(b["ext"].items())},
                                       "own": dict(sorted(b["own"].items())),
-                                      **({"pool": {v: list(x) for v, x in sorted(b["pool"].items())}} if b.get("pool") else {})}
+                                      **({"pool": {v: list(x) for v, x in sorted(b["pool"].items())}} if b.get("pool") else {}),
+                                      **({"low": {v: dict(sorted(d.items())) for v, d in sorted(b["low"].items())}} if b.get("low") else {}),
+                                      **({"pool_low": dict(sorted(b["pool_low"].items()))} if b.get("pool_low") else {})}
                              for n, b in sorted(reg.boundaries.items())}
+    if getattr(reg, "low", None):       # rules v15: delegations reduced in the epoch in progress; absent while there are none
+        out["low"] = {v: dict(sorted(d.items())) for v, d in sorted(reg.low.items())}
     if getattr(reg, "slashed", None):   # stake locked for ever by slashing; absent while nobody was slashed
         out["slashed"] = {a: int(x) for a, x in sorted(reg.slashed.items()) if int(x)}
     return out

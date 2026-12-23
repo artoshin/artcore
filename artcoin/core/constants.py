@@ -228,6 +228,8 @@ ILOCK_PROOF_HEIGHT          = 0           # rules v13: "ilock_attest" evidence m
                                           # the promise's height); a promise that never became a lock binds nobody (docs/31 section 6)
 ART_SEED_HEIGHT             = 0           # rules v14: a block's art (score, rarity, the NFT's pattern) is drawn from sha256(block hash), not
                                           # the block hash: mined hashes start with zeros, which skewed the rarity as the difficulty rose
+EPOCH_LOW_HEIGHT            = 0           # rules v15: an epoch pays a delegation (and a staking pool's shares) for the LEAST that was bonded at any
+                                          # moment of it, not for the smaller of its two ends: from this block on every unstake is remembered until the epoch ends
 FAIR_MINT_ACTIVATION_HEIGHT = 52_500      # token_fair_* and app_fee: with the assets on mainnet (testnet / regtest lower)
 FAIR_MAX_MINTS              = 10_000_000  # most lots one fair token may offer
 FAIR_MAX_PER_TX             = 20          # most lots one token_fair_mint may take (the token may set fewer)

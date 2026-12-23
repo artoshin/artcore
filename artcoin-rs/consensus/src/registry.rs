@@ -94,6 +94,13 @@ pub struct Boundary {
     pub pool: BTreeMap<String, (i128, i128)>,
     /// (weights only, never stored) the pool's time-weighted stake in artoshi: min(shares at the start, at the end) x start price
     pub pool_w: BTreeMap<String, i128>,
+    /// rules v15: least a delegation / a pool's shares were in the epoch that ended here (only those that were reduced)
+    pub low: BTreeMap<String, BTreeMap<String, u64>>,
+    pub pool_low: BTreeMap<String, i128>,
+}
+
+fn low_view(low: &BTreeMap<String, BTreeMap<String, u64>>) -> Json {
+    Json::Obj(low.iter().map(|(v, d)| (v.clone(), Json::Obj(d.iter().map(|(s, x)| (s.clone(), Json::Int(*x as i128))).collect()))).collect())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -110,6 +117,8 @@ pub struct Registry {
     pub pool_rewards_out: BTreeMap<String, i128>,
     /// artoshi of an address locked for ever by slashing (`ValidatorRegistry.slashed`)
     pub slashed: BTreeMap<String, u64>,
+    /// rules v15: `ValidatorRegistry.low`, the delegations reduced in the epoch in progress
+    pub low: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 type R = Result<(), String>;
@@ -184,11 +193,24 @@ impl Registry {
                             m.insert("pool".to_string(), Json::Obj(pool));
                         }
                     }
+                    if let Json::Obj(m) = &mut o {
+                        if !b.low.is_empty() {
+                            m.insert("low".to_string(), low_view(&b.low));
+                        }
+                        if !b.pool_low.is_empty() {
+                            m.insert("pool_low".to_string(), Json::Obj(b.pool_low.iter().map(|(v, x)| (v.clone(), Json::Int(*x))).collect()));
+                        }
+                    }
                     (n.to_string(), o)
                 })
                 .collect();
             if let Json::Obj(m) = &mut out {
                 m.insert("boundaries".to_string(), Json::Obj(b));
+            }
+        }
+        if !self.low.is_empty() {
+            if let Json::Obj(m) = &mut out {
+                m.insert("low".to_string(), low_view(&self.low));
             }
         }
         let slashed: BTreeMap<String, Json> =
@@ -432,6 +454,10 @@ impl Registry {
                 v.ema_bond = (v.ema_bond as u128 * v.stake as u128 / before as u128) as u64;
             }
         }
+        if height + 1 >= p.epoch_low_height as i128 {
+            let e = self.low.entry(validator.to_string()).or_default().entry(staker.to_string()).or_insert(left);
+            *e = (*e).min(left);
+        }
         self.unbonding.push(Unbond {
             staker: staker.to_string(),
             validator: validator.to_string(),
@@ -622,7 +648,7 @@ impl Registry {
         self.staker_balances.values().any(|d| d.get(address).copied().unwrap_or(0) > 0)
     }
 
-    pub fn epoch_boundary(&mut self, p: &Params, block_index: i128, pools: &BTreeMap<String, (i128, i128)>) {
+    pub fn epoch_boundary(&mut self, p: &Params, block_index: i128, pools: &BTreeMap<String, (i128, i128)>, pool_low: BTreeMap<String, i128>) {
         let e = p.epoch_blocks as i128;
         if (block_index + 1) % e != 0 {
             return;
@@ -647,6 +673,8 @@ impl Registry {
                 b.pool.insert(v.clone(), (*sh, *pr));
             }
         }
+        b.low = std::mem::take(&mut self.low);
+        b.pool_low = pool_low;
         self.boundaries.insert((block_index + 1) / e, b);
     }
 
@@ -658,9 +686,10 @@ impl Registry {
         let mut w = Boundary::default();
         for (v, row) in &a.ext {
             let later = b.ext.get(v);
+            let low = b.low.get(v);
             let m: BTreeMap<String, u64> = row
                 .iter()
-                .map(|(st, x)| (st.clone(), (*x).min(later.and_then(|l| l.get(st)).copied().unwrap_or(0))))
+                .map(|(st, x)| (st.clone(), (*x).min(later.and_then(|l| l.get(st)).copied().unwrap_or(0)).min(low.and_then(|l| l.get(st)).copied().unwrap_or(*x))))
                 .filter(|(_, x)| *x > 0)
                 .collect();
             if !m.is_empty() {
@@ -675,7 +704,7 @@ impl Registry {
         }
         for (v, (sh_a, price_a)) in &a.pool {
             let sh_b = b.pool.get(v).map(|x| x.0).unwrap_or(0);
-            let m = (*sh_a).min(sh_b) * price_a;
+            let m = (*sh_a).min(sh_b).min(b.pool_low.get(v).copied().unwrap_or(*sh_a)) * price_a;
             if m > 0 {
                 w.pool_w.insert(v.clone(), m);
             }
@@ -895,10 +924,10 @@ mod tests {
         let own = reg.validators["v"].stake;
         reg.staker_balances.entry("v".into()).or_default().insert("L".into(), 100 * ARTOSHI);
         reg.validators.get_mut("v").unwrap().stake += 100 * ARTOSHI;
-        reg.epoch_boundary(&p, 11, &BTreeMap::new()); // epoch 1 starts: L is bonded
+        reg.epoch_boundary(&p, 11, &BTreeMap::new(), BTreeMap::new()); // epoch 1 starts: L is bonded
         reg.staker_balances.get_mut("v").unwrap().insert("W".into(), 10_000 * ARTOSHI);
         reg.validators.get_mut("v").unwrap().stake += 10_000 * ARTOSHI;
-        reg.epoch_boundary(&p, 23, &BTreeMap::new()); // epoch 2 starts: W is in, but was not there for epoch 1
+        reg.epoch_boundary(&p, 23, &BTreeMap::new(), BTreeMap::new()); // epoch 2 starts: W is in, but was not there for epoch 1
         assert_eq!(reg.boundaries.len(), 2);
         let mut att = BTreeMap::new();
         att.insert("v".to_string(), 12i128);
@@ -922,10 +951,10 @@ mod tests {
         let own = reg.validators["v"].stake;
         let mut start = BTreeMap::new();
         start.insert("v".to_string(), (100i128, 100_000_000i128)); // epoch 1 starts with 100 shares at 1 ART
-        reg.epoch_boundary(&p, 11, &start);
+        reg.epoch_boundary(&p, 11, &start, BTreeMap::new());
         let mut end = BTreeMap::new();
         end.insert("v".to_string(), (100i128 + 10_000, 100_000_000i128)); // a whale arrived DURING epoch 1
-        reg.epoch_boundary(&p, 23, &end);
+        reg.epoch_boundary(&p, 23, &end, BTreeMap::new());
         let mut att = BTreeMap::new();
         att.insert("v".to_string(), 12i128);
         reg.epochs.insert(1, Epoch { pool: 1000 * ARTOSHI as i128, heights: 12, attested: att });

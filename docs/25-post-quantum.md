@@ -114,7 +114,7 @@ fixed by the pool state, never by the sender, so the choice cannot fingerprint a
 * Safety: no theft risk (a valid signature is still required); nobody can be trapped in a quiet pool, in particular not in a quantum emergency.
 * Privacy: the ring is the anonymity set. A ring of 1 links the withdrawal to the deposit. Therefore the **wallets refuse a ring below 16 unless
   the person asks for it**: `shield.build_withdraw(..., allow_small_ring=True)`, `shield_cli.py withdraw --exit-now`, the web wallet's
-  "Exit now (no privacy)" checkbox. The explorer reports `anonymity_set` per denomination (`min(16, deposited)`); `can_withdraw` = unspent > 0.
+  "Exit now (no privacy)" checkbox. The explorer reports `anonymity_set` per denomination (`min(16, deposited - withdrawn)`: notes still in the pool); `can_withdraw` = unspent > 0.
   Even with 16 members the set is only as good as the number of *honest* notes in it (an attacker can deposit 15 notes of his own).
 * Golden vectors: a ring too short / too long / with an unknown note in a 2-note pool is refused, the 2-note pool is emptied with a ring of both
   notes, an empty pool is refused.

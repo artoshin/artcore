@@ -53,18 +53,18 @@ def test_stake_transfer_and_unstake_through_the_cli(srv):
     # bob makes a key; alice hands her stake to it, inside the pool
     code, pk = run(url, w["bob"], "new-key", v, "100", "--notes", b_notes)
     assert code == 0
-    code, out = run(url, w["relay"], "transfer", "--notes", a_notes, "--index", "0", "--to-key", pk.strip())
+    code, out = run(url, w["relay"], "transfer", "--notes", a_notes, "--index", "0", "--to-key", pk.strip(), "--exit-now")
     assert code == 0, out
     e.step([])
     code, out = run(url, w["bob"], "notes", "--notes", b_notes)
     assert "in the pool" in out
     fresh = Wallet("fresh")
-    code, out = run(url, w["relay"], "withdraw", "--notes", b_notes, "--index", "0", "--to", fresh.address, "--rfee", "0.5")
+    code, out = run(url, w["relay"], "withdraw", "--notes", b_notes, "--index", "0", "--to", fresh.address, "--rfee", "0.5", "--exit-now")
     assert code == 0, out
     e.step([])
     assert e.bc.get_balance(fresh.address) == 100 * 10 ** 8 - 5 * 10 ** 7
     # alice's old note is spent
-    code, out = run(url, w["relay"], "withdraw", "--notes", a_notes, "--index", "0", "--to", fresh.address)
+    code, out = run(url, w["relay"], "withdraw", "--notes", a_notes, "--index", "0", "--to", fresh.address, "--exit-now")
     assert code == 1 and ("already spent" in out or "Pool is empty" in out)     # (the only stake was unstaked: the pool is empty)
 
 
@@ -79,3 +79,13 @@ def test_the_rest_routes_describe_the_pool(srv):
     assert pool["shares"] == 10 and pool["price"] == C.SPOOL_INITIAL_PRICE and pool["accepting"]
     assert pool["notes"]["10"] == {"total": 1, "live": 1}
     assert get(f"/spool/notes/{e.val.address}/10")["total"] == 1
+
+
+def test_a_small_pool_is_refused_without_exit_now_and_deposit_warns(srv, capsys):
+    """16 notes ever deposited are not 16 notes to hide among: only the notes still in the pool count."""
+    e, url, w, a_notes, _ = srv
+    code, out = run(url, w["alice"], "deposit", e.val.address, "10", "--notes", a_notes)
+    assert code == 0 and "QUANTUM-COMPUTER WARNING" in capsys.readouterr().err
+    e.step([])
+    with pytest.raises(SystemExit, match="anonymity set is 1 of 16"):
+        run(url, w["relay"], "withdraw", "--notes", a_notes, "--index", "0", "--to", Wallet("f").address)

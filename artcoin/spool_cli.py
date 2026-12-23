@@ -25,6 +25,7 @@ import sys
 from .assets_cli import Client, fmt_art, parse_art
 from .core import constants as C
 from .core import shield, spool
+from .shield_cli import _quantum_gate
 
 ART = 100_000_000
 
@@ -75,6 +76,7 @@ def run(a) -> int:
         return 0
     if a.cmd == "deposit":
         denom = _shares(a.shares)
+        _quantum_gate(a.yes)
         pool = [p for p in c.get("/spool/pools")["pools"] if p["validator"] == a.validator]
         price = pool[0]["price"] if pool else c.get("/spool/params")["initial_price"]
         note = dict(shield.new_note(denom), validator=a.validator)
@@ -102,7 +104,13 @@ def run(a) -> int:
         note = notes[a.index]
         info = c.get(f"/address/{c.w['address']}")
         pks = _pks(c, note["validator"], note["denom"])
+        try:
+            shield.check_live(c.get(f"/spool/notes/{note['validator']}/{note['denom']}?limit=1").get("live", 0), a.exit_now)
+        except shield.SmallRingError as e:
+            raise SystemExit(f"refused: {e}\nTo go on anyway, without privacy: add --exit-now")
         if a.cmd == "withdraw":
+            if a.to == c.w["address"]:
+                print("WARNING: the destination is the wallet that sends this withdrawal. If it also made the deposit, everybody can link the two.", file=sys.stderr)
             payload = spool.build_withdraw(note, note["validator"], pks, info["chain_id"], a.to, parse_art(a.rfee), c.w["address"])
             return c.tx("spool_withdraw", payload, amount=0)
         payload = spool.build_transfer(note, note["validator"], pks, info["chain_id"], a.to_key, c.w["address"])
@@ -117,11 +125,14 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("pools")
     d = sub.add_parser("deposit"); d.add_argument("validator"); d.add_argument("shares"); d.add_argument("--notes", default="spool_notes.json")
+    d.add_argument("--yes", action="store_true", help="skip the quantum-risk confirmation prompt")
     d = sub.add_parser("new-key"); d.add_argument("validator"); d.add_argument("shares"); d.add_argument("--notes", default="spool_notes.json")
     d = sub.add_parser("notes"); d.add_argument("--notes", default="spool_notes.json")
     d = sub.add_parser("withdraw"); d.add_argument("--notes", default="spool_notes.json")
+    d.add_argument("--exit-now", action="store_true", help="go on even if fewer than 16 notes of this kind are in the pool (no privacy)")
     d.add_argument("--index", type=int, required=True); d.add_argument("--to", required=True); d.add_argument("--rfee", default="0")
     d = sub.add_parser("transfer"); d.add_argument("--notes", default="spool_notes.json")
+    d.add_argument("--exit-now", action="store_true", help="go on even if fewer than 16 notes of this kind are in the pool (no privacy)")
     d.add_argument("--index", type=int, required=True); d.add_argument("--to-key", dest="to_key", required=True)
     return p
 

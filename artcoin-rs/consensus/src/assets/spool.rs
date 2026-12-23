@@ -94,6 +94,20 @@ pub fn pool_snapshot(st: &AssetState) -> BTreeMap<String, (i128, i128)> {
         .collect()
 }
 
+/// Rules v15 (`spool.take_low`): fewest shares every pool somebody left held since the epoch began, forgotten at the epoch's last block.
+pub fn take_low(st: &mut AssetState, block_index: i128, epoch_blocks: i128) -> BTreeMap<String, i128> {
+    let mut out = BTreeMap::new();
+    if (block_index + 1) % epoch_blocks != 0 {
+        return out;
+    }
+    for v in names(st, "pools") {
+        if let Some(Val::Int(n)) = st.spool.remove(&format!("w:{v}")) {
+            out.insert(v, n);
+        }
+    }
+    out
+}
+
 /// The 32 bytes a withdrawal / transfer signature commits to (Python `message`).
 pub fn message(chain_id: &str, kind: &str, validator: &str, denom: i128, target: &str, rfee: i128, relayer: &str) -> [u8; 32] {
     let payload = format!(
@@ -271,6 +285,10 @@ pub fn spool_withdraw(st: &mut AssetState, tx: &Tx, d: &M, out: &mut Out) -> R {
     put(st, format!("k:{image}"), tx.block_index);
     put(st, format!("m:{v}:{denom}"), gi(st, &format!("m:{v}:{denom}")) - 1);
     put(st, format!("s:{v}"), shares - denom);
+    if tx.block_index >= tx.low_height {
+        let low = if st.spool.contains_key(&format!("w:{v}")) { gi(st, &format!("w:{v}")).min(shares - denom) } else { shares - denom };
+        put(st, format!("w:{v}"), low);
+    }
     put(st, format!("a:{v}"), a - principal);
     put(st, format!("r:{v}"), r - reward);
     st.add_custody_art(-principal);

@@ -1387,7 +1387,7 @@ class Blockchain:
             self.registry.yuma_check(
                 block.hash, block.art_score["total"], self.height)
         from . import spool as _spool
-        self.registry.epoch_boundary(block.index, _spool.pool_snapshot(self.assets))   # epoch-start balances (before the epoch is settled)
+        self.registry.epoch_boundary(block.index, _spool.pool_snapshot(self.assets), _spool.take_low(self.assets, block.index))   # epoch-start balances (before the epoch is settled)
         due_epoch = self.registry.epoch_due(block.index)
         if due_epoch is not None:
             self.registry.settle_epoch(due_epoch)

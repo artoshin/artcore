@@ -150,7 +150,10 @@ def run(a) -> int:
         note = notes[a.index]
         info = c.get(f"/address/{c.w['address']}")
         rfee = parse_art(a.rfee)
+        if a.to == c.w["address"]:
+            print("WARNING: the destination is the wallet that sends this withdrawal. If it also made the deposit, everybody can link the two.", file=sys.stderr)
         try:
+            shield.check_live(c.get(f"/shield/notes/{note['denom']}?limit=1").get("live", 0), a.exit_now)
             payload = shield.build_withdraw(note, _pk_index(c, note["denom"]), info["chain_id"], a.to, rfee, c.w["address"],
                                             allow_small_ring=a.exit_now)
         except shield.SmallRingError as e:

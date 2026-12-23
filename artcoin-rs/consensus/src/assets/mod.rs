@@ -778,6 +778,8 @@ pub struct Out {
 
 /// The transaction fields the asset rules need.
 pub struct Tx<'a> {
+    /// `Params.epoch_low_height` (rules v15): from this block a pool withdrawal records the pool's lowest share count
+    pub low_height: i128,
     pub sender: &'a str,
     pub amount: i128,
     pub hash: &'a str,

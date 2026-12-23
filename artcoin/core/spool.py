@@ -17,16 +17,19 @@ action (no VM, no user code):
     spool_transfer  {"validator", "denom", "ring", "image", "new_pk", "c0", "s"}
         Spends a note and creates an active note for `new_pk` in the SAME pool: shares and the pool's money do not change, nothing is paid out.
 
-Rewards. At the settlement of an epoch the registry gives the pool its part of the validator's staker pool (weight = min(shares at the start,
-shares at the end of the epoch) x the price at the start: late money cannot earn the epoch). That amount is not credited at once: it STREAMS
+Rewards. At the settlement of an epoch the registry gives the pool its part of the validator's staker pool (weight = the fewest shares the
+pool held at any moment of the epoch, at most those at its start, x the price at the start: late money cannot earn the epoch; rules v15). That amount is not credited at once: it STREAMS
 into the pool's reserve, 1/N of what is left each block for EPOCH_BLOCKS blocks, shared by the shares present in that block. So a deposit made
 one block before the settlement earns one block's worth, and a withdrawal forfeits only the part not yet streamed: nobody needs a waiting
-period and nobody can capture rewards earned by others.
+period. What this does NOT do: the stream goes to whoever holds shares while it runs, not to those who held them while it was earned.
+A large deposit right after a settlement takes most of the previous epoch's reward (at the price of being locked in for the stream), and
+whoever deposits first into a pool that was emptied with a stream left takes the rest of it.
 
 State (table `spool`, flat, JSON primitives; left out of the state view while empty):
     pools                      "V1,V2,..." (sorted) every validator that has a pool
     streaming                  "V1,..." pools with a stream in progress
     s:V shares   a:V principal in custody   r:V reserve already streamed in   t:V reward still to stream   l:V blocks left of the stream
+    w:V fewest shares held in the epoch in progress (only after a withdrawal; rules v15)
     c:V:D notes ever created   m:V:D live notes   n:V:D:i pk of note i   p:pk 1   k:image block index of the spend
 price(V) = (a + r) // shares  (SPOOL_INITIAL_PRICE while the pool is empty).
 Safety net (turnstile): custody includes every unspent note's principal, a withdrawal needs m >= 1, shares always equal the sum of the live notes.
@@ -71,6 +74,20 @@ def pool_value(st, v: str) -> int:
 def pool_snapshot(st) -> Dict[str, Tuple[int, int]]:
     """{validator: (shares, price)} of the pools that hold shares (taken at every epoch boundary)."""
     return {v: (_i(st, f"s:{v}"), price(st, v)) for v in pool_list(st) if _i(st, f"s:{v}") > 0}
+
+
+def take_low(st, block_index: int) -> Dict[str, int]:
+    """Rules v15: {validator: fewest shares its pool held since the epoch began} for pools somebody left, forgotten at the epoch's last
+    block. (Shares that left during the epoch and came back, bought again at another price, used to count for all of it at the
+    price of its start.)"""
+    if (block_index + 1) % C.EPOCH_BLOCKS:
+        return {}
+    out = {}
+    for v in pool_list(st):
+        if st.get(TABLE, f"w:{v}") is not None:
+            out[v] = st.get(TABLE, f"w:{v}")
+            st.drop(TABLE, f"w:{v}", {})
+    return out
 
 
 def message(chain_id: str, kind: str, validator: str, denom: int, target: str, rfee: int, relayer: str) -> bytes:
@@ -208,6 +225,8 @@ def spool_withdraw(bc, tx, d, ctx) -> Optional[str]:
     st.put(TABLE, f"k:{image}", bc.height + 1, u)
     st.put(TABLE, f"m:{v}:{denom}", _i(st, f"m:{v}:{denom}") - 1, u)
     st.put(TABLE, f"s:{v}", shares - denom, u)
+    if bc.height + 1 >= C.EPOCH_LOW_HEIGHT:
+        st.put(TABLE, f"w:{v}", min(_i(st, f"w:{v}", shares - denom), shares - denom), u)
     st.put(TABLE, f"a:{v}", a - principal, u)
     st.put(TABLE, f"r:{v}", r - reward, u)
     st.add_meta("custody_art", -principal, u)

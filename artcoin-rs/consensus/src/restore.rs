@@ -142,8 +142,19 @@ impl Registry {
                         }
                     }
                 }
+                if let Some(lv) = b.get("low") {
+                    bd.low = low_from_view(lv)?;
+                }
+                if let Some(lv) = b.get("pool_low") {
+                    for (v, x) in lv.as_obj().ok_or("snapshot: pool_low is not an object")? {
+                        bd.pool_low.insert(v.clone(), x.as_int().ok_or("snapshot: pool_low value")?);
+                    }
+                }
                 r.boundaries.insert(n.parse::<i128>().map_err(|_| "snapshot: boundary number")?, bd);
             }
+        }
+        if let Some(lv) = m.get("low") {
+            r.low = low_from_view(lv)?;
         }
         if let Some(sv) = m.get("slashed") {
             // stake locked for ever by slashing (absent while nobody was slashed)
@@ -153,6 +164,19 @@ impl Registry {
         }
         Ok(r)
     }
+}
+
+/// {validator: {staker: artoshi}} (rules v15)
+fn low_from_view(v: &PyJson) -> Result<BTreeMap<String, BTreeMap<String, u64>>, String> {
+    let mut out = BTreeMap::new();
+    for (v, row) in v.as_obj().ok_or("snapshot: low is not an object")? {
+        let mut inner = BTreeMap::new();
+        for (st, x) in row.as_obj().ok_or("snapshot: low row is not an object")? {
+            inner.insert(st.clone(), u64::try_from(x.as_int().ok_or("snapshot: low stake")?).map_err(|_| "snapshot: low stake range")?);
+        }
+        out.insert(v.clone(), inner);
+    }
+    Ok(out)
 }
 
 impl Governance {

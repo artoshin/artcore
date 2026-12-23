@@ -130,7 +130,7 @@ def test_deposit_state_becomes_ready_by_itself_and_unshield_by_amount_works(live
     """)
     assert out["afterDeposit"][0].endswith("waiting for the deposit to be mined")
     assert out["afterRefresh"][0] == f"{ART}:in pool, exit only: anonymity set 15/16"
-    assert "15 / 16 deposits" in out["poolTable"] and "needs 1 more" in out["poolTable"]
+    assert "15 in the pool" in out["poolTable"] and "needs 1 more" in out["poolTable"]
     assert "cannot make exactly 1 ART" in out["earlyMsg"] and "ready" in out["earlyMsg"].lower()
     assert env.bc.utxo.get_spendable(payee.address, env.bc.height + 50) == 0          # nothing was sent
 

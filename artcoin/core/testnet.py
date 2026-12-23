@@ -65,6 +65,8 @@ class TestnetConfig:
         _c.ARTNAMES_ACTIVATION_HEIGHT = 330      # (mainnet 3,282)
         _c.ARTNFT_TRANSFER_HEIGHT = 660          # (mainnet 6,562)
         # InstantLock, its slashing proof and the art seed: from the genesis, like mainnet (testnet 3 switched them on later)
+        # rules v15 on the running testnet 4: every node must run this release BEFORE this block (mainnet: from the genesis)
+        _c.EPOCH_LOW_HEIGHT = 5_000
         _c.FAIR_MINT_ACTIVATION_HEIGHT = 1_100   # fair mint + app_fee, with the assets (mainnet 52,500)
         # testnet Community Grants address (the testnet operator's third wallet)
         _c.GRANTS_ADDRESS = "ART121fe1a36241f6308331ac8d621c924adad74343e503b3842411871d2f5a3b8fb300245c2"

@@ -214,6 +214,14 @@ class SmallRingError(ValueError):
     """The pool is too small for a private withdrawal: the ring (= the anonymity set) has fewer than SHIELD_RING_SIZE notes."""
 
 
+def check_live(live: int, allow_small_ring: bool) -> None:
+    """Refuse a withdrawal from a pool with fewer than SHIELD_RING_SIZE notes still IN it (`live` = deposited - withdrawn). The
+    ring may be full all the same, but its other members are then (mostly) notes that everybody knows to be spent."""
+    if live < C.SHIELD_RING_SIZE and not allow_small_ring:
+        raise SmallRingError(f"anonymity set is {live} of {C.SHIELD_RING_SIZE} (notes of this kind still in the pool): the "
+                             f"withdrawal could be linked to your deposit. Wait for more deposits, or exit now without privacy.")
+
+
 def pick_ring(notes_pks: Dict[int, str], my_index: int, size: int = None, rng=None) -> List[int]:
     """The ring consensus requires: every note of the denomination while the pool holds at most SHIELD_RING_SIZE of them, else
     SHIELD_RING_SIZE random notes including my_index. notes_pks: index -> pk hex for ALL known notes of the denomination."""

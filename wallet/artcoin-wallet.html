@@ -490,7 +490,7 @@ crypto-js/ripemd160.js:
         <input id="pvUnAmount" type="number" min="1" step="1" placeholder="e.g. 37">
         <label>Or one note</label><select id="pvUnshieldNote"></select>
         <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px"><input id="pvExitNow" type="checkbox" style="width:auto;margin-top:3px"> <span><b>Exit now (no privacy)</b>: also withdraw notes from a pool that holds fewer than 16 deposits. The withdrawal will be linked to the deposits in that pool, <b>and it weakens the privacy of everyone else in that pool</b>: once your note is known to be spent it no longer hides anyone else's withdrawal.</span></label>
-        <label>Send to address (this wallet or another)</label>
+        <label>Send to address (a fresh one is best; your own address links the withdrawal to you)</label>
         <input id="pvTo" placeholder="ART1...">
         <label>Relayer fee per withdrawal, ART (paid to the wallet that submits; 0 is fine when it is yours)</label>
         <input id="pvRfee" value="0" type="number" step="any" min="0">
@@ -507,6 +507,7 @@ crypto-js/ripemd160.js:
         <label>Staked note</label><select id="pvUnstakeNote"></select>
         <label>Send to address</label><input id="pvToS" placeholder="ART1...">
         <label>Relayer fee, ART</label><input id="pvRfeeS" value="0" type="number" step="any" min="0">
+        <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px"><input id="pvExitNowS" type="checkbox" style="width:auto;margin-top:3px"> <span><b>Exit now (no privacy)</b>: withdraw although fewer than 16 notes of this size are in the pool. The withdrawal can then be linked to your deposit.</span></label>
         <button onclick="pvSpoolWithdraw()">Unstake privately</button>
       </div>
     </div>
@@ -1327,9 +1328,11 @@ const RING = (function(){
     const byIndex = {}; notes.forEach(q => { byIndex[q.index] = q.pk; });
     const ring = opts.ring || pickRing(notes, mine.index, opts.size || 16, kind === 'spool');
     if (ring.indexOf(mine.index) < 0) throw new Error('ring must contain the note');
-    if (kind === 'shield' && ring.length < (opts.size || 16) && !opts.allowSmallRing) {
-      const e = new Error('The pool holds only ' + ring.length + ' of ' + (opts.size || 16) + ' deposits of this amount: this withdrawal would be linked to your deposit with probability 1/' + ring.length + '. Wait for more deposits, or tick “Exit now (no privacy)”.');
-      e.smallRing = ring.length; throw e;
+    // opts.live = notes still IN the pool. A ring full of notes that are known to be spent hides nothing.
+    const hide = opts.live == null ? ring.length : Math.min(ring.length, opts.live);
+    if ((kind === 'shield' || opts.live != null) && hide < (opts.size || 16) && !opts.allowSmallRing) {
+      const e = new Error('The pool holds only ' + hide + ' of ' + (opts.size || 16) + ' deposits of this amount: this withdrawal would be linked to your deposit with probability 1/' + hide + '. Wait for more deposits, or tick “Exit now (no privacy)”.');
+      e.smallRing = hide; throw e;
     }
     const pks = ring.map(i => byIndex[i]);
     const msg = kind === 'shield' ? shieldMessage(chainId, note.denom, to, rfee, relayer)
@@ -1994,14 +1997,14 @@ function pvRenderNotes(){
   if (!PV.notes.length) box.textContent = 'No notes loaded. Create one below or import a backup file.';
   else box.innerHTML = PV.notes.map(q => '<div class="stakeRow"><span>' + (q.kind === 'shield' ? 'Shield ' : 'Staked ') + pvLabel(q) +
     '</span><span class="sub">' + esc(q.state || 'unknown') + '</span></div>').join('');
-  const opts = kind => '<option value="">Select a note…</option>' + PV.notes.map((q, i) => q.kind === kind && (q.state === 'ready' || (kind === 'shield' && String(q.state).startsWith('in pool, exit only'))) ?
+  const opts = kind => '<option value="">Select a note…</option>' + PV.notes.map((q, i) => q.kind === kind && (q.state === 'ready' || String(q.state).startsWith('in pool, exit only')) ?
     '<option value="' + i + '">' + pvLabel(q) + (q.state === 'ready' ? '' : ' · exit only, no privacy') + '</option>' : '').join('');
   $('pvUnshieldNote').innerHTML = opts('shield'); $('pvUnstakeNote').innerHTML = opts('spool');
 }
 function pvRenderPools(){
   const rows = Object.keys(PV.shield).map(Number).sort((a, b) => b - a).map(d => {
-    const p = PV.shield[d], need = PV.ring || 16, aset = p.anonymity_set != null ? p.anonymity_set : Math.min(need, p.deposited);
-    const cnt = p.deposited >= need ? p.deposited + ' deposits · ' : p.deposited + ' / ' + need + ' deposits · ';
+    const p = PV.shield[d], need = PV.ring || 16, aset = p.anonymity_set != null ? p.anonymity_set : Math.min(need, p.unspent);
+    const cnt = p.unspent + ' in the pool (' + p.deposited + ' deposited in total) · ';
     return '<div class="stakeRow"><span>' + pvArt(d) + ' ART</span><span class="sub">' + cnt +
       (aset >= need ? '✅ private (ring of ' + need + ')'
         : p.can_withdraw ? '⚠️ exit only · anonymity set ' + aset + ' · needs ' + (need - aset) + ' more for a private withdrawal' : 'empty') + '</span></div>';
@@ -2013,23 +2016,34 @@ async function pvFetchNotes(base){           // every note of one pool + denomin
   for (;;) {
     const d = await nodeGet(base + (base.includes('?') ? '&' : '?') + 'offset=' + off + '&limit=2000');
     all = all.concat(d.notes); off += d.notes.length;
-    if (!d.notes.length || off >= d.total) return all;
+    if (!d.notes.length || off >= d.total) { all.live = d.live; return all; }
   }
 }
 // spent | waiting for block | not on chain | in pool, exit only: anonymity set x/16 | ready
-async function pvNoteState(q){
-  const image = RING.keyImage(q.secret, q.pk);
-  const sp = await nodeGet((q.kind === 'shield' ? '/shield/spent/' : '/spool/spent/') + image);
-  if (sp.spent) return 'spent (withdrawn)';
+// The list of ALL spent key images is compared here. Asking the node about our own image would tell its operator which
+// future withdrawal is ours, together with the address and IP this wallet uses.
+async function pvSpentImages(kind){
+  const old = (PV.spent = PV.spent || {})[kind] || [];
+  let all = old.slice(0, Math.max(0, old.length - 200));           // the last ones again: a reorganisation may have changed them
+  for (;;) {
+    const d = await nodeGet('/' + kind + '/spent?offset=' + all.length + '&limit=5000');
+    if (all.length > d.total) { all = []; continue; }
+    all = all.concat(d.images);
+    if (!d.images.length || all.length >= d.total) { PV.spent[kind] = all; return new Set(all); }
+  }
+}
+async function pvNoteState(q, spent){
+  if (spent.has(RING.keyImage(q.secret, q.pk))) return 'spent (withdrawn)';
   const notes = await pvFetchNotes(q.kind === 'shield' ? '/shield/notes/' + q.denom : '/spool/notes/' + encodeURIComponent(q.validator) + '/' + q.denom);
   if (!notes.some(n => n.pk === q.pk)) return (q.sentAt && Date.now() - q.sentAt < 15 * 60 * 1000) ? 'waiting for the deposit to be mined' : 'not on this chain';
-  if (q.kind === 'shield' && notes.length < (PV.ring || 16))      // counted from the same snapshot that proved the note is in the pool
-    return 'in pool, exit only: anonymity set ' + notes.length + '/' + (PV.ring || 16);
+  const live = notes.live == null ? notes.length : Math.min(notes.live, notes.length);      // notes still in the pool, not ever deposited
+  if (live < (PV.ring || 16)) return 'in pool, exit only: anonymity set ' + live + '/' + (PV.ring || 16);
   return 'ready';
 }
 async function pvRefreshNotes(){
   try { PV.ring = (await nodeGet('/shield/params')).ring_size; } catch (e) { /* keeps the last value */ }
-  for (const q of PV.notes) { try { q.state = await pvNoteState(q); } catch (e) { q.state = 'unknown (node unreachable?)'; } }
+  const spent = {};
+  for (const q of PV.notes) { try { q.state = await pvNoteState(q, spent[q.kind] = spent[q.kind] || await pvSpentImages(q.kind)); } catch (e) { q.state = 'unknown (node unreachable?)'; } }
   pvRenderNotes();
   try {                                        // the pool table last: it is the freshest view of the chain
     const pool = await nodeGet('/shield/pool'); PV.shield = {}; pool.denominations.forEach(r => { PV.shield[r.denom] = r; });
@@ -2072,7 +2086,7 @@ async function pvShieldDeposit(){
     for (const n of fresh) {
       showMsg('privMsg', 'Depositing ' + (done + 1) + ' / ' + fresh.length + ' (' + pvArt(n.denom) + ' ART)…', true);
       await submitAction('shield_deposit', null, String(n.denom), memoJson({ denom: n.denom, pk: n.pk }));
-      n.sentAt = Date.now(); n.state = 'waiting for the deposit to be mined'; done++; pvRenderNotes();
+      n.sentAt = Date.now(); n.from = session.address; n.state = 'waiting for the deposit to be mined'; done++; pvRenderNotes();
       if (done < fresh.length) await pvWaitBlock();
     }
     showMsg('privMsg', '✅ ' + done + ' deposit(s) sent. Each note is “ready” once it is mined AND its pool holds 16 deposits.', true);
@@ -2082,7 +2096,16 @@ async function pvShieldDeposit(){
     showMsg('privMsg', '❌ ' + e.message + (fresh.some(n => n.sentAt) ? ' (notes already deposited stay in the list and in your backup file)' : ''), false);
   } finally { PV.busy = false; pvRefreshNotes(); }
 }
-function pvTarget(id){ const a = pastedAddress($(id).value) || (session && session.address); if (!validAddress(a)) throw new Error('Invalid address (checksum).'); return a; }
+// What a withdrawal gives away in spite of the ring signature ('' = nothing this wallet knows of).
+function pvLinks(to, picks){
+  const w = [];
+  if (picks.some(q => q.from === session.address)) w.push('• THIS wallet made the deposit and now submits the withdrawal: anyone can link the two. Submit it from another funded wallet.');
+  else w.push('• The address of this wallet is public in the withdrawal. If it made the deposit, the two are linked.');
+  if (to === session.address) w.push('• The money goes to the wallet that submits. Use a fresh address if you want privacy.');
+  if (picks.length > 1) w.push('• ' + picks.length + ' withdrawals to one address in a row are visibly one owner. Spread them over time and addresses.');
+  return '\n\nPRIVACY CHECK\n' + w.join('\n');
+}
+function pvTarget(id){ const a = pastedAddress($(id).value); if (!a) throw new Error('Enter the address to pay. Your own address links the withdrawal to this wallet; a fresh one is better.'); if (!validAddress(a)) throw new Error('Invalid address (checksum).'); return a; }
 async function pvUnshield(){
   if (PV.busy) return;
   try {
@@ -2107,13 +2130,13 @@ async function pvUnshield(){
       picks = [q];
     }
     const cid = await pvChainId(), total = picks.reduce((a, q) => a + q.denom, 0) - rfee * picks.length;
-    if (!confirm('Unshield ' + pvArt(total) + ' ART in ' + picks.length + ' withdrawal(s) to\n' + to + '\n\nOne withdrawal per block; each payout arrives 10 blocks after its block. Continue?')) return;
+    if (!confirm('Unshield ' + pvArt(total) + ' ART in ' + picks.length + ' withdrawal(s) to\n' + to + '\n\nOne withdrawal per block; each payout arrives 10 blocks after its block.' + pvLinks(to, picks) + '\n\nContinue?')) return;
     const params = await nodeGet('/shield/params');
     let k = 0;
     for (const q of picks) {
       showMsg('privMsg', 'Withdrawing ' + (k + 1) + ' / ' + picks.length + ' (' + pvArt(q.denom) + ' ART)…', true);
       const notes = await pvFetchNotes('/shield/notes/' + q.denom);
-      const payload = RING.buildWithdraw('shield', q, notes, cid, to, rfee, session.address, { size: params.ring_size, allowSmallRing: exitNow });
+      const payload = RING.buildWithdraw('shield', q, notes, cid, to, rfee, session.address, { size: params.ring_size, allowSmallRing: exitNow, live: notes.live });
       await submitAction('shield_withdraw', null, 0, memoJson(payload));
       q.state = 'withdrawing…'; pvRenderNotes(); k++;
       if (k < picks.length) await pvWaitBlock();
@@ -2148,7 +2171,7 @@ async function pvSpoolDeposit(){
     try { await pvBackup(); if (!confirm('A backup file with the new note was just created.\nHave you saved it? Without it the money cannot be taken out.\n\nOK = deposit now, Cancel = do not deposit.')) throw new Error('Cancelled: nothing was deposited.'); }
     catch (e) { PV.notes.pop(); pvRenderNotes(); throw e; }
     await submitAction('spool_deposit', null, amount.toString(), memoJson({ validator: pool.validator, denom: Number(shares), pk: note.pk }));
-    note.sentAt = Date.now(); note.state = 'waiting for the deposit to be mined'; pvRenderNotes();
+    note.sentAt = Date.now(); note.from = session.address; note.state = 'waiting for the deposit to be mined'; pvRenderNotes();
     showMsg('privMsg', '✅ Staking deposit sent (' + pvArt(amount) + ' ART). If the share price moves before the block, the node rejects it: just repeat.', true);
   } catch (e) { showMsg('privMsg', '❌ ' + e.message, false); }
   finally { PV.busy = false; pvRefreshNotes(); }
@@ -2164,8 +2187,8 @@ async function pvSpoolWithdraw(){
     const cid = await pvChainId();
     const params = await nodeGet('/shield/params');
     const notes = await pvFetchNotes('/spool/notes/' + encodeURIComponent(q.validator) + '/' + q.denom);
-    const payload = RING.buildWithdraw('spool', q, notes, cid, to, rfee, session.address, { validator: q.validator, size: params.ring_size });
-    if (!confirm('Withdraw ' + q.denom + ' staked share(s) to\n' + to + '\n\nThe principal arrives 10 blocks after the block with this transaction. Continue?')) return;
+    const payload = RING.buildWithdraw('spool', q, notes, cid, to, rfee, session.address, { validator: q.validator, size: params.ring_size, live: notes.live, allowSmallRing: $('pvExitNowS').checked });
+    if (!confirm('Withdraw ' + q.denom + ' staked share(s) to\n' + to + '\n\nThe principal arrives 10 blocks after the block with this transaction.' + pvLinks(to, [q]) + '\n\nContinue?')) return;
     await submitAction('spool_withdraw', null, 0, memoJson(payload));
     q.state = 'withdrawing…'; pvRenderNotes();
     showMsg('privMsg', '✅ Withdrawal sent.', true);

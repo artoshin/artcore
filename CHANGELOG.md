@@ -4,6 +4,21 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+Review of release78, staking and the private pools:
+
+- **Consensus, rules v15 (`EPOCH_LOW_HEIGHT`: mainnet from the genesis, testnet 4 from block 5,000).** An epoch pays a delegation,
+  and a staking pool's shares, for the least that was bonded at ANY moment of the epoch. It was the smaller of the two ends: a
+  delegator who unstaked right after an epoch began and staked again just before it ended was paid the whole epoch for 6 of 148
+  blocks, at the cost of the others; a pool emptied and refilled at a reset price was still weighed at its old price. Python and
+  Rust; golden vectors regenerated. **Every testnet node must be updated before block 5,000.** `test_epoch_low.py`.
+- **The anonymity set shown and enforced by wallets counts notes still IN the pool**, not every note ever deposited (20 in, 20 out,
+  1 in was reported as "private, ring of 16" while 15 of the 16 were provably spent). API, web wallet, both CLIs.
+- **The web wallet no longer asks the node about its own key images** (that told the node operator which future withdrawal is
+  whose). It reads the list of all spent images (new: `GET /shield/spent`, `GET /spool/spent`) and compares at home.
+- The web wallet asks for the address of a withdrawal (an empty field silently meant the user's own address) and says before every
+  withdrawal what links it to its owner. Private staking: withdrawals and transfers from a pool of fewer than 16 notes need
+  "Exit now" / `--exit-now` like the shield pool, and `spool_cli deposit` shows the quantum warning. `test_pool_privacy.py`.
+
 Review of release77 (consensus: block validity is unchanged for every honest block; Python and Rust change together):
 
 - **A copy of a block with another body no longer blacklists the real block.** The block hash covers the transactions only
