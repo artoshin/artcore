@@ -23,6 +23,16 @@ restarted together, the payment was gone although it had an InstantLock, and its
 Waiting payments that hold a lock are now kept in `locked_txs.json` next to the chain and wait again after the start; a node that knows a
 lock but not its payment asks the peers for it; and a locked payment gets into a busy or full mempool.
 
+**A full mempool no longer gives up payments that validators are locking** (node policy, no consensus change). Under spam the mempool dropped
+a payment for a better-paying one while the validators were signing it. The lock formed on a payment no node had any more: its sender
+could not use the nonce for 144 blocks, and when the nonce was used again the validators stayed out of ChainLock (testnet 4: 23 blocks).
+
+- A payment that a validator has signed, or was shown in the last 10 seconds, is not evicted. Validators get nothing new to lock while
+  90 % of the mempool is held this way, so that the last tenth stays open to whoever pays more.
+- A node that learns of a lock on a payment it gave up takes it back; if it never had it, it asks its peers.
+
+`test_race_two_nodes.py` runs `stress_spam.py` on two nodes with a small mempool: every locked payment is mined and ChainLock keeps up.
+
 **Load tests**: `stress_assets.py` keeps to half of the node's mempool and waits while the node is busy; `stress_fair.py` sends again what
 was turned away with `Network busy`, and its report has one line per kind of answer.
 

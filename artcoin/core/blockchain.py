@@ -733,7 +733,7 @@ class Blockchain:
     def _mempool_victim(self, newcomer: str):
         """Index of the transaction a full mempool gives up for a better-paying one: the lowest fee rate among user
         transactions that are the LAST queued one of their sender (dropping an earlier nonce would strand the rest of
-        that queue), that hold no InstantLock, and whose sender is not the newcomer's. Equal rates: the most recent
+        that queue), that validators have not begun to lock (_ilock_held), and whose sender is not the newcomer's. Equal rates: the most recent
         arrival goes first. None if there is no such transaction."""
         last = {}
         for i, t in enumerate(self.pending_tx):
@@ -742,7 +742,7 @@ class Blockchain:
         best = None
         for sender, i in last.items():
             t = self.pending_tx[i]
-            if sender == newcomer or self.is_ilocked(t):
+            if sender == newcomer or self._ilock_held(t):
                 continue
             if best is None:
                 best = i
@@ -1728,6 +1728,10 @@ class Blockchain:
         transaction and the chain stood still."""
         h = self.ilocks.locked.get((sender, nonce))
         queue = self.pending_tx.of_sender(sender)
+        if h is not None and nonce > self.account_nonces.get(sender, 0) and not self.pending_tx.has_hash(h):
+            want = self.__dict__.setdefault("_locked_wanted", {})     # the P2P layer asks the peers for it
+            if len(want) < 1_000:
+                want.setdefault(h, 0)
         if h is None or not any(t.nonce == nonce and t.tx_type in USER_TYPES and t.tx_hash() != h for t in queue):
             return
         gone = {id(t) for t in queue if t.tx_type in USER_TYPES and t.nonce >= nonce}
@@ -1736,13 +1740,11 @@ class Blockchain:
             if id(t) in gone:
                 self._note_dropped(t, "another transaction of this sender with the same nonce holds an InstantLock"
                                    if t.nonce == nonce else "it was queued behind a transaction that lost to an InstantLock")
-        want = self.__dict__.setdefault("_locked_wanted", {})     # the P2P layer asks the peers for the locked one
-        if len(want) < 1_000:
-            want.setdefault(h, 0)
 
-    def locked_wanted(self, tries: int = 10) -> List[str]:
-        """Hashes of locked, unmined transactions this node lacks (it had taken the losing one, or restarted); each is given out `tries`
-        times at most, and no longer once it arrived or was mined."""
+    def locked_wanted(self, tries: int = 10, limit: int = 50) -> List[str]:
+        """Hashes of locked, unmined transactions this node lacks (it had taken the losing one, or
+        its mempool was full, or it restarted): at most `limit` at a time, each `tries` times at most, and no longer once it
+        arrived or was mined. One this node had given up itself goes back into its mempool."""
         with self._lock:
             want = self.__dict__.get("_locked_wanted") or {}
             for h in list(want):
@@ -1750,14 +1752,37 @@ class Blockchain:
                 if (key is None or want[h] >= tries or self.pending_tx.has_hash(h)
                         or key[1] <= self.account_nonces.get(key[0], 0)):
                     del want[h]
-                else:
-                    want[h] += 1
-            return list(want)
+            out = []
+            for h in sorted(want, key=want.get)[:limit]:
+                old = self.dropped_txs.get(h)            # this node had it and gave it up: take it back
+                if old is not None:
+                    try:
+                        if self._add_transaction(Transaction.from_dict(old["tx"]), _readd=True)[0]:
+                            del want[h]
+                            continue
+                    except Exception:
+                        pass
+                want[h] += 1
+                out.append(h)
+            return out
 
     def ilock_conflict(self, tx: Transaction) -> Optional[str]:
         """The hash of another transaction that holds the lock on tx's (sender, nonce), else None."""
         h = self.ilocks.locked.get((tx.sender, tx.nonce))
         return h if h is not None and h != tx.tx_hash() else None
+
+    ILOCK_OFFER_KEEP = 10.0          # seconds a transaction shown to a validator counts as held, until its ilock is here
+    ILOCK_MEMPOOL_SHARE = (9, 10)    # validators get nothing new to lock while this share of the mempool is held
+
+    def _ilock_held(self, tx: Transaction) -> bool:
+        """A validator has signed an ilock for `tx`, or was shown it a moment ago. A full mempool must not give it up: the
+        lock can still form, and then nobody could mine the payment, its sender could not use the nonce, and validators
+        whose promise a later payment contradicts stay out of ChainLock (testnet 4 spam test, 25 December: 23 blocks)."""
+        h = tx.tx_hash()
+        if h in self.ilocks.key_of or self.is_ilocked(tx):
+            return True
+        at = self.__dict__.get("_ilock_offered", {}).get(h)
+        return at is not None and time.time() - at < self.ILOCK_OFFER_KEEP
 
     def is_ilocked(self, tx: Transaction) -> bool:
         h = self.ilocks.locked.get((tx.sender, tx.nonce))
@@ -1802,6 +1827,15 @@ class Blockchain:
             return []
         by_sender = self.pending_tx.senders()       # indexed (core/mempool.py): no walk of the whole mempool
         out = []
+        # A held transaction cannot be outbid (_mempool_victim). The last tenth of a full mempool stays open to whoever pays
+        # more: with every place held, an ordinary payment was refused whatever it paid.
+        num, den = self.ILOCK_MEMPOOL_SHARE
+        room = C.MAX_MEMPOOL_SIZE * num // den
+        room = room - sum(1 for t in self.pending_tx if self._ilock_held(t)) if len(self.pending_tx) >= room else len(self.pending_tx)
+        offered, now = self.__dict__.setdefault("_ilock_offered", {}), time.time()
+        if len(offered) > 2 * C.MAX_MEMPOOL_SIZE:
+            for h in [h for h, at in offered.items() if now - at >= self.ILOCK_OFFER_KEEP]:
+                del offered[h]
         for snd, txs in by_sender.items():
             txs.sort(key=lambda t: t.nonce)
             for t in txs:
@@ -1809,6 +1843,11 @@ class Blockchain:
                 mine = any(address in sigs for sigs in self.ilocks.by_key.get(key, {}).values())
                 ok_type = t.tx_type in LOCKABLE_TYPES and t.fee >= C.MIN_TX_FEE
                 if not mine and ok_type:
+                    if not self._ilock_held(t):
+                        if room <= 0:
+                            break
+                        room -= 1
+                    offered[t.tx_hash()] = now
                     out.append({"from": snd, "nonce": t.nonce, "tx": t.tx_hash()})
                 if self.ilocks.locked.get(key) != t.tx_hash():
                     break                      # later nonces wait until this one is locked

@@ -65,6 +65,7 @@ A node holds, for each `(S, N)`, the transaction and the set of validators that 
 | Layer | Rule | Kind |
 |---|---|---|
 | Mempool | a transaction of sender S with nonce N is refused when another transaction holds a lock for `(S, N)`; a locked transaction is never evicted (full mempool, dead-queue clean-up after a block); a transaction already in the mempool when another one wins the lock for `(S, N)` leaves it, with those queued behind it, and the node asks its peers for the locked one | node policy |
+| Full mempool | a payment a validator has signed, or was shown in the last 10 s, is not evicted; `/ilock/todo` offers nothing new while 90 % of the mempool is held this way, so the last tenth can always be outbid; a node takes back a payment it gave up when a lock forms on it | node policy |
 | Restart | waiting payments that hold a lock are saved (`locked_txs.json`, beside `ilocks.json`) and wait again after the start; a node that knows a lock but lacks its payment asks the peers for it; the higher fee of a busy mempool does not apply to a locked payment | node policy |
 | Block template | never contains a transaction that goes against a lock this node holds: the node would refuse its own block | node policy |
 | Block template | miners place locked transactions first | node policy |

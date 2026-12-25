@@ -9,6 +9,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
 
+import pytest
 from werkzeug.serving import make_server
 
 import ilock_check as I
@@ -28,7 +29,9 @@ def _wait(cond, secs=20):
     return cond()
 
 
-def test_races_over_two_mining_nodes(tmp_path):
+@pytest.fixture
+def two(tmp_path):
+    """(n1, n2, their URLs, the funder's wallet file): two nodes over sockets, both mining, four validators."""
     n1, n2, funder = Blockchain(testnet=True), Blockchain(testnet=True), Wallet("f")
     for _ in range(8):
         b = mine_instant(n1, funder.address)
@@ -80,17 +83,46 @@ def test_races_over_two_mining_nodes(tmp_path):
     path = str(tmp_path / "funder.json")
     funder.save(path)
     url = [f"http://127.0.0.1:{s.server_port}" for s in servers]
-    c = I.Checks(argparse.Namespace(wallet=path, node=url[0], compare=url[1], tests="race", count=30, interval=0.05,
-                                    jitter=0.05))
+    yield n1, n2, url, path
+    stop.set()
+    state["active"] = False
+    for s in servers:
+        s.shutdown()
+    for n in nets:
+        n.stop_server()
+
+
+def test_races_over_two_mining_nodes(two):
+    _, _, url, path = two
+    c = I.Checks(argparse.Namespace(wallet=path, node=url[0], compare=url[1], tests="race", count=30, interval=0.05, jitter=0.05))
     real = I.Checks.race
     c.race = lambda p: real(c, p, wallets=10, stall=25)
-    try:
-        c.run()
-    finally:
-        stop.set()
-        state["active"] = False
-        for s in servers:
-            s.shutdown()
-        for n in nets:
-            n.stop_server()
+    c.run()
     assert all(ok for _, ok, _ in c.results), c.results
+
+
+def test_spam_on_a_full_mempool_leaves_no_locked_payment_behind(two, monkeypatch, tmp_path):
+    """tools/stress_spam.py on a mempool of 60: ordinary payments get in, and every payment that got a lock is mined (on
+    testnet 4 the full mempool dropped payments while the validators were locking them)."""
+    import json
+    import stress_spam as S
+    from artcoin.core import constants as C
+    monkeypatch.setattr(C, "MAX_MEMPOOL_SIZE", 60)
+    n1, n2, url, path = two
+    out = tmp_path / "spam"
+    S.main(["--node", url[0], "--spam-nodes", ",".join(url), "--wallet", path, "--out", str(out), "--count", "60", "--amount", "0.5",
+            "--minutes", "0.7", "--drain-minutes", "1", "--settle-minutes", "0.2", "--threads", "6", "--user-every", "2", "--yes"])
+    rep = json.load(open(out / "report.json"))
+    print(rep["answers"])
+    print("REFUSED", [ln for ln in (out / "report.md").read_text().splitlines() if ln.startswith("* t=")])
+    res = {c["name"]: (c["ok"], c["detail"]) for c in rep["checks"]}
+    assert _wait(lambda: not n1.pending_tx and not n2.pending_tx, 60)
+    lost = [k for bc in (n1, n2) for k in bc.ilocks.locked if k[1] > bc.account_nonces.get(k[0], 0)]
+    print("locked, never mined:", len(lost))
+    assert not lost
+    # one of a few ordinary payments may be answered "Conflicts with an InstantLock": the wallet was told that the one before
+    # it was dropped, it sends the nonce again, and the first one got its lock after all (and is mined)
+    ok, detail = res.pop("an ordinary payment at the quoted fee got in during the spam")
+    got, sent = map(int, detail.split()[0].split("/"))
+    assert got >= 0.7 * sent, detail
+    assert all(ok for ok, _ in res.values()), res

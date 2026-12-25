@@ -575,3 +575,52 @@ def test_a_locked_payment_gets_into_a_full_mempool(monkeypatch):
     assert not ok and "busy" in msg
     _lock(bc, vs[:3], pay)
     assert bc.add_transaction(pay)[0] and len(bc.pending_tx) == 2
+
+
+def test_a_full_mempool_keeps_what_validators_are_locking_and_room_for_higher_bids(monkeypatch):
+    """Testnet 4 spam test, 25 December: a full mempool gave up payments that some validators had signed already. Their
+    senders used the nonce again, the validators ended up on both sides, and ChainLock waited 23 blocks. And with every
+    place held by a locked payment, an ordinary one was refused whatever it paid."""
+    bc, m, alice, vs = _funded()
+    payers = [Wallet(f"q{i}") for i in range(12)]
+    for n, w in enumerate(payers, 1):
+        assert bc.add_transaction(_transfer(bc, alice, w.address, n, amount=2 * ART))[0]
+    _mine(bc, m.address)
+    monkeypatch.setattr(C, "MAX_MEMPOOL_SIZE", 10)
+    monkeypatch.setattr(Blockchain, "MEMPOOL_FEE_MAX_MULT", 1)          # (only the full-mempool rule is looked at here)
+    txs = [_transfer(bc, w, m.address, 1, fee=100_000 * 40) for w in payers]
+    monkeypatch.setattr(Blockchain, "mempool_fee_multiplier", lambda self: 1)
+    for t in txs[:10]:
+        assert bc.add_transaction(t)[0]
+    todo = bc.ilock_todo(vs[0].address)
+    assert len(todo) == 9                                                # 9 of 10 places may be held, one stays open
+    assert len(bc.ilock_todo(vs[0].address)) == 9                        # the same nine again: they are not signed yet
+    held = {i["tx"] for i in todo}
+    (free,) = [t for t in txs[:10] if t.tx_hash() not in held]
+    # shown to a validator, not signed yet: a better-paying one takes the open place, never one of the nine
+    for w, fee in ((payers[10], 5_000_000), (payers[11], 6_000_000)):
+        ok, msg = bc.add_transaction(_transfer(bc, w, m.address, 1, fee=fee))
+        assert ok, msg
+        assert held <= {t.tx_hash() for t in bc.pending_tx}
+    assert free.tx_hash() not in {t.tx_hash() for t in bc.pending_tx}
+    # one signature is enough to keep it once the offer has run out; the others can be outbid again
+    one = next(t for t in txs if t.tx_hash() in held)
+    _lock(bc, vs[:1], one)
+    monkeypatch.setattr(Blockchain, "ILOCK_OFFER_KEEP", 0.0)
+    assert [t.tx_hash() for t in bc.pending_tx if bc._ilock_held(t)] == [one.tx_hash()]
+
+
+def test_a_locked_payment_this_node_gave_up_comes_back(monkeypatch):
+    bc, m, alice, vs = _funded()
+    pay = _transfer(bc, alice, Wallet("shop").address, 1)
+    assert bc.add_transaction(pay)[0]
+    bc.pending_tx = []                                                   # outbid in a full mempool ...
+    bc._note_dropped(pay, "a transaction paying a higher fee took its place in a full mempool")
+    _lock(bc, vs[:3], pay)                                               # ... while the validators were locking it
+    assert bc.locked_wanted() == [] and bc.is_ilocked(bc.pending_tx[0])  # back from what it had dropped, no peer needed
+    _mine(bc, m.address)
+    assert pay.tx_hash() in {t.tx_hash() for t in bc.chain[-1].transactions}
+    # never seen here: asked for `tries` times, then no more
+    other = _transfer(bc, alice, Wallet("shop").address, 2)
+    _lock(bc, vs[:3], other)
+    assert [bc.locked_wanted(tries=3) for _ in range(5)] == [[other.tx_hash()]] * 3 + [[], []]
