@@ -141,3 +141,35 @@ attestations matched no block there). Three changes, each enough to prevent this
 only from included attestations at `CHAINLOCK_DEPTH`, and following a locked branch. Regression tests:
 `test_chainlock.py::test_a_dominant_validator_cannot_lock_alone_so_an_ordinary_race_settles_by_work`,
 `test_a_node_follows_a_lighter_branch_that_carries_a_lock`, Rust `forks.rs::a_lighter_branch_that_carries_a_lock_is_followed`.
+
+## 10. How many validators the network carries
+
+Every active validator attests every block, and each attestation takes about 0.7 KB of a block (1 MB):
+
+| Active validators | Share of a block | Growth of the chain |
+|---|---|---|
+| 50 | 4 % | 2 GB a year |
+| 100 | 7 % | 4 GB a year |
+| 200 | 15 % | 8 GB a year |
+| 500 | 36 % | 19 GB a year |
+| 1,000 | 73 % | 38 GB a year |
+
+* A miner gives attestations at most three quarters of its block (`create_candidate`; not a consensus rule), about 1,000 of
+  them, in an order that changes with every block. Beyond that number validators miss blocks, and from about 1,250 they fall
+  under the 80 % uptime an epoch's reward needs. Blocks and payments go on.
+* `ilock_attest` evidence lists at most `ILOCK_PROOF_MAX_SIGS` = 256 other validators. With equal weights, 2/3 of the lock
+  weight can be shown that way for up to 385 validators; above that this one kind of evidence may be impossible to give. The
+  other two kinds (two attestations at one height, two ilocks for one nonce) need no list and always work.
+* The entry cost slows the growth: 20 ArtNFTs (10 burned, 10 locked) at one new ArtNFT per block leaves room for at most
+  about 2,600 validators in the first year, if nobody used an ArtNFT for anything else.
+
+**Plan.** A compact attestation: one record per block with the height and hash once, then a registry index and a signature per
+validator, about 140 bytes instead of 700 (blocks are JSON). The same format raises the limit of the evidence list. It changes
+the consensus rules, so it needs an activation height:
+
+1. specification, Python and Rust code with common test vectors, soon after the mainnet launch;
+2. at least two weeks on the public testnet;
+3. activation on mainnet around block 10,000, announced with its release well before, and in any case before 200 validators
+   are active.
+
+Should the number go far beyond 1,000, a committee drawn at random for each epoch would attest instead of everybody.

@@ -64,7 +64,9 @@ A node holds, for each `(S, N)`, the transaction and the set of validators that 
 
 | Layer | Rule | Kind |
 |---|---|---|
-| Mempool | a transaction of sender S with nonce N is refused when another transaction holds a lock for `(S, N)`; a locked transaction is never evicted (full mempool, dead-queue clean-up after a block) | node policy |
+| Mempool | a transaction of sender S with nonce N is refused when another transaction holds a lock for `(S, N)`; a locked transaction is never evicted (full mempool, dead-queue clean-up after a block); a transaction already in the mempool when another one wins the lock for `(S, N)` leaves it, with those queued behind it, and the node asks its peers for the locked one | node policy |
+| Restart | waiting payments that hold a lock are saved (`locked_txs.json`, beside `ilocks.json`) and wait again after the start; a node that knows a lock but lacks its payment asks the peers for it; the higher fee of a busy mempool does not apply to a locked payment | node policy |
+| Block template | never contains a transaction that goes against a lock this node holds: the node would refuse its own block | node policy |
 | Block template | miners place locked transactions first | node policy |
 | Fork choice | a node does not take as its tip a block that contains a transaction conflicting with a lock it holds (same `(S, N)`, other hash), **unless that block's branch carries a ChainLock** | node policy (like `locked_height`) |
 | Validators | a validator never attests a block that contains, or descends from a block that contains, a user transaction conflicting with a lock it signed, within the slashing window: at or after the lock's height and at most `MAX_REORG_DEPTH` (144) blocks below the attested block. Once such a block is deeper, it attests again (attesting is no longer slashable there) | validator software + guard file |
@@ -98,7 +100,7 @@ Both are checked only from the evidence and the chain, so every node reaches the
 
 From `ILOCK_PROOF_HEIGHT` (mainnet and testnet 4: genesis; testnet 3: block 45,000) `kind: "ilock_attest"` evidence also carries
 `lock`: a list (1 to `ILOCK_PROOF_MAX_SIGS` = 256 entries) of the other validators' ilocks for the same `(S, N, T)`,
-each `{validator, pk, height, sig}`. It is valid only if the accused and the validators listed held **more than 2/3 of
+each `{validator, pk, height, sig}`. (With equal weights 256 entries show 2/3 for up to 385 validators: docs/27, "How many validators the network carries".) It is valid only if the accused and the validators listed held **more than 2/3 of
 the lock weight at the height of the accused's ilock**, each listed once and each signature valid. The weights come from
 a record every node keeps of the lock weights of the last `2 x MAX_REORG_DEPTH` blocks (in the chainstate snapshot, not
 in the state hash); stake bonded after the promise does not count. An ilock older than `2 x MAX_REORG_DEPTH` blocks

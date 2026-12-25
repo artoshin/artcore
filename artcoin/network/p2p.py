@@ -723,10 +723,9 @@ class P2PNetwork:
                     peer.send("block", {"block": chain.chain[h].to_dict()})
             elif item["type"] == "tx":
                 tx_hash = item.get("hash", "")
-                for tx in chain.pending_tx:
-                    if tx.tx_hash() == tx_hash:
-                        peer.send("tx", {"tx": tx.to_dict()})
-                        break
+                tx = chain.pending_tx.by_hash.get(tx_hash) if isinstance(tx_hash, str) else None
+                if tx is not None:
+                    peer.send("tx", {"tx": tx.to_dict()})
 
     def _on_block(self, peer: PeerConnection, data: dict):
         from ..core.models import Block
@@ -779,7 +778,8 @@ class P2PNetwork:
                 peer._fork_back = min(back * 2, self.FORK_LOOKBACK_MAX)
                 if hasattr(peer, "send"):
                     peer.send("getblocks", {"from_height": max(0, chain.height - back), "limit": 500})
-        elif msg != "Orphan block":
+        elif msg != "Orphan block" and not msg.startswith("Block conflicts with an InstantLock"):
+            # (a block against a lock we hold is kept aside: its miner may simply not have seen the lock yet)
             # An orphan is just ordinary network latency (out-of-order
             # arrival) -- not penalized. Only an ACTUALLY INVALID block
             # adds points (same principle as Bitcoin Core's DoS score).
@@ -1230,10 +1230,22 @@ class P2PNetwork:
             for p in random.sample(live, min(2, len(live))):
                 p.send("getpeers", {})
         self._save_ilocks(now)
+        self._save_locked_txs(now)
+        self._ask_locked()
         if self.peers_file and (now - self._last_save >= 30 or
                                 (frozenset(self.known_peers) != self._known_saved and now - self._last_save >= 5)):
             self._last_save = now
             self.save_peers()
+
+    def _ask_locked(self):
+        """Ask the peers for payments that hold an InstantLock while this node had taken the losing side of the double
+        spend (Blockchain._drop_lock_loser): then every mining node can put the locked one into a block."""
+        with self._lock:
+            if not any(getattr(p, "handshaked", False) for p in self.peers.values()):
+                return                                   # nobody to ask yet: do not use up the tries
+        want = self.chain_ref[0].locked_wanted()
+        for k in range(0, len(want), 50):
+            self.broadcast("getdata", {"items": [{"type": "tx", "hash": h} for h in want[k:k + 50]]})
 
     ilocks_file = None
 
@@ -1249,6 +1261,26 @@ class P2PNetwork:
                 self._ilocks_saved, self._ilocks_saved_at = ch, now
         except Exception as e:
             print(f"[P2P] could not save the ilocks: {type(e).__name__}: {e}", flush=True)
+
+    locked_txs_file = None
+
+    def _save_locked_txs(self, now: float, force: bool = False):
+        """Save the waiting payments that hold an InstantLock (Blockchain.save_locked_txs) every 30 s at most, when they
+        changed."""
+        if not self.locked_txs_file:
+            return
+        try:
+            bc = self.chain_ref[0]
+            if not force and now - getattr(self, "_locked_txs_at", 0) < 30:
+                return
+            self._locked_txs_at = now
+            with bc._lock:
+                state = hash(frozenset(t.tx_hash() for t in bc.pending_tx if bc.is_ilocked(t)))
+            if force or state != getattr(self, "_locked_txs_saved", None):
+                bc.save_locked_txs(self.locked_txs_file)
+                self._locked_txs_saved = state
+        except Exception as e:
+            print(f"[P2P] could not save the locked payments: {type(e).__name__}: {e}", flush=True)
 
     def _maintain_loop(self):
         while not self._stop_maintain.is_set():

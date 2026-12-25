@@ -65,6 +65,18 @@ def now():
     return time.time()
 
 
+def answer_kind(reason):
+    """One line per kind of answer: "Network busy: fee too low (4080 artoshi, ...)" -> "Network busy: fee too low"."""
+    return (reason or "?").split(" (")[0]
+
+
+def by_kind(counts):
+    c = Counter()
+    for k, v in counts.items():
+        c[answer_kind(k)] += v
+    return c.most_common()
+
+
 def pct(xs, p):
     if not xs:
         return None
@@ -562,8 +574,8 @@ class FairStress:
         print(f"  burst sent in {t_sent - t_start:.1f} s: {burst_ok} accepted at once")
         burst = Counter(x["reason"] for x in results if x)
         if a.flood_retry:
-            # resend what the node turned away for lack of room (rate limit, full mempool, sender queue) until it fits
-            busy = ("429", "Mempool full", "Too many", "unreachable", "Timeout", "timed out", "Connection")
+            # resend what the node turned away for lack of room (rate limit, busy or full mempool, sender queue) until it fits
+            busy = ("429", "Network busy", "Mempool full", "Too many", "unreachable", "Timeout", "timed out", "Connection")
             deadline = now() + a.flood_wait
             while now() < deadline:
                 todo = [i for i, x in enumerate(results) if x and not x["ok"] and any(k in x["reason"] for k in busy)]
@@ -712,8 +724,8 @@ class FairStress:
                 L.append(f"| {k} | {fl.get(k)} |")
             L.append(f"| fast fee rate (artoshi/byte) | {fl['fee_rate_fast']} |")
             L.append(f"| seconds to confirm | {fl['confirm_seconds']} |")
-            L += ["", "Answers to the first burst:", ""] + [f"* {v} x {k}" for k, v in sorted(fl["burst_answers"].items(), key=lambda kv: -kv[1])]
-            L += ["", "Final answers (after retries):", ""] + [f"* {v} x {k}" for k, v in sorted(fl["final_refusals"].items(), key=lambda kv: -kv[1])]
+            L += ["", "Answers to the first burst:", ""] + [f"* {v} x {k}" for k, v in by_kind(fl["burst_answers"])]
+            L += ["", "Final answers (after retries):", ""] + [f"* {v} x {k}" for k, v in by_kind(fl["final_refusals"])]
             L += ["", "Time to confirm by fee:", ""] + [f"* {k}: {v}" for k, v in fl["confirm_by_fee"].items()]
         L += ["", "Files: report.json, flood.csv (every flood transaction), blocks.csv, fees.csv (mempool and fee every few seconds)."]
         with open(os.path.join(self.out, "report.md"), "w") as f:

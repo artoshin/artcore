@@ -290,9 +290,14 @@ def create_node(chain_ref: list, peers: Set[str],
             _n = chain_ref[0].load_ilocks(p2p_net.ilocks_file)
             if _n:
                 print(f"  InstantLock: {_n} ilocks from the last run (ilocks.json)", flush=True)
+            p2p_net.locked_txs_file = os.path.join(os.path.dirname(p2p_net.ilocks_file), "locked_txs.json")
+            _n = chain_ref[0].load_locked_txs(p2p_net.locked_txs_file)
+            if _n:
+                print(f"  InstantLock: {_n} locked payments are waiting again (locked_txs.json)", flush=True)
         except Exception as e:
             print(f"  InstantLock: ilocks.json not read: {type(e).__name__}: {e}", flush=True)
         import atexit as _atexit
+        _atexit.register(lambda: p2p_net._save_locked_txs(time.time(), force=True))
         _atexit.register(lambda: p2p_net._save_ilocks(time.time(), force=True))   # a clean stop keeps the newest ones too
         _atexit.register(lambda: _flush_on_exit(chain_ref))
 

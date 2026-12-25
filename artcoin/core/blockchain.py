@@ -675,7 +675,9 @@ class Blockchain:
 
         # A busy mempool asks for a higher fee (mempool_fee_multiplier), checked before the costly validation. Not for a
         # transaction coming back from a block a reorg undid, nor for validator messages (attestations, ilocks).
-        if tx.tx_type in FEE_TYPES and not _readd:
+        # Nor for a payment that holds an InstantLock: nothing else can use its nonce, so it has to reach a block.
+        locked = self.is_ilocked(tx)
+        if tx.tx_type in FEE_TYPES and not _readd and not locked:
             mult = self.mempool_fee_multiplier()
             if mult > 1:
                 need = tx.calc_min_fee() * mult
@@ -695,7 +697,7 @@ class Blockchain:
             if i is None:
                 return False, "Mempool full"
             victim = self.pending_tx[i]
-            if tx.fee * victim.size_bytes() <= victim.fee * tx.size_bytes():
+            if tx.fee * victim.size_bytes() <= victim.fee * tx.size_bytes() and not locked:
                 return False, f"Mempool full (min fee rate {victim.fee // max(victim.size_bytes(), 1) + 1} artoshi/vB)"
         ok, msg = self.validate_tx(tx, _readd)
         if not ok: return False, msg
@@ -1105,9 +1107,18 @@ class Blockchain:
         ctx = self._new_tx_ctx(ts)
         stale = []
         # Validator attestations first: tiny, free, and what the validators are
-        # paid for. Expired / invalid ones are dropped from the pool.
-        for key in sorted(self.attestation_pool, key=lambda k: (k[1], k[0])):
+        # paid for. Expired / invalid ones are dropped from the pool. With very many validators they do not all fit: they
+        # get at most three quarters of a block (an oversized block is refused by everybody, and transactions need room
+        # too), the oldest height first and in an order that changes with every block, so nobody is always left out.
+        room = C.MAX_BLOCK_BYTES * 3 // 4
+        order = sorted(self.attestation_pool, key=lambda k: (k[1], k[0]))
+        if len(order) * 600 > room:             # one takes about 700 bytes
+            tip = self.last_block.hash
+            order.sort(key=lambda k: (k[1], hashlib.sha256((tip + k[0]).encode()).digest()))
+        for key in order:
             atx = self.attestation_pool[key]
+            if size + (s := atx.wire_size()) > room:
+                break
             try:
                 aerr = self._attestation_problem(atx, ctx, next_idx)
             except Exception as e:
@@ -1116,12 +1127,15 @@ class Blockchain:
                 if atx.nonce < next_idx - C.ATTEST_WINDOW or "Duplicate" in aerr:
                     self.attestation_pool.pop(key, None)
                 continue
-            selected.append(atx); size += atx.wire_size()
+            selected.append(atx); size += s
         skipped_senders = set()      # a sender whose earlier tx was refused: its later ones must wait
         for tx in sorted_tx:
             s = tx.wire_size()
             if size + s > C.MAX_BLOCK_BYTES: break
             if tx.sender in skipped_senders:
+                continue
+            if self.ilock_conflict(tx):  # our own node would refuse the block (block_ilock_conflict)
+                skipped_senders.add(tx.sender)
                 continue
             # (B1) only put transactions into the candidate that the
             # block rules would accept right now; otherwise one stale/invalid
@@ -1700,10 +1714,45 @@ class Blockchain:
         m = {k: m[k] for k in ("validator", "pk", "height", "from", "nonce", "tx", "sig")}
         res = self.ilocks.add(m)
         if res == "new":
-            self.ilocks.evaluate((m["from"], m["nonce"]), ws, time.time())
+            if self.ilocks.evaluate((m["from"], m["nonce"]), ws, time.time()):
+                self._drop_lock_loser(m["from"], m["nonce"])
             if m["nonce"] <= self.account_nonces.get(m["from"], 0):     # an ilock for an already used nonce: settle it
                 self.__dict__.setdefault("_settle_keys", set()).add((m["from"], m["nonce"]))
         return True, res
+
+    def _drop_lock_loser(self, sender: str, nonce: int) -> None:
+        """A lock formed on (sender, nonce). If this node's mempool holds ANOTHER transaction for it (a double spend sent to
+        two nodes at once: each took the one it saw first), that one can never be mined on top of the lock: it leaves the
+        mempool, with what its sender queued behind it, so that the locked one can come in. It used to stay, went into every
+        block this node built, and the node refused its own blocks: on testnet 4 (25 December) both mining nodes held such a
+        transaction and the chain stood still."""
+        h = self.ilocks.locked.get((sender, nonce))
+        queue = self.pending_tx.of_sender(sender)
+        if h is None or not any(t.nonce == nonce and t.tx_type in USER_TYPES and t.tx_hash() != h for t in queue):
+            return
+        gone = {id(t) for t in queue if t.tx_type in USER_TYPES and t.nonce >= nonce}
+        self.pending_tx = [t for t in self.pending_tx if id(t) not in gone]
+        for t in queue:
+            if id(t) in gone:
+                self._note_dropped(t, "another transaction of this sender with the same nonce holds an InstantLock"
+                                   if t.nonce == nonce else "it was queued behind a transaction that lost to an InstantLock")
+        want = self.__dict__.setdefault("_locked_wanted", {})     # the P2P layer asks the peers for the locked one
+        if len(want) < 1_000:
+            want.setdefault(h, 0)
+
+    def locked_wanted(self, tries: int = 10) -> List[str]:
+        """Hashes of locked, unmined transactions this node lacks (it had taken the losing one, or restarted); each is given out `tries`
+        times at most, and no longer once it arrived or was mined."""
+        with self._lock:
+            want = self.__dict__.get("_locked_wanted") or {}
+            for h in list(want):
+                key = self.ilocks.key_of.get(h)
+                if (key is None or want[h] >= tries or self.pending_tx.has_hash(h)
+                        or key[1] <= self.account_nonces.get(key[0], 0)):
+                    del want[h]
+                else:
+                    want[h] += 1
+            return list(want)
 
     def ilock_conflict(self, tx: Transaction) -> Optional[str]:
         """The hash of another transaction that holds the lock on tx's (sender, nonce), else None."""
@@ -1895,9 +1944,52 @@ class Blockchain:
                     n += 1
             cand = self.__dict__.setdefault("_settle_keys", set())
             for key in list(self.ilocks.by_key):
-                self.ilocks.evaluate(key, ws, time.time())
+                if self.ilocks.evaluate(key, ws, time.time()):
+                    self._drop_lock_loser(*key)
                 if key[1] <= self.account_nonces.get(key[0], 0):
                     cand.add(key)
+                elif key in self.ilocks.locked and len(self.__dict__.setdefault("_locked_wanted", {})) < 1_000:
+                    self.__dict__["_locked_wanted"].setdefault(self.ilocks.locked[key], 0)   # ask the peers if we lack it
+        return n
+
+    def save_locked_txs(self, path: str) -> int:
+        """Write the waiting transactions that hold an InstantLock to `path` (node-local, not consensus). The mempool lives in
+        memory only: when the nodes that held a payment restarted together (an update of a small network), the payment was
+        gone although it was locked, and its sender could not pay with that nonce for MAX_REORG_DEPTH blocks (testnet 4,
+        25 December). Payments without a lock are left out: nobody was told they are final, and the wallet sends them again."""
+        import os as _os
+        with self._lock:
+            txs = [t for t in self.pending_tx if self.is_ilocked(t)]
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"chain_id": self.chain_id, "txs": [t.to_dict() for t in txs]}, f, separators=(",", ":"))
+        _os.replace(tmp, path)
+        return len(txs)
+
+    def load_locked_txs(self, path: str) -> int:
+        """Read the transactions saved by save_locked_txs, each checked like a new one, after load_ilocks (only one that still
+        holds its lock comes back). Returns how many are waiting again."""
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(d, dict) or d.get("chain_id") != self.chain_id or not isinstance(d.get("txs"), list):
+            return 0
+        txs = []
+        for x in d["txs"][:C.MAX_MEMPOOL_SIZE]:
+            try:
+                txs.append(Transaction.from_dict(x))
+            except Exception:
+                continue
+        n = 0
+        for t in sorted(txs, key=lambda t: t.nonce):        # a sender's queue goes in by nonce
+            try:
+                with self._lock:
+                    if t.tx_type in USER_TYPES and self.is_ilocked(t):
+                        n += bool(self._add_transaction(t, _readd=True)[0])
+            except Exception:
+                continue
         return n
 
     def _prune_ilocks(self):

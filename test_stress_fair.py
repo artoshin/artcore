@@ -34,3 +34,20 @@ def test_fair_stress_end_to_end(live):  # noqa: F811
     assert not e.bc.assets.t["lp"].get(f"{pid}:{rep['scenarios']['POOL']['creator']}")
     # a second run only verifies and reports
     assert F.main(args) == 0
+
+
+def test_a_busy_mempool_is_retried_until_everything_is_in(live, monkeypatch):  # noqa: F811
+    """What the node turned away with "Network busy" is sent again (it used to count as refused for good)."""
+    from artcoin.core import constants as C
+    e, url, funder, tmp = live
+    out = tmp / "busy"
+    base = ["--node", url, "--wallet", funder, "--out", str(out), "--count", "600", "--amount", "0.05", "--flood", "150",
+            "--flood-threads", "8", "--fee-spread", "2", "--flood-wait", "240", "--rate", "100000", "--get-rate", "1000000",
+            "--seed", "3", "--yes"]
+    assert F.main(base + ["--phases", "preflight,wallets,fund"]) == 0
+    monkeypatch.setattr(C, "MAX_MEMPOOL_SIZE", 60)
+    F.main(base + ["--phases", "flood,report"])
+    fl = json.load(open(out / "report.json"))["flood"]
+    assert fl["burst_accepted"] < 150 and fl["accepted"] == fl["confirmed"] == 150
+    md = (out / "report.md").read_text()
+    assert md.count("x Network busy: fee too low") <= 1                         # one line per kind of answer

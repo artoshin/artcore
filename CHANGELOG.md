@@ -4,6 +4,33 @@ Versions are numbered v1.0, v1.01, v1.02, ... Every release lists what changed a
 
 ## v1.01
 
+**A double spend could stop the miners** (node policy, no consensus change; update every mining node). When two transactions for one nonce
+were sent to two nodes at once and the validators locked one, the other stayed in the mempool of the node that had taken it. That node
+put it into every block it built and then refused its own blocks, because they went against the InstantLock. On testnet 4 (25 December,
+`stress_spam.py --doublespend`) both mining nodes held such a transaction and the chain stood still at block 8,616. Now:
+
+- when a lock forms, a different transaction for the same nonce leaves the mempool, with what its sender queued behind it; `/tx/<hash>`
+  answers `dropped` and says why;
+- the node asks its peers for the locked transaction, so every miner can put it into a block;
+- a block template never holds a transaction that goes against a lock;
+- a peer that sends a block against a lock is no longer penalised: its miner may not have seen the lock yet.
+
+`test_instantlock.py`: the case itself, and double spends over two mining nodes for twelve rounds. `test_race_two_nodes.py`: the same over
+real sockets with four validators; `tools/ilock_check.py --tests race` runs it against a live network.
+
+**A locked payment survives a restart** (node policy, no consensus change). The mempool lives in memory. When the nodes that held a payment
+restarted together, the payment was gone although it had an InstantLock, and its sender could not pay with that nonce for 144 blocks.
+Waiting payments that hold a lock are now kept in `locked_txs.json` next to the chain and wait again after the start; a node that knows a
+lock but not its payment asks the peers for it; and a locked payment gets into a busy or full mempool.
+
+**Load tests**: `stress_assets.py` keeps to half of the node's mempool and waits while the node is busy; `stress_fair.py` sends again what
+was turned away with `Network busy`, and its report has one line per kind of answer.
+
+**Room for transactions with very many validators** (miner side, no consensus change). A block candidate took every attestation it knew
+without looking at the size. From about 1,400 active validators every block found would have been larger than a block may be, refused
+by all nodes, and the chain would have stopped. Attestations now get at most three quarters of a block, in an order that changes with
+every block. `test_many_validators.py`; the limits and the plan are in docs/27-chainlocks.md.
+
 **ChainLock goes on whichever validator is offline: rules v17** (consensus; mainnet from the genesis, testnet 4 from block 8,000, together
 with v16). The parameter hash changes, so update all testnet nodes together: a node with the old rules refuses the new ones.
 

@@ -140,7 +140,7 @@ t_net() {
   x=$(jkey "$ARTCOIN_NODE/block/1" hash); y=$(jkey "$SEED/block/1" hash)
   expect_eq "same block 1 (same chain since genesis)" "${x:0:16}" "${y:0:16}"
   if [ -f "$ART_DIR/tools/testnet_check.py" ]; then
-    run "$PY" "$ART_DIR/tools/testnet_check.py" --p2p "${SEED#http://}:6001" --rest "$ARTCOIN_NODE"
+    run "$PY" "$ART_DIR/tools/testnet_check.py" --p2p "$(sed -E 's#^https?://##; s#[:/].*##' <<<"$SEED"):6001" --rest "$ARTCOIN_NODE"
     if [ $? -eq 0 ]; then ok "testnet_check.py: P2P handshake, chain id and params hash agree"
     else bad "testnet_check.py reports a problem" "$(tail -n 3 <<<"$LAST" | tr '\n' ' ' | cut -c1-200)"; fi
   fi
@@ -440,7 +440,6 @@ t_vesting() {
   [ -n "$V" ] || return
   expect_refused "invalid schedule (end in the past) refused" by miner1 --wait lock-create "$A2" 1 --start 1 --end 2
   note "waits about $(( (E - B) * 10 / 60 + 1 )) minutes"
-  wait_h $((C-3))
   expect_refused "claim before the cliff refused" by miner2 --wait lock-claim "$V"
   wait_h $((C+5))
   expect_ok "partial claim after the cliff" by miner2 --wait lock-claim "$V" && N=$(conf_block)

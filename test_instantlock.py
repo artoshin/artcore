@@ -450,3 +450,128 @@ def test_standalone_validator_reads_each_block_once_and_resumes_after_the_window
     monkeypatch.setattr(S, "api", lambda *a, **k: {})
     S._BLK.clear()
     assert "did not answer" in S._block_tainted("n", signed, W, 300, chain[300]["hash"])
+
+
+# -- a payment whose double spend holds the lock (testnet 4, 25 December: the chain stood still at 8616) ----------------
+
+def test_the_losing_side_of_a_double_spend_does_not_stop_the_miner():
+    """Two transactions for one nonce sent to two nodes at once: this node took `mine`, the validators locked `other`.
+    `mine` stayed in the mempool, went into every block this node built, and the node refused each of them ("Block
+    conflicts with an InstantLock") -- with one such payment on every mining node the chain stopped."""
+    from artcoin.core.regtest import mine_instant
+    bc, m, alice, vs = _funded()
+    mine, other = _transfer(bc, alice, Wallet("a").address, 1), _transfer(bc, alice, Wallet("b").address, 1)
+    later = _transfer(bc, alice, Wallet("a").address, 2)
+    assert bc.add_transaction(mine)[0] and bc.add_transaction(later)[0]
+    _lock(bc, vs[:3], other)
+    ok, msg = bc.submit_block(mine_instant(bc, m.address))
+    assert ok, msg
+    assert mine.tx_hash() not in {t.tx_hash() for t in bc.chain[-1].transactions}
+    # it left the mempool with what was queued behind it, and /tx/<hash> says why; the locked payment can come in and is mined
+    assert not bc.pending_tx and "InstantLock" in bc.dropped_txs[mine.tx_hash()]["reason"]
+    ok, msg = bc.add_transaction(other)
+    assert ok, msg
+    _mine(bc, m.address)
+    assert other.tx_hash() in {t.tx_hash() for t in bc.chain[-1].transactions}
+
+
+def test_double_spends_on_two_mining_nodes_never_stop_the_chain():
+    """Every round double-spends several senders over two mining nodes; the validators lock one side or split and lock none.
+    Each node mines in turn: every block is accepted by both, and every locked payment ends up mined."""
+    import random
+    from artcoin.network.p2p import P2PNetwork
+    from artcoin.core.regtest import mine_instant
+    from test_multinode_convergence import relay
+    rng = random.Random(5)
+    n1, n2 = Blockchain(testnet=True), Blockchain(testnet=True)
+    payers = [Wallet(f"p{i}") for i in range(5)]
+    for w in payers:
+        for _ in range(2):
+            relay(n1, n2, _mine(n1, w.address))
+    vs = _validators(n1, n2, n=4)
+    miners = (Wallet("m1"), Wallet("m2"))
+    nets = [P2PNetwork(host="127.0.0.1", port=0, chain_ref=[bc], testnet=True) for bc in (n1, n2)]
+
+    class Link:                                            # nets[0] <-> nets[1], delivered at once
+        handshaked = connected = True
+        def __init__(self, to, back):
+            self.to, self.addr, self.back, self.node_id = to, ("10.0.0.9", 1), back, "x"
+        def send(self, cmd, payload):
+            peer = self.back() if self.back else self
+            {"getdata": self.to._on_getdata, "tx": self.to._on_tx, "ilock": self.to._on_ilock}[cmd](peer, payload)
+    a, b = Link(nets[1], None), Link(nets[0], None)
+    a.back, b.back = (lambda: b), (lambda: a)
+    nets[0].peers, nets[1].peers = {"n2": a}, {"n1": b}
+    locked, nonce = [], {w.address: 0 for w in payers}
+    for rnd in range(12):
+        for w in rng.sample(payers, 3):
+            n = max(n1.account_nonces.get(w.address, 0), n2.account_nonces.get(w.address, 0)) + 1
+            if any(t.sender == w.address for bc in (n1, n2) for t in bc.pending_tx):
+                continue
+            x, y = _transfer(n1, w, miners[0].address, n), _transfer(n1, w, miners[1].address, n)
+            assert n1.add_transaction(x)[0] and n2.add_transaction(y)[0]
+            win = rng.choice((x, y, None))
+            for i, v in enumerate(vs):
+                t = win if win is not None else (x, y)[i % 2]
+                msg = sign_ilock(v, n1.chain_id, n1.height, t.sender, t.nonce, t.tx_hash())
+                assert n1.add_ilock(msg)[0] and n2.add_ilock(msg)[0]
+            if win is not None:
+                locked.append(win.tx_hash())
+        for net in nets:
+            net._ask_locked()
+        src, dst, m = (n1, n2, miners[0]) if rnd % 2 else (n2, n1, miners[1])
+        blk = mine_instant(src, m.address)
+        ok, why = src.submit_block(blk)
+        assert ok, why
+        assert relay(src, dst, blk)[0] and n1.last_block.hash == n2.last_block.hash
+    mined = {t.tx_hash() for b in n1.chain for t in b.transactions}
+    assert len(locked) > 5 and set(locked) <= mined
+
+
+def test_a_locked_payment_survives_a_restart_of_every_node(tmp_path):
+    """Both nodes of a small network restart at once: the locked payment waits again and is mined; the unlocked one is not
+    kept. Without the file (the node was killed) the node asks its peers for the locked payment."""
+    bc, m, alice, vs = _funded()
+    pay, plain = _transfer(bc, alice, Wallet("shop").address, 1), _transfer(bc, alice, Wallet("shop").address, 2)
+    assert bc.add_transaction(pay)[0] and bc.add_transaction(plain)[0]
+    _lock(bc, vs[:3], pay)
+    il, tx = str(tmp_path / "ilocks.json"), str(tmp_path / "locked_txs.json")
+    assert bc.save_ilocks(il) == 3 and bc.save_locked_txs(tx) == 1
+
+    def restarted():
+        b = Blockchain(testnet=True)
+        for blk in bc.chain[1:]:
+            assert b.submit_block(blk)[0]
+        import copy
+        b.registry.validators.update({k: copy.deepcopy(v) for k, v in bc.registry.validators.items()})
+        b._record_lock_weights()
+        assert b.load_ilocks(il) == 3
+        return b
+    again = restarted()
+    assert again.load_locked_txs(tx) == 1 and [t.tx_hash() for t in again.pending_tx] == [pay.tx_hash()]
+    assert again.locked_wanted() == []
+    _mine(again, m.address)
+    assert pay.tx_hash() in {t.tx_hash() for t in again.chain[-1].transactions}
+    killed = restarted()
+    assert killed.locked_wanted() == [pay.tx_hash()]
+    assert killed.add_transaction(pay)[0] and killed.locked_wanted() == []
+    # a file of another chain, a damaged one and a forged payment change nothing
+    import json
+    d = json.load(open(tx)); d["txs"][0]["amount"] += 1; json.dump(d, open(tx, "w"))
+    assert restarted().load_locked_txs(tx) == 0
+    open(tx, "w").write("{"); assert restarted().load_locked_txs(tx) == 0
+
+
+def test_a_locked_payment_gets_into_a_full_mempool(monkeypatch):
+    bc, m, alice, vs = _funded()
+    bob = Wallet("bob")
+    assert bc.add_transaction(_transfer(bc, alice, bob.address, 1, amount=20 * ART))[0]
+    _mine(bc, m.address)
+    monkeypatch.setattr(C, "MAX_MEMPOOL_SIZE", 2)
+    assert bc.add_transaction(_transfer(bc, bob, m.address, 1, fee=10 ** 6))[0]
+    assert bc.add_transaction(_transfer(bc, bob, m.address, 2, fee=10 ** 6))[0]
+    pay = _transfer(bc, alice, Wallet("shop").address, 2)
+    ok, msg = bc.add_transaction(pay)
+    assert not ok and "busy" in msg
+    _lock(bc, vs[:3], pay)
+    assert bc.add_transaction(pay)[0] and len(bc.pending_tx) == 2

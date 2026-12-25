@@ -69,3 +69,20 @@ def test_every_phase_end_to_end(live):
         assert e.bc.assets.t["primary"].get(addr) == n
     # resumable: a second run does nothing but verify
     assert S.main(["--node", url, "--wallet", funder, "--out", str(out), "--count", "250", "--rate", "100000", "--get-rate", "1000000"]) == 0
+
+
+@pytest.mark.parametrize("room", [None, 100_000])
+def test_a_small_mempool_is_waited_for(live, monkeypatch, room):
+    """The test keeps to half of the node's mempool (500 slots on testnet); and when the node is busy all the same
+    (room=100000: nothing holds the test back), it waits for the next block instead of counting a refusal."""
+    from artcoin.core import constants as C
+    e, url, funder, tmp = live
+    monkeypatch.setattr(C, "MAX_MEMPOOL_SIZE", 60)
+    if room:
+        monkeypatch.setattr(S.Node, "room", lambda self: room)
+    out = tmp / "small"
+    S.main(["--node", url, "--wallet", funder, "--out", str(out), "--count", "150", "--amount", "0.05", "--names", "0",
+            "--listings", "0", "--vaults", "0", "--transfers", "200", "--phases", "wallets,fund,transfers,verify",
+            "--rate", "100000", "--get-rate", "1000000"])
+    rep = json.load(open(out / "report.json"))
+    assert rep["confirmed"]["transfer"] == 200 and not rep["refused"].get("transfer")

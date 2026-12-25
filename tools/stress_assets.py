@@ -66,6 +66,7 @@ class Node:
     def __init__(self, url, rate, verbose=False, get_rate=180):
         self.url, self.rate, self.verbose = url.rstrip("/"), max(1, rate), verbose
         self.get_rate = max(1, get_rate)
+        self.max_pending = None
         self.sent = deque()                 # times of recent POST /tx/receive
         self.gets = deque()
         self.nonce = {}                     # address -> next nonce to use
@@ -148,16 +149,26 @@ class Node:
             self.chain_id = self.account(w["address"]).get("chain_id", "")
         return self.s.build_action(w, self.chain_id, nonce, tx_type, recipient, int(amount), memo)
 
+    def room(self):
+        """How many unconfirmed transactions this test keeps: half the node's mempool (it asks 2x the fee from 60 %)."""
+        if self.max_pending is None:
+            fee = self.get("/fee")
+            size = fee.get("mempool_max") if isinstance(fee, dict) else None
+            self.max_pending = max(25, int(size or 5000) // 2)
+        return self.max_pending
+
     def send(self, w, tx_type, payload=None, amount=0, recipient=None, label=None, tx=None):
         """Sign and submit. Returns the txid or None (refused)."""
         addr, label = w["address"], label or tx_type
         while self.inflight[addr] >= MAX_QUEUE:
             self.scan()
             time.sleep(2)
-        while len(self.pending) >= 3000:              # stay well below the 5,000 mempool slots
+        while len(self.pending) >= self.room():        # stay below the fill at which the node raises its fee
             self.scan()
             time.sleep(3)
-        for attempt in range(3):
+        busy_until = time.time() + 900
+        attempt = 0
+        while attempt < 3:
             t = tx or self.build(w, tx_type, payload, amount, recipient)
             self._pace(self.sent, self.rate)
             r = self._req("/tx/receive", t) or {}
@@ -172,10 +183,15 @@ class Node:
             if "Invalid nonce" in msg and "expected" in msg and tx is None:
                 try:
                     self.nonce[addr] = int(msg.rsplit("expected", 1)[1].strip(" )"))
+                    attempt += 1
                     continue
                 except ValueError:
                     pass
+            attempt += 1
             if "Too many unconfirmed" in msg:
+                self.scan(); time.sleep(5); continue
+            if ("Network busy" in msg or "Mempool full" in msg) and time.time() < busy_until:
+                attempt -= 1                           # somebody else fills the mempool: wait for the next block
                 self.scan(); time.sleep(5); continue
             break
         self.refused[label] += 1

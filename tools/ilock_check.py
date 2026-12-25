@@ -13,8 +13,12 @@ they never compete for nonces with the funder (which may be running a stress tes
   latency      --count payments, one every --interval seconds: the time from sending to "locked", and whether the
                lock came before the block. Run it while a validator is stopped, or during a stress-test flood, to see
                how the lock behaves then.
+  race         --count double spends: two transactions for one nonce sent to --node and to --compare at the same moment,
+               so each node takes its own one and the validators decide. Blocks must go on (on testnet 4, 25 December, the
+               losing transaction stopped both miners), exactly one of each pair is mined, the same on both nodes, and it
+               is the locked one. Needs --compare.
 """
-import argparse, getpass, json, os, statistics, sys, threading, time, urllib.error, urllib.request
+import argparse, getpass, json, os, random, statistics, sys, threading, time, urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -31,8 +35,14 @@ def http(url, data=None, timeout=30):
     req = urllib.request.Request(url, data=body, method="POST" if data is not None else "GET",
                                  headers={"Content-Type": "application/json"} if data is not None else {})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode() or "null")
+        for left in range(12, -1, -1):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return json.loads(r.read().decode() or "null")
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or not left:            # a public node answers 200 reads and 100 payments a minute
+                    raise
+                time.sleep(5)
     except urllib.error.HTTPError as e:
         try:
             return json.loads(e.read().decode())
@@ -190,6 +200,116 @@ class Checks:
         self.check("every payment locked before its block", len(lat) == self.a.count,
                    f"{len(lat)}/{self.a.count} (mined first {mined_first}, neither {never})")
 
+    def race(self, p, wallets=10, stall=600):
+        print(f"== race ({self.a.count} double spends over {self.node} and {self.cmp})")
+        if not self.cmp:
+            sys.exit("race needs --compare (the second node)")
+        path = os.path.join(os.path.dirname(os.path.abspath(self.a.wallet)), "ilock_race.json")
+        ws = []
+        if os.path.exists(path):
+            with open(path) as f:
+                ws = [Wallet.from_private_key("race", k) for k in json.load(f)]
+        while len(ws) < wallets:
+            ws.append(Wallet(f"race-{len(ws)}"))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:                    # throw-away keys in clear text: testnet only
+            json.dump([w.private_key_hex for w in ws], f)
+        n, last = int(self.info(p.address).get("next_nonce", 1)), None
+        need = ARTOSHI // 5
+        for w in ws:
+            if int(self.info(w.address).get("balance", 0)) < need // 2:
+                t = self.tx(p, w.address, need, n)
+                r = self.send(t)
+                if not r.get("ok"):
+                    sys.exit(f"funding a race wallet failed: {r}")
+                n, last = n + 1, t.tx_hash()
+        if last and not self.wait_mined(last):
+            sys.exit("the funding was not mined in time")
+        height = lambda node: http(f"{node}/chainlock", timeout=15).get("tip")
+        stop, gap, tips = threading.Event(), [0.0], [height(self.node)]
+        h0 = tips[0]
+
+        def watch():                                     # the longest time without a new block
+            t0 = time.time()
+            while not stop.is_set():
+                h = height(self.node)
+                if h is not None and h != tips[0]:
+                    tips[0], t0 = h, time.time()
+                gap[0] = max(gap[0], time.time() - t0)
+                stop.wait(2)
+        th = threading.Thread(target=watch, daemon=True)
+        th.start()
+        pairs, a, b = [], Wallet("race-a").address, Wallet("race-b").address
+        busy, end = {}, time.time() + 60 * 60
+        while len(pairs) < self.a.count and time.time() < end and gap[0] < stall:
+            free = [w for w in ws if w.address not in busy]
+            if not free:
+                for w in ws:                             # its last nonce is mined: the wallet can race again
+                    if int(self.info(w.address).get("nonce", 0)) >= busy[w.address]:
+                        del busy[w.address]
+                time.sleep(2)
+                continue
+            w = free[0]
+            nonce = int(self.info(w.address).get("nonce", 0)) + 1
+            x, y = self.tx(w, a, 10_000, nonce), self.tx(w, b, 10_000, nonce)
+            res = [None, None]
+            late = random.uniform(0, self.a.jitter)      # --node is usually closer: let either side win
+
+            def go(i, t, node, wait):
+                time.sleep(wait)
+                res[i] = self.send(t, node)
+            two = [threading.Thread(target=go, args=(0, x, self.node, late)), threading.Thread(target=go, args=(1, y, self.cmp, 0))]
+            for k in two:
+                k.start()
+            for k in two:
+                k.join()
+            ok = [bool(r.get("ok")) for r in res]
+            busy[w.address] = nonce
+            if not any(ok):
+                print(f"    pair {len(pairs) + 1}: both refused: {res[0].get('msg') or res[0].get('error')}")
+            locked = None
+            for _ in range(15):                          # which one do the validators lock?
+                for i, t in enumerate((x, y)):
+                    if any((http(f"{nd}/tx/{t.tx_hash()}", timeout=10).get("instant") or {}).get("locked") for nd in (self.node, self.cmp)):
+                        locked = i
+                if locked is not None:
+                    break
+                time.sleep(0.3)
+            pairs.append((x.tx_hash(), y.tx_hash(), ok, locked))
+            if len(pairs) % 5 == 0:
+                print(f"    {len(pairs)} double spends, tip {tips[0]}, longest wait for a block {gap[0]:.0f} s")
+            time.sleep(self.a.interval)
+        both = [q for q in pairs if all(q[2])]
+        self.check("double spends taken by both nodes at once", len(both) > 0, f"{len(both)} of {len(pairs)}")
+        good = same = right = nlocked = 0
+        end = time.time() + 900
+        sent = [q for q in pairs if any(q[2])]
+        for x, y, _, locked in sent:
+            while True:
+                m = [http(f"{self.node}/tx/{h}").get("block_idx") for h in (x, y)]
+                if any(v is not None for v in m) or time.time() > end or gap[0] >= stall:
+                    break
+                time.sleep(3)
+            c = [http(f"{self.cmp}/tx/{h}").get("block_idx") for h in (x, y)]
+            if [v is not None for v in c] != [v is not None for v in m]:
+                time.sleep(20)                           # its block may still be on the way to the other node
+                c = [http(f"{self.cmp}/tx/{h}").get("block_idx") for h in (x, y)]
+            good += sum(v is not None for v in m) == 1
+            same += c == m
+            if locked is not None:
+                nlocked += 1
+                right += m[locked] is not None
+        stop.set()
+        th.join(5)
+        self.check("blocks went on", gap[0] < stall and (tips[0] or 0) > h0, f"{h0} -> {tips[0]}, longest wait {gap[0]:.0f} s")
+        self.check("exactly one of each pair was mined", good == len(sent), f"{good}/{len(sent)}")
+        self.check("both nodes have the same one in the same block", same == len(sent), f"{same}/{len(sent)}")
+        self.check("the locked one is the one that was mined", right == nlocked, f"{right}/{nlocked} locked pairs")
+        cl = http(f"{self.node}/chainlock")
+        if cl.get("enabled"):
+            lag = cl.get("tip", 0) - cl.get("locked_height", 0)
+            self.check("ChainLock kept up", lag <= 20, f"lag {lag}")
+
     def run(self):
         print(f"== setup (node {self.node}{', compare ' + self.cmp if self.cmp else ''})")
         cl = http(f"{self.node}/chainlock")
@@ -210,6 +330,7 @@ def main(argv=None):
     ap.add_argument("--tests", default="doublespend,latency")
     ap.add_argument("--count", type=int, default=20)
     ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--jitter", type=float, default=0.2, help="race: --node gets its transaction up to this many seconds later")
     return Checks(ap.parse_args(argv)).run()
 
 
