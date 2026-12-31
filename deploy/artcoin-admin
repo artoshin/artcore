@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Runs the private server set up by deploy/server_private.sh.
+set -euo pipefail
+usage() { cat <<'TXT'
+artcoin-admin status                          node, miner, validators, chain
+artcoin-admin plan                            edit the mining plan (which address the miner works for)
+artcoin-admin new-wallet NAME                 a new encrypted validator wallet; shows its 24 words ONCE: write them on paper
+artcoin-admin addresses                       the addresses of the wallets here
+artcoin-admin merge NAME RARITY COUNT [--yes] merge the wallet's ArtNFTs up (without --yes: only the plan)
+artcoin-admin register NAME "Display name"    register the wallet as a validator (20 ArtNFTs, the stake and 10 ART)
+artcoin-admin send NAME ADDRESS AMOUNT        send ART from this wallet
+artcoin-admin unlock                          type the passphrase and start the validators (after every reboot or update)
+artcoin-admin logs miner|node|NAME            follow a log (Ctrl+C ends)
+TXT
+}
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+[ -f /etc/artcoin/server.env ] || { echo "run deploy/server_private.sh first" >&2; exit 1; }
+. /etc/artcoin/server.env
+APP=/opt/artcoin; PY="$APP/venv/bin/python"; W="/var/lib/artcoin-validators/$NETWORK"; NODE="http://127.0.0.1:$PORT"; PLAN="/etc/artcoin/mining_plan.$NETWORK"
+TESTFLAG=""; [ "$NETWORK" != testnet ] || TESTFLAG="--testnet"
+name_ok() { [[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { echo "a wallet name has small letters, digits and -" >&2; exit 1; }; }
+have() { name_ok "${1:-}"; [ -f "$W/$1.json" ] || { echo "no wallet $1 here (artcoin-admin addresses)" >&2; exit 1; }; }
+as_val() { (cd "$APP" && umask 077 && exec setpriv --reuid artcoin-val --regid artcoin-val --clear-groups env HOME=/nonexistent PYTHONDONTWRITEBYTECODE=1 "$@"); }
+wallets() { find "$W" -maxdepth 1 -name '*.json' ! -name '*.attest_guard.json' -printf '%f\n' | sed 's/\.json$//' | sort; }
+address() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$W/$1.json"; }
+
+case "${1:-help}" in
+status)
+    echo "network: $NETWORK"
+    for s in artcoin-node artcoin-miner; do printf '  %-28s %s\n' "$s" "$(systemctl is-active "$s" || true)"; done
+    for n in $(wallets); do printf '  %-28s %s\n' "validator $n" "$(systemctl is-active "artcoin-validator@$n" || true)"; done
+    [ -e /run/artcoin-validators/pass ] || [ -z "$(wallets)" ] || echo "  LOCKED: the validators need  artcoin-admin unlock"
+    for u in "$NODE" "$PUBLIC_NODE"; do
+        printf '  %-34s ' "$u"
+        curl -s --max-time 10 "$u/chainlock" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("block", d.get("tip"), " locked", d.get("locked_height"))' 2>/dev/null || echo "no answer"
+    done
+    echo "mining plan:"; "$PY" "$APP/deploy/mine_plan.py" --check --plan "$PLAN" --state x --node x || true
+    [ ! -s "/var/lib/artcoin-miner/$NETWORK.done" ] || { echo "finished steps:"; sed 's/^/  /' "/var/lib/artcoin-miner/$NETWORK.done"; }
+    free -m | awk 'NR==2{print "memory: " $2 " MB, available " $7 " MB"}'; uptime ;;
+plan)
+    cp -p "$PLAN" "$PLAN.new"
+    "${EDITOR:-nano}" "$PLAN.new"
+    if "$PY" "$APP/deploy/mine_plan.py" --check --plan "$PLAN.new" --state x --node x; then
+        mv "$PLAN.new" "$PLAN"; systemctl restart artcoin-miner; echo "saved; the miner follows it now"
+    else
+        echo "NOT saved: the old plan stays. Your text is in $PLAN.new"; exit 1
+    fi ;;
+new-wallet)
+    name_ok "${2:-}"; [ ! -e "$W/$2.json" ] || { echo "$2 exists already" >&2; exit 1; }
+    echo "Use the SAME passphrase for all validator wallets on this server."
+    as_val "$PY" cli.py wallet "$W/$2.json" --words 24
+    [ -f "$W/$2.json" ] || exit 1
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("encrypted") and "seed_phrase" not in {k for k,v in d.items() if v} else 1)' "$W/$2.json" \
+        || { echo "WARNING: $W/$2.json is not encrypted. Do not use it." >&2; exit 1; }
+    echo "Write the 24 words on paper NOW, then clear the screen:  clear" ;;
+addresses) for n in $(wallets); do printf '%-16s %s\n' "$n" "$(address "$n")"; done ;;
+merge) have "${2:-}"; as_val "$PY" tools/nft_merge_up.py --wallet "$W/$2.json" --node "$NODE" --target "${3:?rarity}" --count "${4:?count}" ${5:+--yes} ;;
+register) have "${2:-}"; as_val "$PY" -m artcoin.validator.standalone register --wallet "$W/$2.json" --node "$NODE" --name "${3:?display name}" ;;
+send) have "${2:-}"; as_val "$PY" cli.py send --wallet "$W/$2.json" --to "${3:?address}" --amount "${4:?amount}" --node "$NODE" $TESTFLAG ;;
+unlock)
+    [ -n "$(wallets)" ] || { echo "no validator wallets here yet: artcoin-admin new-wallet NAME"; exit 1; }
+    read -rsp "Passphrase of the validator wallets: " P; echo
+    for n in $(wallets); do
+        ARTCOIN_PASSPHRASE="$P" as_val "$PY" -c 'import sys; from artcoin.validator.standalone import load_wallet; load_wallet(sys.argv[1])' "$W/$n.json" \
+            || { echo "$n: this passphrase does not open it. Nothing was started." >&2; exit 1; }
+    done
+    install -d -m 700 /run/artcoin-validators
+    # ramfs: memory that is never written to the swap file (tmpfs can be)
+    mountpoint -q /run/artcoin-validators || mount -t ramfs -o mode=700 ramfs /run/artcoin-validators
+    (umask 077; printf '%s' "$P" > /run/artcoin-validators/pass); unset P
+    for n in $(wallets); do systemctl restart "artcoin-validator@$n"; echo "  validator $n started"; done ;;
+logs) case "${2:-}" in miner|node) journalctl -u "artcoin-$2" -n 40 -f ;; *) have "${2:-}"; journalctl -u "artcoin-validator@$2" -n 40 -f ;; esac ;;
+*) usage ;;
+esac

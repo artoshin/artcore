@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=360">
+<title>ArtCoin Wallet</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- welcome -->
+  <section class="scr center" id="s-welcome">
+    <div class="hero"><img src="icons/128.png" alt="" class="hero-logo"><h1>ArtCoin Wallet</h1><p class="muted">Send, receive and hold ART and ArtNFTs.</p></div>
+    <div class="stack">
+      <button class="btn primary" data-go="create">Create a new wallet</button>
+      <button class="btn ghost" data-go="import">I already have a wallet</button>
+    </div>
+    <p class="muted small welcome-note">Open-source software with no promise of value. Only you hold your recovery phrase: nobody can recover it, and transactions cannot be reversed. Not for use in sanctioned countries. <a href="https://artcoin.network/disclaimer" target="_blank" rel="noopener">Important notice</a></p>
+  </section>
+
+  <!-- create: password -->
+  <section class="scr" id="s-create">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Create password</h2></div>
+    <div class="body">
+      <p class="muted small">This password unlocks the wallet on this browser only.</p>
+      <label>Wallet name</label><input id="c-name" placeholder="Account 1" maxlength="40">
+      <label id="c-p1l">New password</label><input id="c-p1" type="password" placeholder="At least 8 characters" autocomplete="new-password">
+      <div id="c-p2w"><label>Confirm password</label><input id="c-p2" type="password" autocomplete="new-password"></div>
+      <p class="muted small hidden" id="c-same">The new wallet uses the same password as your other wallets, so you can switch between them without typing it.</p>
+      <div class="err" id="c-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="c-go">Create</button></div>
+  </section>
+
+  <!-- create: seed phrase -->
+  <section class="scr" id="s-seed">
+    <div class="bar"><h2>Secret recovery phrase</h2></div>
+    <div class="body">
+      <p class="muted small">Write these 12 words down on paper and keep them safe. Anyone with them can take your ART. They are the only way to restore this wallet.</p>
+      <ol class="words" id="seedWords"></ol>
+      <label class="check"><input type="checkbox" id="seedOk"> I wrote my recovery phrase down</label>
+    </div>
+    <div class="foot"><button class="btn primary" id="seedDone" disabled>Continue</button></div>
+  </section>
+
+  <!-- import -->
+  <section class="scr" id="s-import">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Import wallet</h2></div>
+    <div class="body">
+      <label>Recovery phrase or private key</label>
+      <textarea id="i-secret" rows="3" placeholder="12 or 24 words, or the 128-character private key" autocomplete="off" spellcheck="false"></textarea>
+      <label for="i-scheme">Phrase made by</label>
+      <select id="i-scheme"><option value="auto">Find out automatically</option><option value="bip44">This version (BIP44)</option><option value="v2">Wallet 0.7 or earlier</option></select>
+      <label>Wallet name</label><input id="i-name" placeholder="Account 1" maxlength="40">
+      <label id="i-p1l">New password</label><input id="i-p1" type="password" placeholder="At least 8 characters" autocomplete="new-password">
+      <div id="i-p2w"><label>Confirm password</label><input id="i-p2" type="password" autocomplete="new-password"></div>
+      <p class="muted small hidden" id="i-same">The wallet is saved with the same password as your other wallets, so you can switch between them without typing it.</p>
+      <div class="err" id="i-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="i-go">Import</button></div>
+  </section>
+
+  <!-- unlock -->
+  <section class="scr center" id="s-unlock">
+    <div class="hero"><img src="icons/128.png" alt="" class="hero-logo"><h1>Welcome back</h1><p class="muted" id="u-who"></p></div>
+    <div class="stack">
+      <p class="muted small hidden" id="u-note">This wallet has its own password. Once it is unlocked you can switch to it freely.</p>
+      <input id="u-pass" type="password" placeholder="Password" autocomplete="current-password">
+      <div class="err" id="u-err"></div>
+      <button class="btn primary" id="u-go">Unlock</button>
+      <button class="link" id="u-switch">Use another wallet</button>
+      <button class="link hidden" id="u-cancel">Cancel</button>
+    </div>
+  </section>
+
+  <!-- home -->
+  <section class="scr" id="s-home">
+    <header class="top">
+      <button class="acct" id="h-acct"><span class="dot-id" id="h-ava"></span><span class="acct-txt"><span id="h-name">Account</span><span class="acct-addr" id="h-short"></span></span><span class="caret">▾</span></button>
+      <button class="net" id="h-net" title="Switch network"><i></i><span>Mainnet</span></button>
+      <button class="icon" id="h-menu" title="Menu">⋮</button>
+    </header>
+    <div class="hscroll" id="h-scroll">
+      <div class="balance">
+        <div class="muted small">Total value <button class="unit" id="h-unit" title="Show the total in ART or USD">ART ⇄ USD</button></div>
+        <div class="amt" id="h-bal">—</div><div class="muted small" id="h-sub"></div>
+        <button class="copy" id="h-addr" title="Copy address"></button>
+      </div>
+      <div class="actions">
+        <button class="act" data-go="send"><span>↑</span>Send</button>
+        <button class="act" data-go="receive"><span>↓</span>Receive</button>
+        <button class="act" data-go="stake"><span>◆</span>Stake</button>
+        <button class="act" id="h-exp"><span>↗</span>Explorer</button>
+      </div>
+      <nav class="tabs"><button class="on" data-tab="ast">Assets</button><button data-tab="act">Activity <b id="h-pend"></b></button><button data-tab="nft">NFTs <b id="h-nftn"></b></button></nav>
+      <div class="list" id="t-ast"></div>
+      <div class="list hidden" id="t-act"></div>
+      <div class="list hidden" id="t-nftw"><div class="nftgrid" id="t-nft"></div><button class="morebtn hidden" id="nft-more">Show more</button></div>
+    </div>
+  </section>
+
+  <!-- one transaction -->
+  <section class="scr" id="s-tx">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="tx-title">Transaction</h2></div>
+    <div class="body">
+      <div class="big-amt" id="tx-amt"></div>
+      <div class="txstat" id="tx-stat"></div>
+      <div class="rows" id="tx-rows"></div>
+    </div>
+    <div class="foot two"><button class="btn ghost" id="tx-copy">Copy hash</button><button class="btn primary" id="tx-exp">View in explorer</button></div>
+  </section>
+
+  <!-- send -->
+  <section class="scr" id="s-send">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Send</h2></div>
+    <div class="body">
+      <label>To</label><input id="x-to" placeholder="ART1…, name.art or a payment request" autocomplete="off" spellcheck="false">
+      <div class="toh muted small" id="x-toh"></div>
+      <div class="recent" id="x-recent"></div>
+      <div class="payreq hidden" id="x-req"></div>
+      <div class="lbl-row"><label>Amount</label><button class="link small" id="x-max">Max</button></div>
+      <div class="amt-in"><input id="x-amt" type="text" inputmode="decimal" placeholder="0.0"><span>ART</span></div>
+      <div class="muted small" id="x-avail"></div>
+      <label>Network fee</label>
+      <div class="seg" id="x-fee"><button data-f="low">Slow</button><button data-f="med" class="on">Normal</button><button data-f="high">Fast</button></div>
+      <div class="muted small" id="x-feev"></div>
+      <div class="err" id="x-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="x-next">Review</button></div>
+  </section>
+
+  <!-- review -->
+  <section class="scr" id="s-review">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Review</h2></div>
+    <div class="body">
+      <div class="big-amt" id="r-amt"></div>
+      <div class="rows">
+        <div class="hidden" id="r-namerow"><span>ArtName</span><b id="r-name"></b></div>
+        <div><span>To</span><b class="mono" id="r-to"></b></div>
+        <div class="hidden" id="r-forrow"><span>For</span><b id="r-for"></b></div>
+        <div class="hidden" id="r-invrow"><span>Invoice</span><b class="mono" id="r-inv"></b></div>
+        <div class="hidden" id="r-exprow"><span>Pay before</span><b id="r-exp"></b></div>
+        <div><span>Network fee</span><b id="r-fee"></b></div>
+        <div><span>Total</span><b id="r-tot"></b></div>
+      </div>
+      <div class="warnbox hidden" id="r-warn"></div>
+      <div class="newaddr hidden" id="r-new"><label>Save this address as <span class="muted">(optional)</span></label><input id="r-cname" maxlength="40" placeholder="Name, e.g. Alice"></div>
+      <p class="muted small">A sent transaction cannot be undone.</p>
+      <div class="err" id="r-err"></div>
+    </div>
+    <div class="foot two"><button class="btn ghost" data-back>Cancel</button><button class="btn primary" id="r-go">Confirm</button></div>
+  </section>
+
+  <!-- done -->
+  <section class="scr center" id="s-done">
+    <div class="hero"><div class="okmark">✓</div><h1 id="d-title">Sent</h1><p class="muted small" id="d-text">It is confirmed when the next block is mined.</p>
+      <ol class="track hidden" id="d-track"><li id="d-s1">Sent to the network</li><li id="d-s2">Instant lock</li><li id="d-s3">In a block</li><li id="d-s4">Final (ChainLock)</li></ol></div>
+    <div class="stack"><button class="btn primary hidden" id="d-again">Send again with a higher fee</button><button class="btn ghost hidden" id="d-exp">View in explorer</button><button class="btn primary" data-home>Done</button></div>
+  </section>
+
+  <!-- staking -->
+  <section class="scr" id="s-stake">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Staking</h2></div>
+    <div class="body">
+      <div class="rows" style="margin-top:6px">
+        <div><span>Staked</span><b id="k-staked">—</b></div>
+        <div><span>Unbonding</span><b id="k-unb">—</b></div>
+        <div><span>Claimable rewards</span><b><span id="k-rew">—</span> <button class="link small hidden" id="k-claim">Claim</button></b></div>
+      </div>
+      <label>Your validators</label>
+      <div id="k-list"></div>
+      <p class="muted small" style="margin-top:12px">Staked ART stays in your address, locked while staked. Rewards are paid every epoch when your validator attests at least 80% of it. Unstaking takes <span id="k-unbn">10</span> blocks.</p>
+      <div class="err" id="k-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" data-go="vpick">Stake ART</button></div>
+  </section>
+
+  <section class="scr" id="s-vpick">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Choose a validator</h2></div>
+    <div class="body" style="padding:0">
+      <div style="padding:10px 16px 4px"><input id="v-q" placeholder="Search name or address" spellcheck="false"></div>
+      <p class="muted small" style="padding:2px 16px 8px">Shown in random order. Spreading stake over several validators helps the network; full validators cannot take more stake.</p>
+      <div id="v-list"></div>
+    </div>
+  </section>
+
+  <section class="scr" id="s-stakeamt">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="sa-title">Stake</h2></div>
+    <div class="body">
+      <div class="vhead"><span class="dot-id" id="sa-ava"></span><div><b id="sa-name"></b><div class="muted small mono" id="sa-addr"></div></div></div>
+      <div class="lbl-row"><label>Amount</label><button class="link small" id="sa-max">Max</button></div>
+      <div class="amt-in"><input id="sa-amt" type="text" inputmode="decimal" placeholder="0.0"><span>ART</span></div>
+      <div class="muted small" id="sa-avail"></div>
+      <div class="rows" style="margin-top:10px" id="sa-rows"></div>
+      <div class="err" id="sa-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="sa-go">Stake</button></div>
+  </section>
+
+  <!-- token -->
+  <section class="scr" id="s-token">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="tk-title">Token</h2></div>
+    <div class="body">
+      <div class="big-amt" id="tk-bal"></div>
+      <div class="rows" id="tk-rows"></div>
+      <label>Send to</label><input id="tk-to" placeholder="ART1… or name.art" autocomplete="off" spellcheck="false">
+      <div class="toh muted small" id="tk-toh"></div>
+      <div class="lbl-row"><label>Amount</label><button class="link small" id="tk-max">Max</button></div>
+      <div class="amt-in"><input id="tk-amt" type="text" inputmode="decimal" placeholder="0.0"><span id="tk-sym"></span></div>
+      <div class="err" id="tk-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="tk-go">Send</button></div>
+  </section>
+
+  <!-- receive -->
+  <section class="scr" id="s-receive">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Receive</h2></div>
+    <div class="body center-body">
+      <div class="qr" id="q-qr"></div>
+      <div class="mono addr-full" id="q-addr"></div>
+      <button class="btn primary" id="q-copy">Copy address</button>
+      <button class="btn ghost" data-go="request">Request a payment</button>
+    </div>
+  </section>
+
+  <!-- request a payment -->
+  <section class="scr" id="s-request">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Request a payment</h2></div>
+    <div class="body">
+      <label>Amount</label>
+      <div class="amt-in"><input id="rq-amt" type="text" inputmode="decimal" placeholder="Payer chooses"><span>ART</span></div>
+      <label>Your name or shop <span class="muted">(shown to the payer)</span></label><input id="rq-label" maxlength="100" placeholder="Coffee Shop">
+      <label>What for <span class="muted">(optional)</span></label><input id="rq-msg" maxlength="100" placeholder="Latte">
+      <label>Invoice reference</label><input id="rq-inv" maxlength="64" spellcheck="false">
+      <p class="muted small">The payment carries this reference, so you can see which request was paid.</p>
+      <label>Valid for</label>
+      <div class="seg" id="rq-exp"><button data-e="900">15 min</button><button data-e="3600" class="on">1 hour</button><button data-e="86400">1 day</button><button data-e="604800">7 days</button><button data-e="0">Always</button></div>
+      <div class="err" id="rq-err"></div>
+      <div id="rq-list"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="rq-go">Create request</button></div>
+  </section>
+
+  <section class="scr" id="s-invoice">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2 id="iv-title">Payment request</h2></div>
+    <div class="body center-body">
+      <div class="big-amt" id="iv-amt"></div>
+      <div class="muted small" id="iv-for"></div>
+      <div class="qr" id="iv-qr"></div>
+      <div class="ivstat" id="iv-stat">Waiting for payment…</div>
+      <div class="rows" style="width:100%">
+        <div><span>Invoice</span><b class="mono" id="iv-inv"></b></div>
+        <div><span>To</span><b class="mono" id="iv-to"></b></div>
+        <div><span>Valid until</span><b id="iv-exp"></b></div>
+      </div>
+      <div class="foot two" style="width:100%;padding:0"><button class="btn ghost" id="iv-uri">Copy artcoin: URI</button><button class="btn primary" id="iv-link">Copy payment link</button></div>
+    </div>
+  </section>
+
+  <!-- send NFT -->
+  <section class="scr" id="s-nft">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Send NFT</h2></div>
+    <div class="body">
+      <div class="nft-one"><canvas id="n-cv"></canvas><div><b id="n-rar"></b><div class="muted small mono" id="n-id"></div></div></div>
+      <label>To</label><input id="n-to" placeholder="ART1… or name.art" autocomplete="off" spellcheck="false">
+      <div class="toh muted small" id="n-toh"></div>
+      <div class="err" id="n-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="n-go">Send NFT</button></div>
+  </section>
+
+  <!-- accounts -->
+  <section class="scr" id="s-accounts">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Wallets</h2></div>
+    <div class="list" id="a-list"></div>
+    <div class="foot two"><button class="btn ghost" data-go="import">Import</button><button class="btn primary" data-go="create">Create new</button></div>
+  </section>
+
+  <section class="scr" id="s-wmanage">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Manage wallet</h2></div>
+    <div class="body">
+      <div class="vhead"><span class="dot-id" id="wm-ava"></span><div><b id="wm-name"></b><div class="muted small mono" id="wm-addr"></div></div></div>
+      <label>Name</label><input id="wm-label" maxlength="40">
+      <button class="btn ghost" id="wm-rename" style="margin-top:8px">Save name</button>
+      <label>Hide</label>
+      <p class="muted small">Hidden wallets stay in this browser but leave the list. Show them again from the bottom of the list.</p>
+      <button class="btn ghost" id="wm-hide" style="margin-top:8px">Hide from the list</button>
+      <label>Remove</label>
+      <p class="muted small">Deletes this wallet's encrypted key from this browser. <b>Without its seed phrase or private key, the ART in it cannot be recovered.</b></p>
+      <label class="check"><input type="checkbox" id="wm-ok"> I have written down this wallet's seed phrase or private key</label>
+      <label>Password of this wallet</label><input id="wm-pass" type="password" autocomplete="current-password">
+      <button class="btn ghost danger" id="wm-remove" style="margin-top:10px" disabled>Remove from this browser</button>
+      <div class="err" id="wm-err"></div>
+    </div>
+  </section>
+
+  <section class="scr" id="s-privacy">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Privacy &amp; keys</h2></div>
+    <div class="body">
+      <p class="warnbox">Anyone who sees your seed phrase or private key can take everything in this wallet. ArtCoin support will never ask for them. Show them only to write them down, with nobody watching.</p>
+      <label>Show</label>
+      <div class="seg" id="pv-kind"><button data-k="seed" class="on">Seed phrase</button><button data-k="key">Private key</button></div>
+      <label>Password of <span id="pv-who"></span></label><input id="pv-pass" type="password" autocomplete="current-password">
+      <div class="err" id="pv-err"></div>
+      <div id="pv-out" class="hidden">
+        <ol class="words" id="pv-words"></ol>
+        <p class="muted small hidden" id="pv-old">This phrase was made by wallet 0.7 or earlier. If you ever restore it, choose "Wallet 0.7 or earlier" when the wallet asks who made it.</p>
+        <div class="keybox mono" id="pv-key"></div>
+        <div class="lbl-row" style="margin-top:8px"><span class="muted small" id="pv-timer"></span><button class="link small" id="pv-copy">Copy</button></div>
+      </div>
+    </div>
+    <div class="foot"><button class="btn primary" id="pv-go">Reveal</button></div>
+  </section>
+
+  <!-- settings -->
+  <section class="scr" id="s-settings">
+    <div class="bar"><button class="icon back" data-back>‹</button><h2>Settings</h2></div>
+    <div class="body">
+      <label>Network</label>
+      <div class="seg" id="st-netseg"><button data-n="mainnet">Mainnet</button><button data-n="testnet">Testnet</button></div>
+      <select id="st-net" class="hidden"><option value="testnet">ArtCoin Testnet</option><option value="mainnet">ArtCoin Mainnet</option></select>
+      <label>Node URL</label><input id="st-node" spellcheck="false">
+      <label>Lock automatically after</label>
+      <div class="seg" id="st-lock"><button data-l="5">5 min</button><button data-l="15">15 min</button><button data-l="60">1 hour</button><button data-l="240">4 hours</button></div>
+      <label>Privacy</label>
+      <button class="btn ghost" data-go="privacy">Seed phrase and private key</button>
+      <label>Address book</label>
+      <div id="st-contacts"></div>
+      <label>USD price source <span class="muted">(optional)</span></label>
+      <input id="st-price" placeholder="https://… returns {&quot;usd&quot;: 0.12}" spellcheck="false">
+      <p class="muted small" style="margin-top:6px">ART has no market price yet. When one exists, enter a price API here to see your total in USD.</p>
+      <label>Connected websites</label>
+      <div id="st-sites"></div>
+      <p class="muted small" style="margin-top:14px">Backups, private keys and validator tools: open the full wallet.</p>
+      <div class="err" id="st-err"></div>
+    </div>
+    <div class="foot"><button class="btn primary" id="st-save">Save</button></div>
+  </section>
+
+  <!-- wallet switcher -->
+  <div class="sheet hidden" id="sheet"><div class="sheet-card">
+    <div class="sheet-head"><b>Wallets</b><button class="icon" id="sh-x" title="Close">×</button></div>
+    <div class="sheet-list" id="sh-list"></div>
+    <div class="foot two"><button class="btn ghost" id="sh-manage">Manage</button><button class="btn primary" id="sh-add">Add wallet</button></div>
+  </div></div>
+  <div class="sheet hidden" id="addsheet"><div class="sheet-card">
+    <div class="sheet-head"><b>Add a wallet</b><button class="icon" id="ad-x" title="Close">×</button></div>
+    <div class="stack" style="padding:14px 16px 18px"><button class="btn primary" id="ad-create">Create a new wallet</button><button class="btn ghost" id="ad-import">Import with a recovery phrase or key</button></div>
+  </div></div>
+
+  <!-- menu -->
+  <div class="menu hidden" id="menu">
+    <button data-m="full">Full wallet (backups, validator…)</button>
+    <button data-m="settings">Settings</button>
+    <button data-m="privacy">Privacy &amp; keys</button>
+    <button data-m="lock">Lock</button>
+  </div>
+  <div class="menu hidden" id="netmenu" style="right:auto;left:150px">
+    <button data-net="mainnet">Mainnet</button>
+    <button data-net="testnet">Testnet</button>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+<script src="js/s1.js"></script>
+<script src="js/s2.js"></script>
+<script src="js/s4.js"></script>
+<script src="core.js"></script>
+<script src="payuri.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

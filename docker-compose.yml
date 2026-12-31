@@ -1,0 +1,40 @@
+services:
+  artcoin-node:
+    build: .
+    image: artcoin:v2
+    container_name: artcoin-node
+    command: ["node", "--port", "5000"]
+    ports:
+      - "127.0.0.1:5000:5000"   # REST / Explorer: bind to localhost, put a TLS reverse proxy in front for the internet
+      - "6000:6000"   # P2P
+    volumes:
+      - artcoin-data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:5000/stats',timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Second node -- an example of syncing with the first node over the local network.
+  # Start it with `docker compose --profile testnet up`.
+  artcoin-node-2:
+    build: .
+    image: artcoin:v2
+    container_name: artcoin-node-2
+    profiles: ["testnet"]
+    command: ["node", "--port", "5000", "--peer", "artcoin-node:5000"]
+    ports:
+      - "127.0.0.1:5010:5000"
+      - "6010:6000"
+    volumes:
+      - artcoin-data-2:/app/data
+    depends_on:
+      - artcoin-node
+    restart: unless-stopped
+
+volumes:
+  artcoin-data:
+  artcoin-data-2:

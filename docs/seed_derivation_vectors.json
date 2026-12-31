@@ -1,0 +1,173 @@
+{
+ "about": "docs/33-seed-derivation.md. Keys computed with @scure/bip32 + @scure/bip39, not with ArtCoin code. TEST PHRASES: never use them.",
+ "cases": [
+  {
+   "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "account": 0,
+   "spend": "686cb47118b3aee98508fcc5e01266018de6119a24af861d4c26c333fff7c79b",
+   "rescue_secret": "b02e2fccee2bab908b425cf01d5d3b28b9941530c0d9a1099767aec388bf6f78",
+   "address": "ART10b52494b06fc4fbdbb73e4c947ad44c4ceb5bb93b4066e087b2227ff04bcd9bb6e8b7f7c"
+  },
+  {
+   "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "account": 1,
+   "spend": "ce73568b17645ceb1dbb68a781d29689cdd655ffecf26f85aef872c99da2bbc4",
+   "rescue_secret": "f9b7596df726012ed6a3ffbc9c763c91a0490bf149801a108c832470f1d15e64",
+   "address": "ART1533d67eb86a26b9616d0c664979bfa8f98ddc389afb4a64b41bdf8ac3995499856520e35"
+  },
+  {
+   "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+   "account": 2147483647,
+   "spend": "4754a6d7d8dc95b6ad2fd1e53dda7ff48269ececfabdfb919d3691baaed02e2b",
+   "rescue_secret": "fa46b6a9a9881a70b15d0daf50cf52149d85d58e1b4f3a99363825882a142b14",
+   "address": "ART19ed4696debcd78445fbde9b457c37dd4863f089f6d8597ce26c80b0f66e64db99b5a5fab"
+  },
+  {
+   "phrase": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+   "account": 0,
+   "spend": "3b784d05114bdc1c846c4d7f0ede066dacbc83abbc9b350e3820ca4cad2555ea",
+   "rescue_secret": "132b90dc4d56f9276a52f8a712abeea3019c3b6a499de22729feba4aaf181444",
+   "address": "ART1d9c261e8b7db766ff4726336b3862829b103c117ef6387745ae9f984d68a1980a4b318ad"
+  },
+  {
+   "phrase": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+   "account": 1,
+   "spend": "4f9c856111779df7a1d8aba1574732d4fd301ae5aea43bfb9b308207c3622a2a",
+   "rescue_secret": "d25c830db8c064d6b3dfcdbbd68320033164557873e2525c3286472fc359fbbd",
+   "address": "ART15d3072f8288c19d22d912f49b8b578442b6024349f3c03a3d475e3c5b668346f6bcb3cf8"
+  },
+  {
+   "phrase": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+   "account": 2147483647,
+   "spend": "161f2824a33cfd43e22bf55caa137e9066cbc84f6a679eb052801149d3e131a0",
+   "rescue_secret": "266a78b784ff793376c37d0c5d8cf9ea4573988536b098ba6cbe8f5f9656d9c4",
+   "address": "ART1a301faaf2212f0da7513d7cc6cdcb4d99cef890edd7c2b7f8def9dc7681571a71c9c909a"
+  },
+  {
+   "phrase": "festival cup scatter social detail giant slender scatter transfer practice sure genius",
+   "account": 0,
+   "spend": "e19443e3ad03e5cb12b635e77b771d8bc94a8fda01239ace655929b5746ab70e",
+   "rescue_secret": "6ccad2770adb97c3a403b890a90a7da16815a2d028d863a076054ce0fb0d74dc",
+   "address": "ART117879aa1464533310fd64651563c70acb8b3118932de7510af508e31253c9cbcbc348b36"
+  },
+  {
+   "phrase": "festival cup scatter social detail giant slender scatter transfer practice sure genius",
+   "account": 1,
+   "spend": "fb641cb6525351b0a38864034d58e1d7c141fe39daa001dfb6bae0e687999aa5",
+   "rescue_secret": "19810e46a78e5fbe3c06f5fc5a48e4b2c1d8f58a03e914578eae17831b79e196",
+   "address": "ART1875bf547a7319b32d3653d979fb7e39f57b4113c1a89e3bc0ab41648edc2514a011a7e10"
+  },
+  {
+   "phrase": "festival cup scatter social detail giant slender scatter transfer practice sure genius",
+   "account": 2147483647,
+   "spend": "d8343f9af92493cfc509886536500bc0b1cf06484e3f33209ab5a846e1d3649e",
+   "rescue_secret": "dd364e17472477fdc2a9ed4ada4d9738ad22d1878b31a6e47921900ac0562111",
+   "address": "ART1301f2ab22fbbd5d4b17ffba9a99318a21a624dff22848f67417c0d5553d98d38ec259e25"
+  },
+  {
+   "phrase": "demise burst volcano brain heart quick organ derive level father picnic cloth strike involve infant sustain enroll input surge stove someone enforce come delay",
+   "account": 0,
+   "spend": "1945bab128e03a65da681bc98b7cc081d54d22ae338a00cac4e80263aff50436",
+   "rescue_secret": "909b5df3e72080c7942c88760078e83e583fc633b0b6b2a445539c424329a5c9",
+   "address": "ART134f0a69ed0890cf86771d9cdbdf319a3a5cc8ec6a0a97cfc3b5b43f3634842206103b384"
+  },
+  {
+   "phrase": "demise burst volcano brain heart quick organ derive level father picnic cloth strike involve infant sustain enroll input surge stove someone enforce come delay",
+   "account": 1,
+   "spend": "f3e629b8b79ef80999b424ddb1cd31a6b1091636771fc5c24ce0b785c15a06df",
+   "rescue_secret": "3633a303100f0d79ee93688ad24e6e09b3f5577d907bb11a9f13795c25eed3df",
+   "address": "ART15b53cb4cf863498dbb75692389a4fa0ef1d908be28f3b08543629119b61c3edb98a358a6"
+  },
+  {
+   "phrase": "demise burst volcano brain heart quick organ derive level father picnic cloth strike involve infant sustain enroll input surge stove someone enforce come delay",
+   "account": 2147483647,
+   "spend": "0252beefc21ae9bd3e2819770983f4ced37f3e1c03e036714d6cbebf99fa68b4",
+   "rescue_secret": "84f1a28ae91c9a8ac1890c73cf063c803eebfaf9e5f324c3adb5a1a4b90401ef",
+   "address": "ART102af9869e784b5ea591c3a27ab64b7ac95252bac33ab28f2fa6d91dfbc1ab4df21752e96"
+  },
+  {
+   "phrase": "aspect pulse vendor duck drill tongue owner actor deposit parrot section tribe",
+   "account": 0,
+   "spend": "54e2ad2abd9bd11913c427af5090ec9cac10d5d5a793821e05ca3ba4bb243d6e",
+   "rescue_secret": "86cdba333cb899c23e69281f966374ee15a39a4080e922ed026825a79a5b4468",
+   "address": "ART13ca82bf48218bbd23c6fed121ad7ccad7e17f649c972995957a087e9cd6f11589d12d3c0"
+  },
+  {
+   "phrase": "aspect pulse vendor duck drill tongue owner actor deposit parrot section tribe",
+   "account": 1,
+   "spend": "68ab6d5fc75258a17b0c394b6edb985294c9041dada8cf42c663f7801b3148a5",
+   "rescue_secret": "61a334f87704b8c7652900ef5bf65c0b912d1420652370584c811dfa4f32f5a0",
+   "address": "ART1d3aad31e721231761c7bc716f4d15326b016caaea0d8b9294cbd422fb07e78eef0ae5b16"
+  },
+  {
+   "phrase": "aspect pulse vendor duck drill tongue owner actor deposit parrot section tribe",
+   "account": 2147483647,
+   "spend": "3c5a4d69a8ccf7eafe699f6ce8678d7072d9754cc7a12a813c2237b219e158ad",
+   "rescue_secret": "b69c7f30dbdd357069b8e0472a1c28fd2301b7800ae46c7df4c974da921e0265",
+   "address": "ART1c192b886bb2651391ed2fb1a1f65d320599f1850cdecbcb1743707a621458f561fdb9cab"
+  },
+  {
+   "phrase": "powder time blind mule smooth couple run pistol muffin gentle elder hold short enroll bless industry walk never divorce bubble romance abuse million ivory",
+   "account": 0,
+   "spend": "9cd2d0ca1edc8f845733d51758a8b57a70b4e68998907b5f488a1e80669f7176",
+   "rescue_secret": "b2780ca8a523a4b6dae70b6a536ae44015c07656e7d9a7b45a64414740b85059",
+   "address": "ART1362304a8debd374fe987d49ba31e874e615392824d9736033a0596121b09cd10caa791cd"
+  },
+  {
+   "phrase": "powder time blind mule smooth couple run pistol muffin gentle elder hold short enroll bless industry walk never divorce bubble romance abuse million ivory",
+   "account": 1,
+   "spend": "7831795bc851635c459e09d69f0fbe7c1bc8f1b467a6d9af5d75737975628aff",
+   "rescue_secret": "95db70cf6ca8ed2066692ca3e133e5244aa9d89bda84f7757e7884638d8592d4",
+   "address": "ART16924576703d53338065d46c2fdff743578ffef5bc3464b0fa9371650eb33a58009e1510e"
+  },
+  {
+   "phrase": "powder time blind mule smooth couple run pistol muffin gentle elder hold short enroll bless industry walk never divorce bubble romance abuse million ivory",
+   "account": 2147483647,
+   "spend": "a1ae4efb6a51d75c25bfc4370c6a932c6ad3abac4c051ff6cc64e30f11e7f556",
+   "rescue_secret": "49e62485e96aee2fa9b6e69274d2f4d72867c1eb9351e998b0e4a7b60bd76044",
+   "address": "ART1a3d57165e893889b81e2a1857a00c394f51f3cc83db8b3fb3806aff5336f2aaf5edd204f"
+  },
+  {
+   "phrase": "gather next defy snack reflect power attack infant canvas city stem thrive",
+   "account": 0,
+   "spend": "76216ce55ece47320da7c7a84a9cb887a54a3f24f87b14d9680f4c1921bba1a9",
+   "rescue_secret": "34315871c5ddbfdf584c929df239b5ba077f6d75650facfa39d4e2dc83c4f777",
+   "address": "ART1d3e0f8f709b2a7c3420945be77bd3cd5336e5de0f6f99170014ccbace1b3f66424d305ad"
+  },
+  {
+   "phrase": "gather next defy snack reflect power attack infant canvas city stem thrive",
+   "account": 1,
+   "spend": "1c6ae2d84573ddda67ab6b2975952b6c6bf0e1dc9c4c7ed3b67779aa7e39b4ab",
+   "rescue_secret": "df3b9ece9e62987fae58a7a7c874b379dc49adce883af031ba5874da398afd80",
+   "address": "ART1771d59823af5c4b9f9947cd7de710e2ea076288046a50baade663036687bd3fe1d81c066"
+  },
+  {
+   "phrase": "gather next defy snack reflect power attack infant canvas city stem thrive",
+   "account": 2147483647,
+   "spend": "b7113eb895b2eef4345cf946cc75e3214094514d0d3dc4daf02b973039dcfcc4",
+   "rescue_secret": "d6c984d0e949988a7cc477d760eafff3f08d3cf4407dfa08a8d91b9f7e00e22d",
+   "address": "ART114f505eb62fd24b3ee151e66d0aa2e7e6a29c19715fcbca348adda0acd7c7ad62b7d19b8"
+  },
+  {
+   "phrase": "tray skirt error scrub honey brief leg monkey recycle primary body combine joy myth frozen inner dish conduct sort monitor lava brown shine clerk",
+   "account": 0,
+   "spend": "3fffd97ced5d716a98ea98c8559f1474825568055ca279587607eaf2646f24f7",
+   "rescue_secret": "5179b38b388d16c07381588eb5984a9f224536bfd56fffbb8fc0988d2c91dfa7",
+   "address": "ART1d3ea1cec80d254497c57a9734afabfc30d1646d13e054e454402ed9ef0317c9d1a7fbfa6"
+  },
+  {
+   "phrase": "tray skirt error scrub honey brief leg monkey recycle primary body combine joy myth frozen inner dish conduct sort monitor lava brown shine clerk",
+   "account": 1,
+   "spend": "b843fa87c4341a7e6ccb8faf9e32b1131f6ee902ecfb6f5b61c3c48ec42f0b64",
+   "rescue_secret": "7898e8e9683a49ec68b1ebd010699ad6c0b0bf457ba161b599a96f05f117935e",
+   "address": "ART1f7e5df418cbec5b04c5481079d0fabd45f8e19af8c4751141974d5bf8fee6e821d218a77"
+  },
+  {
+   "phrase": "tray skirt error scrub honey brief leg monkey recycle primary body combine joy myth frozen inner dish conduct sort monitor lava brown shine clerk",
+   "account": 2147483647,
+   "spend": "24445c7773ceae91f6eb85ceb62c7e07a56cc190cddbe3b1f93f628791b24481",
+   "rescue_secret": "561092dffbd832bf9a1fab8e89cc079f1556dc0d05701aa94644afbddede91b8",
+   "address": "ART1a3b8eb174a82a1c81f778b9ecc1f4b4f8d01c81780618b4abc3270238b7a1a8a97726eed"
+  }
+ ]
+}

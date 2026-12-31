@@ -1,0 +1,20 @@
+[package]
+name = "artcoin-consensus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+num-bigint.workspace = true
+num-traits.workspace = true
+num-integer.workspace = true
+hex.workspace = true
+sha2.workspace = true
+artcoin-primitives = { path = "../primitives" }
+artcoin-crypto = { path = "../crypto" }
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+secp256k1.workspace = true

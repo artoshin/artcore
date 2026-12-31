@@ -1,0 +1,4 @@
+# One seed per line: host[:port]  (the REST port; the P2P port is REST + 1000). Copy to data/seeds.txt (or set ARTCOIN_SEEDS_FILE).
+# seed1.example.org:5000
+# seed2.example.org:5000
+# seed3.example.org:5000

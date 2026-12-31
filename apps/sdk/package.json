@@ -1,0 +1,53 @@
+{
+  "name": "artcoin-sdk",
+  "version": "0.1.0",
+  "description": "JavaScript SDK for ArtCoin: keys, addresses, transactions, every on-chain action, a node client and the wallet-extension connector.",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./browser": "./dist/artcoin-sdk.js"
+  },
+  "files": [
+    "src",
+    "dist",
+    "index.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "esbuild src/index.js --bundle --format=esm --minify --target=es2020 --legal-comments=inline --outfile=dist/artcoin-sdk.js"
+  },
+  "keywords": [
+    "artcoin",
+    "art",
+    "blockchain",
+    "wallet",
+    "nft",
+    "sdk"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/artoshin/artcore.git",
+    "directory": "apps/sdk"
+  },
+  "homepage": "https://github.com/artoshin/artcore/tree/main/apps/sdk",
+  "dependencies": {
+    "@noble/curves": "^1.9.0",
+    "@noble/hashes": "^1.8.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3"
+  }
+}
