@@ -25,7 +25,7 @@ For a paid mint of `price × qty`:
 ## Deploy
 
 ```js
-import { ArtcoinClient, actions, withAppFee, connect } from 'artcoin-sdk';
+import { ArtcoinClient, actions, withAppFee, connect } from './artcoin-sdk.js';
 
 const APP = 'ART1…your app address';
 const w = await connect();                       // the user's ArtCoin Wallet (extension)

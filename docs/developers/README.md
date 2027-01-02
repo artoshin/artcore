@@ -64,8 +64,8 @@ On testnet, with the node package unpacked and a node running at `http://localho
 python cli.py wallet dev.json --no-encrypt           # a testnet wallet; copy the address it prints
 ```
 
-Get some testnet ART: mine a few blocks (`python cli.py node --testnet --peer seed1.artcoin.network:5001 --payout <address>`)
-or ask someone on the testnet to send you 1 ART. Then:
+Get some testnet ART: the [faucet](https://faucet.artcoin.network) sends 5 test ART to your address. Or mine a few blocks
+(`python cli.py node --testnet --peer seed1.artcoin.network:5001 --payout <address>`). Then:
 
 ```sh
 export ARTCOIN_NODE=http://localhost:5001 ARTCOIN_WALLET=dev.json

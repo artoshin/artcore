@@ -8,7 +8,7 @@ extension and the page never sees it.
 ## With the SDK
 
 ```js
-import { connect, actions, toArtoshi } from 'artcoin-sdk';      // or './artcoin-sdk.js' (dist/)
+import { connect, actions, toArtoshi } from './artcoin-sdk.js';
 
 const s = await connect();                                    // opens the "Connect" window the first time
 console.log(s.address, s.network, s.chainId);

@@ -5,11 +5,12 @@ addresses, transaction signing, every action type and the node's REST API. It ru
 For a website, prefer the wallet extension ([wallet-connect.md](wallet-connect.md)) so your page never holds a key;
 use the SDK's own `Wallet` for servers, bots and scripts.
 
-```sh
-npm install artcoin-sdk
-```
+The SDK is one file without dependencies. It is **not** published on npm: a package with this name there is not ours. Download it
+from the repository and put it next to your page or script (Node.js needs `"type": "module"` in `package.json`):
 
-Or, without a build step, copy `dist/artcoin-sdk.js` (one ES module, about 75 kB) next to your page:
+```sh
+curl -LO https://raw.githubusercontent.com/artoshin/artcore/main/apps/sdk/dist/artcoin-sdk.js
+```
 
 ```html
 <script type="module">
@@ -20,7 +21,7 @@ Or, without a build step, copy `dist/artcoin-sdk.js` (one ES module, about 75 kB
 ## A script that sends ART
 
 ```js
-import { ArtcoinClient, Wallet, actions, toArtoshi, fromArtoshi } from 'artcoin-sdk';
+import { ArtcoinClient, Wallet, actions, toArtoshi, fromArtoshi } from './artcoin-sdk.js';
 
 const client = new ArtcoinClient({ network: 'testnet' });              // or { node: 'http://localhost:5001', network: 'testnet' }
 const wallet = Wallet.fromMnemonic(process.env.SEED);                   // the same address as the web wallet for this phrase
@@ -88,7 +89,7 @@ const session = await connect();
 const proof = await session.signMessage(`Sign in to example.app\nnonce: ${nonceFromServer}`);
 
 // on the server
-import { verifyMessage } from 'artcoin-sdk';
+import { verifyMessage } from './artcoin-sdk.js';
 if (verifyMessage(proof) && proof.message.includes(nonceFromServer)) { /* proof.address is the user */ }
 ```
 
